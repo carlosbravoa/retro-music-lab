@@ -68,6 +68,105 @@ impl From<NoteParam> for NoteSpec {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct AssistDrumsParams {
+    /// One of: rock, funk, breakbeat, halftime, four, march, shuffle.
+    pub style: String,
+    /// Bars `[first, last]`, 1-based inclusive.
+    pub bars: (u32, u32),
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct AssistFillParams {
+    /// The bar to fill (1-based).
+    pub bar: u32,
+    /// Drum style (default rock).
+    #[serde(default)]
+    pub style: Option<String>,
+    /// 0 = snare build, 1 = tom descent, 2 = syncopated + crash.
+    #[serde(default)]
+    pub variant: Option<u8>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct AssistAccompanyParams {
+    /// Chord names or roman numerals, `|` separates bars: "Am F C G", "i VI III VII", "Am | F G".
+    pub progression: String,
+    pub bars: (u32, u32),
+    /// eighths (default), walking, octaves.
+    #[serde(default)]
+    pub bass_style: Option<String>,
+    /// arp16 (default), stabs, pad.
+    #[serde(default)]
+    pub comp_style: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct AssistTimingParams {
+    pub track: usize,
+    #[serde(default)]
+    pub bars: Option<(u32, u32)>,
+    /// Quantize strength 0..1 to the song grid (omit to skip quantizing).
+    #[serde(default)]
+    pub strength: Option<f32>,
+    /// Swing percent 0..100 applied with the quantize.
+    #[serde(default)]
+    pub swing: Option<f32>,
+    /// Random timing offset in ticks (960 per beat).
+    #[serde(default)]
+    pub humanize_ticks: Option<u32>,
+    /// Random velocity offset.
+    #[serde(default)]
+    pub humanize_vel: Option<u8>,
+    /// Strict chiptune: full quantize, 4 velocity levels, no doubled notes.
+    #[serde(default)]
+    pub strict: Option<bool>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct AssistHarmonyParams {
+    /// Track to analyse for out-of-key notes and clashes (default: selected track).
+    #[serde(default)]
+    pub track: Option<usize>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct TrackParams {
+    pub track: usize,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ArrangeVaryParams {
+    pub track: usize,
+    pub bars: (u32, u32),
+    /// "diatonic:+2" (scale steps), "octave:-1", "transpose:3" (semitones), "invert", "thin", "retrograde", "accent".
+    pub variation: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct TrackBarsParams {
+    pub track: usize,
+    pub bars: (u32, u32),
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct DuplicateBarsParams {
+    pub bars: (u32, u32),
+    /// Destination bar (1-based); later material moves right.
+    pub to_bar: u32,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct InsertBarsParams {
+    pub at_bar: u32,
+    pub count: u32,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct BarsParams {
+    pub bars: (u32, u32),
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct SongGetParams {
     /// Only this track (0-based index as in `## TRACK n`). Omit for all tracks.
     #[serde(default)]
@@ -255,6 +354,78 @@ fn value_to_text(value: &serde_json::Value) -> String {
 
 #[tool_router]
 impl ChipsmithServer {
+    /// Write a drum pattern (kick, snare, hats) in a style into the song's drum track
+    /// for a bar range, replacing drums there. Creates a drum track with a kit if none.
+    /// Styles: rock, funk, breakbeat, halftime, four, march, shuffle.
+    #[tool(name = "assist_drums")]
+    async fn assist_drums(&self, Parameters(p): Parameters<AssistDrumsParams>) -> Result<CallToolResult, ErrorData> {
+        self.run(Request::AssistDrums { style: p.style, bars: p.bars }).await
+    }
+
+    /// Replace one bar of the drum track with a fill (use it on the last bar before a section change).
+    #[tool(name = "assist_fill")]
+    async fn assist_fill(&self, Parameters(p): Parameters<AssistFillParams>) -> Result<CallToolResult, ErrorData> {
+        self.run(Request::AssistFill { bar: p.bar, style: p.style, variant: p.variant }).await
+    }
+
+    /// Generate Bass and Comp tracks from a chord progression over a bar range
+    /// (tracks are created if missing, notes in the range replaced). Roman numerals use the song key.
+    #[tool(name = "assist_accompany")]
+    async fn assist_accompany(&self, Parameters(p): Parameters<AssistAccompanyParams>) -> Result<CallToolResult, ErrorData> {
+        self.run(Request::AssistAccompany { progression: p.progression, bars: p.bars, bass_style: p.bass_style, comp_style: p.comp_style }).await
+    }
+
+    /// Quantize (strength, swing), humanize (random ticks/velocity) or strict-chiptune a track, optionally only a bar range.
+    #[tool(name = "assist_timing")]
+    async fn assist_timing(&self, Parameters(p): Parameters<AssistTimingParams>) -> Result<CallToolResult, ErrorData> {
+        self.run(Request::AssistTiming { track: p.track, bars: p.bars, strength: p.strength, swing: p.swing, humanize_ticks: p.humanize_ticks, humanize_vel: p.humanize_vel, strict: p.strict }).await
+    }
+
+    /// Harmony report (no edit): detected key with confidence, chord per bar with roman numerals,
+    /// out-of-key notes and strong-beat clashes (with suggested pitches) for a track. Read it before
+    /// writing a melody so your notes fit the song.
+    #[tool(name = "assist_harmony")]
+    async fn assist_harmony(&self, Parameters(p): Parameters<AssistHarmonyParams>) -> Result<CallToolResult, ErrorData> {
+        self.run(Request::AssistHarmony { track: p.track }).await
+    }
+
+    /// Move a track's notes that land on beats 1 and 3 but are not chord tones to the nearest chord tone.
+    #[tool(name = "assist_snap_strong_beats")]
+    async fn assist_snap_strong_beats(&self, Parameters(p): Parameters<TrackParams>) -> Result<CallToolResult, ErrorData> {
+        self.run(Request::AssistSnapStrongBeats { track: p.track }).await
+    }
+
+    /// Apply a one-click variation to a track's bar range: "diatonic:+2", "octave:-1",
+    /// "transpose:3", "invert", "thin", "retrograde", "accent".
+    #[tool(name = "arrange_vary")]
+    async fn arrange_vary(&self, Parameters(p): Parameters<ArrangeVaryParams>) -> Result<CallToolResult, ErrorData> {
+        self.run(Request::ArrangeVary { track: p.track, bars: p.bars, variation: p.variation }).await
+    }
+
+    /// Write a counter-line (diatonic 3rds/6ths below the lead on each beat) for a track's bar range into a new track.
+    #[tool(name = "arrange_counter_line")]
+    async fn arrange_counter_line(&self, Parameters(p): Parameters<TrackBarsParams>) -> Result<CallToolResult, ErrorData> {
+        self.run(Request::ArrangeCounterLine { track: p.track, bars: p.bars }).await
+    }
+
+    /// Copy a bar range of every track so it starts at `to_bar`; later material moves right.
+    #[tool(name = "arrange_duplicate_bars")]
+    async fn arrange_duplicate_bars(&self, Parameters(p): Parameters<DuplicateBarsParams>) -> Result<CallToolResult, ErrorData> {
+        self.run(Request::ArrangeDuplicateBars { bars: p.bars, to_bar: p.to_bar }).await
+    }
+
+    /// Insert empty bars before `at_bar`.
+    #[tool(name = "arrange_insert_bars")]
+    async fn arrange_insert_bars(&self, Parameters(p): Parameters<InsertBarsParams>) -> Result<CallToolResult, ErrorData> {
+        self.run(Request::ArrangeInsertBars { at_bar: p.at_bar, count: p.count }).await
+    }
+
+    /// Delete a bar range (all tracks), closing the gap.
+    #[tool(name = "arrange_delete_bars")]
+    async fn arrange_delete_bars(&self, Parameters(p): Parameters<BarsParams>) -> Result<CallToolResult, ErrorData> {
+        self.run(Request::ArrangeDeleteBars { bars: p.bars }).await
+    }
+
     /// Summary of the open song: title, key, tempo, time signature, length in bars,
     /// tracks (index, name, channel, instrument, note count), instruments and sections.
     /// Cheap; call it to orient yourself before reading or editing, or after the user

@@ -347,6 +347,156 @@ impl App {
             }
             Request::Undo => Ok(json!({"undone": self.doc.undo()})),
             Request::Redo => Ok(json!({"redone": self.doc.redo()})),
+            Request::AssistDrums { style, bars } => {
+                bar_range(self.doc.song(), bars)?;
+                let notes = engine::assist::drum_pattern(self.doc.song(), &style, bars).ok_or_else(|| format!("unknown style '{style}' (rock, funk, breakbeat, halftime, four, march, shuffle)"))?;
+                let n = notes.len();
+                let ti = self.role_track("drums", 0, "kit");
+                self.replace_range(ti, bars, notes, &format!("agent: drums {style}"));
+                Ok(json!({"track": ti, "notes": n}))
+            }
+            Request::AssistFill { bar, style, variant } => {
+                let bar = bar.max(1);
+                let notes = engine::assist::drum_fill(self.doc.song(), style.as_deref().unwrap_or("rock"), bar, variant.unwrap_or(0));
+                let n = notes.len();
+                let ti = self.role_track("drums", 0, "kit");
+                self.replace_range(ti, (bar, bar), notes, &format!("agent: fill bar {bar}"));
+                Ok(json!({"track": ti, "bar": bar, "notes": n}))
+            }
+            Request::AssistAccompany { progression, bars, bass_style, comp_style } => {
+                bar_range(self.doc.song(), bars)?;
+                let key = self.key();
+                let prog = engine::assist::parse_progression(&progression, key.as_ref(), self.doc.song(), bars)?;
+                let bs = bass_style.unwrap_or_else(|| "eighths".into());
+                let cs = comp_style.unwrap_or_else(|| "arp16".into());
+                let acc = engine::assist::accompany(&prog, &bs, &cs);
+                let (nb, nc) = (acc.bass.len(), acc.comp.len());
+                let bt = self.role_track("bass", 38, "bass");
+                let ct = self.role_track("comp", 81, if cs == "pad" { "pad" } else { "arp" });
+                self.replace_range(bt, bars, acc.bass, "agent: accompaniment bass");
+                self.replace_range(ct, bars, acc.comp, "agent: accompaniment comp");
+                Ok(json!({"bass_track": bt, "comp_track": ct, "bass_notes": nb, "comp_notes": nc, "chords": prog.iter().map(|c| c.chord.name.clone()).collect::<Vec<_>>()}))
+            }
+            Request::AssistTiming { track, bars, strength, swing, humanize_ticks, humanize_vel, strict } => {
+                let i = self.track_index(track)?;
+                let range = match bars {
+                    Some(b) => Some(bar_range(self.doc.song(), b)?),
+                    None => None,
+                };
+                let grid = self.quant.ticks();
+                let seed = self.doc.revision;
+                let before = self.doc.song().tracks[i].notes.len();
+                self.doc.edit("agent: timing", |s| {
+                    let t = &mut s.tracks[i];
+                    let mut target: Vec<Note> = Vec::new();
+                    t.notes.retain(|n| {
+                        let hit = range.map(|(lo, hi)| n.start >= lo && n.start < hi).unwrap_or(true);
+                        if hit {
+                            target.push(n.clone());
+                        }
+                        !hit
+                    });
+                    if strict.unwrap_or(false) {
+                        engine::assist::strictify(&mut target, grid);
+                    } else {
+                        if let Some(st) = strength {
+                            engine::assist::quantize(&mut target, grid, st.clamp(0.0, 1.0), swing.unwrap_or(0.0));
+                        }
+                        if humanize_ticks.is_some() || humanize_vel.is_some() {
+                            engine::assist::humanize(&mut target, humanize_ticks.unwrap_or(0) as Tick, humanize_vel.unwrap_or(0), seed);
+                        }
+                    }
+                    t.notes.extend(target);
+                });
+                Ok(json!({"track": i, "notes_before": before, "notes_after": self.doc.song().tracks[i].notes.len()}))
+            }
+            Request::AssistHarmony { track } => {
+                let song = self.doc.song();
+                let detected = engine::assist::detect_key(song);
+                let key = self.key().or(detected.map(|(k, _)| k)).ok_or("no notes to analyse")?;
+                let chords = engine::assist::chords_per_bar(song, &key);
+                let ti = track.or(self.selected);
+                let (ook, clashes): (Vec<Value>, Vec<Value>) = match ti.and_then(|t| song.tracks.get(t)) {
+                    Some(t) => (
+                        engine::assist::out_of_key(t, &key).into_iter().map(|i| note_json(song, &t.notes[i], t.is_percussion())).collect(),
+                        engine::assist::strong_beat_clashes(song, t, &chords).into_iter().map(|(i, p)| json!({"note": note_json(song, &t.notes[i], false), "suggest": score::notes::note_name(p)})).collect(),
+                    ),
+                    None => (vec![], vec![]),
+                };
+                Ok(json!({
+                    "song_key": song.key,
+                    "detected_key": detected.map(|(k, c)| json!({"name": k.name(), "confidence": c})),
+                    "scale": key.mode.intervals().iter().map(|i| engine::theory::pitch_class_name((key.tonic + i) % 12)).collect::<Vec<_>>(),
+                    "chords": chords.iter().map(|c| json!({"bar": c.bar, "chord": c.chord.name, "roman": c.roman, "confidence": c.confidence})).collect::<Vec<_>>(),
+                    "track": ti,
+                    "out_of_key": ook,
+                    "strong_beat_clashes": clashes,
+                }))
+            }
+            Request::AssistSnapStrongBeats { track } => {
+                let i = self.track_index(track)?;
+                let song = self.doc.song();
+                let key = self.key().or(engine::assist::detect_key(song).map(|(k, _)| k)).ok_or("no key")?;
+                let chords = engine::assist::chords_per_bar(song, &key);
+                let clashes = engine::assist::strong_beat_clashes(song, &song.tracks[i], &chords);
+                let n = clashes.len();
+                self.doc.edit("agent: snap strong beats", |s| {
+                    for (idx, p) in clashes {
+                        s.tracks[i].notes[idx].pitch = p;
+                    }
+                });
+                Ok(json!({"moved": n}))
+            }
+            Request::ArrangeVary { track, bars, variation } => {
+                let i = self.track_index(track)?;
+                bar_range(self.doc.song(), bars)?;
+                use engine::arrange::Variation;
+                let (name, arg) = variation.split_once(':').unwrap_or((variation.as_str(), ""));
+                let num = || arg.trim_start_matches('+').parse::<i32>().map_err(|_| format!("'{variation}' needs a number, e.g. diatonic:+2"));
+                let v = match name {
+                    "diatonic" => Variation::Diatonic(num()?),
+                    "octave" => Variation::Octave(num()?),
+                    "transpose" => Variation::Transpose(num()?),
+                    "invert" => Variation::Invert,
+                    "thin" => Variation::Thin,
+                    "retrograde" => Variation::Retrograde,
+                    "accent" => Variation::Accent,
+                    _ => return Err(format!("unknown variation '{variation}'")),
+                };
+                let key = self.key();
+                self.doc.edit(format!("agent: {variation}"), |s| engine::arrange::vary(s, i, bars, v, key.as_ref()));
+                Ok(json!({"track": i, "bars": bars, "variation": variation}))
+            }
+            Request::ArrangeCounterLine { track, bars } => {
+                let i = self.track_index(track)?;
+                bar_range(self.doc.song(), bars)?;
+                let key = self.key().or(engine::assist::detect_key(self.doc.song()).map(|(k, _)| k)).ok_or("no key")?;
+                let notes = engine::arrange::counter_line(self.doc.song(), i, bars, &key);
+                let src = self.doc.song().tracks[i].clone();
+                let n = self.doc.song().tracks.len();
+                let count = notes.len();
+                self.doc.edit("agent: counter-line", |s| {
+                    let mut t = Track::new(format!("{} counter", src.name), (n % 15) as u8 + if n % 15 >= 9 { 1 } else { 0 }, src.program);
+                    t.instrument = src.instrument;
+                    t.notes = notes;
+                    s.tracks.push(t);
+                });
+                Ok(json!({"track": n, "notes": count}))
+            }
+            Request::ArrangeDuplicateBars { bars, to_bar } => {
+                bar_range(self.doc.song(), bars)?;
+                self.doc.edit("agent: duplicate bars", |s| engine::arrange::duplicate_bars(s, bars, to_bar.max(1)));
+                Ok(json!({"length_bars": self.doc.song().length_bars()}))
+            }
+            Request::ArrangeInsertBars { at_bar, count } => {
+                self.doc.edit("agent: insert bars", |s| engine::arrange::insert_bars(s, at_bar.max(1), count));
+                Ok(json!({"length_bars": self.doc.song().length_bars()}))
+            }
+            Request::ArrangeDeleteBars { bars } => {
+                bar_range(self.doc.song(), bars)?;
+                self.doc.edit("agent: delete bars", |s| engine::arrange::delete_bars(s, bars));
+                Ok(json!({"length_bars": self.doc.song().length_bars()}))
+            }
         }
     }
 

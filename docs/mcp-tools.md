@@ -93,6 +93,17 @@ with line numbers for `.score` parse errors.
 | `ui_selection` | none | JSON: selected track, selected notes, visible bars, playhead |
 | `undo` | none | ok / error when nothing to undo |
 | `redo` | none | ok / error when nothing to redo |
+| `assist_drums` | `style`, `bars: [first, last]` | writes a kick/snare/hat pattern into the drum track (created if missing) |
+| `assist_fill` | `bar`, `style?`, `variant?: 0..2` | one-bar drum fill |
+| `assist_accompany` | `progression`, `bars`, `bass_style?`, `comp_style?` | Bass + Comp tracks from chord names or roman numerals |
+| `assist_timing` | `track`, `bars?`, `strength?`, `swing?`, `humanize_ticks?`, `humanize_vel?`, `strict?` | quantize / humanize / strict chiptune |
+| `assist_harmony` | `track?` | report: key, chord per bar, out-of-key notes, strong-beat clashes |
+| `assist_snap_strong_beats` | `track` | moves strong-beat non-chord notes to chord tones |
+| `arrange_vary` | `track`, `bars`, `variation` (`diatonic:+2`, `octave:-1`, `transpose:3`, `invert`, `thin`, `retrograde`, `accent`) | one-click variation |
+| `arrange_counter_line` | `track`, `bars` | counter-line into a new track |
+| `arrange_duplicate_bars` | `bars`, `to_bar` | copies bars of every track, later material moves right |
+| `arrange_insert_bars` | `at_bar`, `count` | inserts empty bars |
+| `arrange_delete_bars` | `bars` | deletes bars, closing the gap |
 
 Every tool maps 1:1 onto a `mcp::Request` variant (`crates/mcp/src/lib.rs`);
 parameter names and shapes mirror the variant fields.

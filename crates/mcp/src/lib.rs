@@ -67,6 +67,27 @@ pub enum Request {
     UiSelection,
     Undo,
     Redo,
+    /// Write a drum pattern (rock, funk, breakbeat, halftime, four, march, shuffle)
+    /// into the drum track for the bar range, creating the track if needed.
+    AssistDrums { style: String, bars: (u32, u32) },
+    /// One-bar drum fill in `bar` (variant 0..2).
+    AssistFill { bar: u32, style: Option<String>, variant: Option<u8> },
+    /// Bass + comp tracks from a chord progression ("Am F C G", "i VI III VII", "Am | F G").
+    AssistAccompany { progression: String, bars: (u32, u32), bass_style: Option<String>, comp_style: Option<String> },
+    /// Quantize / humanize / strict-chiptune a track (optionally only a bar range).
+    AssistTiming { track: usize, bars: Option<(u32, u32)>, strength: Option<f32>, swing: Option<f32>, humanize_ticks: Option<u32>, humanize_vel: Option<u8>, strict: Option<bool> },
+    /// Harmony report: detected key, chord per bar, out-of-key notes and strong-beat clashes of a track.
+    AssistHarmony { track: Option<usize> },
+    /// Move strong-beat notes of a track to the nearest chord tone.
+    AssistSnapStrongBeats { track: usize },
+    /// Variation on a track's bar range: "diatonic:+2", "octave:-1", "transpose:3", "invert", "thin", "retrograde", "accent".
+    ArrangeVary { track: usize, bars: (u32, u32), variation: String },
+    /// Counter-line for a track's bar range into a new track.
+    ArrangeCounterLine { track: usize, bars: (u32, u32) },
+    /// Copy bars (all tracks) so they start at `to_bar` (later material moves right).
+    ArrangeDuplicateBars { bars: (u32, u32), to_bar: u32 },
+    ArrangeInsertBars { at_bar: u32, count: u32 },
+    ArrangeDeleteBars { bars: (u32, u32) },
 }
 
 /// One tool call in flight: the request and where to send the JSON answer.

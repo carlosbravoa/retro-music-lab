@@ -75,7 +75,7 @@ impl App {
     }
 
     /// Find a track by role (name match or percussion), else create it with a fitting sound.
-    fn role_track(&mut self, role: &str, program: u8, template: &str) -> usize {
+    pub fn role_track(&mut self, role: &str, program: u8, template: &str) -> usize {
         let song = self.doc.song();
         let found = song.tracks.iter().position(|t| {
             if role == "drums" {
@@ -109,7 +109,7 @@ impl App {
         n
     }
 
-    fn replace_range(&mut self, track: usize, bars: (u32, u32), notes: Vec<Note>, label: &str) {
+    pub fn replace_range(&mut self, track: usize, bars: (u32, u32), notes: Vec<Note>, label: &str) {
         let song = self.doc.song();
         let lo = song.tick_of_bar(bars.0.max(1));
         let hi = song.tick_of_bar(bars.1.max(bars.0) + 1);
