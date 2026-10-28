@@ -73,6 +73,14 @@ chipsmith --demo c64 --save demo.score              # write a demo to study
 cargo install --path app --locked                   # puts chipsmith in ~/.cargo/bin
 ```
 
+## Learning the app
+
+Help > Tutorials (also listed on the start page) walks through the main
+features in five short interactive guides: your first beat, recording a
+melody, bass and chords with Assist, shaping a sound, arranging and
+exporting. Each step ticks itself off when you have done it. F1 lists every
+shortcut. `chipsmith --tutorial first-beat` starts one from the command line.
+
 ## For coding agents
 
 `skills/chipsmith-score/` is a Claude Code skill that teaches an agent the

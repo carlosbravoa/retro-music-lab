@@ -13,6 +13,7 @@ mod midi;
 mod settings;
 mod theme;
 mod tracks_ui;
+mod tutorial;
 mod ui;
 mod render;
 mod roll;
@@ -94,6 +95,7 @@ pub struct App {
     /// Scancode -> sounding pitches (several in chord mode).
     pub held: HashMap<Scancode, Vec<u8>>,
     pub assist: assist_ui::AssistState,
+    pub tut: tutorial::TutorialState,
     pub arr: arrange_ui::ArrangeState,
     pub looping: bool,
     /// Loop range set by an agent or a section; None = whole song.
@@ -142,6 +144,7 @@ impl App {
             keymap: KeyMap::default(),
             held: HashMap::new(),
             assist: assist_ui::AssistState::default(),
+            tut: tutorial::TutorialState::default(),
             arr: arrange_ui::ArrangeState::default(),
             looping: false,
             loop_custom: None,
@@ -177,6 +180,7 @@ impl App {
         self.handle.send(Command::SetMetronome(s.metronome));
         self.keymap.velocity = s.velocity.clamp(1, 127);
         self.keymap.octave = s.octave.clamp(-4, 4);
+        self.tut.completed = s.tutorials_done.clone();
         self.uist.show_keys = s.show_keys;
         self.uist.show_scope = s.show_scope;
         if !s.midi_port.is_empty() {
@@ -381,6 +385,7 @@ impl App {
     }
 
     fn note_down(&mut self, sc: Scancode) {
+        self.tut.keys_played = true;
         if self.held.contains_key(&sc) {
             return;
         }
@@ -760,10 +765,11 @@ struct Cli {
     size: (u32, u32),
     check: bool,
     save: Option<PathBuf>,
+    tutorial: Option<String>,
 }
 
 fn parse_cli() -> Result<Cli> {
-    let mut cli = Cli { path: None, render: None, seconds: None, screenshot: None, frames: 30, play: false, demo: None, grid: false, no_mcp: false, midi_out: None, midi_all: false, scale: None, size: (1280, 760), check: false, save: None };
+    let mut cli = Cli { path: None, render: None, seconds: None, screenshot: None, frames: 30, play: false, demo: None, grid: false, no_mcp: false, midi_out: None, midi_all: false, scale: None, size: (1280, 760), check: false, save: None, tutorial: None };
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -773,6 +779,7 @@ fn parse_cli() -> Result<Cli> {
             "--frames" => cli.frames = args.next().context("--frames needs a number")?.parse()?,
             "--play" => cli.play = true,
             "--check" => cli.check = true,
+            "--tutorial" => cli.tutorial = Some(args.next().context("--tutorial needs an id: first-beat|melody|accompany|sound|arrange")?),
             "--save" => cli.save = Some(PathBuf::from(args.next().context("--save needs a .score path")?)),
             "--grid" => cli.grid = true,
             "--no-mcp" => cli.no_mcp = true,
@@ -786,7 +793,7 @@ fn parse_cli() -> Result<Cli> {
             "--midi-out" => cli.midi_out = Some(args.next().context("--midi-out needs a port name substring")?),
             "--demo" => cli.demo = Some(args.next().context("--demo needs a chip: nes|gameboy|c64|atari|gm")?),
             "-h" | "--help" => {
-                println!("chipsmith [song.score|song.mid] [--demo nes|gameboy|c64|atari|gm] [--play] [--check] [--save out.score] [--render out.wav [--seconds N]] [--grid] [--no-mcp] [--midi-out name] [--scale N] [--size WxH (UI points)] [--screenshot out.ppm [--frames N]]");
+                println!("chipsmith [song.score|song.mid] [--demo nes|gameboy|c64|atari|gm] [--play] [--check] [--save out.score] [--render out.wav [--seconds N]] [--grid] [--tutorial id] [--no-mcp] [--midi-out name] [--scale N] [--size WxH (UI points)] [--screenshot out.ppm [--frames N]]");
                 std::process::exit(0);
             }
             other if !other.starts_with('-') => cli.path = Some(PathBuf::from(other)),
@@ -932,6 +939,9 @@ fn main() -> Result<()> {
     }
     if cli.grid {
         app.view = View::Grid;
+    }
+    if let Some(id) = &cli.tutorial {
+        app.start_tutorial_by_id(id);
     }
     if !cli.no_mcp {
         let (tx, rx) = std::sync::mpsc::channel();

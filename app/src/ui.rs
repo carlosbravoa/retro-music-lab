@@ -128,7 +128,10 @@ impl App {
         let name = self.doc.path.as_ref().and_then(|p| p.file_stem()).map(|n| format!("{}.mid", n.to_string_lossy())).unwrap_or_else(|| "song.mid".into());
         if let Some(p) = rfd::FileDialog::new().add_filter("Standard MIDI file", &["mid"]).set_file_name(name).save_file() {
             match score::midi::export_midi(self.doc.song()).map_err(|e| e.to_string()).and_then(|b| std::fs::write(&p, b).map_err(|e| e.to_string())) {
-                Ok(()) => self.status_line = format!("Exported {}", p.display()),
+                Ok(()) => {
+                    self.status_line = format!("Exported {}", p.display());
+                    self.tut.exported = true;
+                }
                 Err(e) => self.status_line = format!("MIDI export failed: {e}"),
             }
         }
@@ -138,7 +141,10 @@ impl App {
         let name = self.doc.path.as_ref().and_then(|p| p.file_stem()).map(|n| format!("{}.wav", n.to_string_lossy())).unwrap_or_else(|| "song.wav".into());
         if let Some(p) = rfd::FileDialog::new().add_filter("WAV audio", &["wav"]).set_file_name(name).save_file() {
             match crate::render::render_song(self.doc.song(), None).and_then(|buf| crate::render::write_wav(&p, &buf, crate::render::SAMPLE_RATE)) {
-                Ok(()) => self.status_line = format!("Rendered {}", p.display()),
+                Ok(()) => {
+                    self.status_line = format!("Rendered {}", p.display());
+                    self.tut.exported = true;
+                }
                 Err(e) => self.status_line = format!("WAV export failed: {e}"),
             }
         }
@@ -155,6 +161,7 @@ impl App {
     pub fn ui(&mut self, ctx: &egui::Context) {
         self.poll_audition();
         self.poll_autosave();
+        self.poll_tutorial();
         self.roll.loop_range = self.looping.then(|| self.loop_range());
         let playing = self.handle.status.is_playing();
         let pos = self.handle.status.position();
@@ -319,6 +326,7 @@ impl App {
                     }
                 });
                 ui.menu_button("Help", |ui| {
+                    ui.menu_button("Tutorials", |ui| self.tutorial_list(ui, false));
                     if ui.button("Keyboard shortcuts    F1").clicked() {
                         self.uist.show_help = !self.uist.show_help;
                         ui.close();
@@ -342,6 +350,7 @@ impl App {
                 ui.label(RichText::new(&self.status_line).color(TEXT_DIM));
             });
             egui::CentralPanel::default().show(ctx, |ui| self.welcome(ui));
+            self.tutorial_window(ctx);
             return;
         }
 
@@ -619,6 +628,7 @@ impl App {
         }
 
         self.help_window(ctx);
+        self.tutorial_window(ctx);
         self.template_dialog(ctx);
         self.poll_recording();
         self.poll_mcp();
@@ -717,6 +727,11 @@ impl App {
                     }
                 }
             }
+
+            ui.add_space(22.0);
+            ui.label(RichText::new("LEARN").small().color(TEXT_DIM));
+            ui.add_space(4.0);
+            self.tutorial_list(ui, true);
 
             if !recent.is_empty() {
                 ui.add_space(22.0);
@@ -1008,6 +1023,7 @@ impl App {
                     for (k, d) in [
                         ("Space", "play / stop"),
                         ("Ctrl+R", "record into the selected track (1-bar count-in); with Loop on, every pass adds notes"),
+                        ("Help > Tutorials", "step-by-step guides: first beat, melody, accompaniment, sounds, arranging"),
                         ("Home", "to start"),
                         ("Ctrl+L", "loop on/off"),
                         ("Ctrl+M", "metronome"),
