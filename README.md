@@ -35,7 +35,7 @@ to standard MIDI. Full scope and milestones: `SCOPE.md`.
   metronome, velocity, octave, SoundFont path, last file).
 - Offline render to WAV, demo songs per chip (`--demo nes`).
 - MCP server for coding agents (see `docs/mcp-tools.md`).
-- UI: HiDPI aware (auto-detected, `--scale 2`, Ctrl+= / Ctrl+-), system
+- UI: HiDPI aware (auto-detected, `--scale 2`, `--size 1920x1080`, Ctrl+= / Ctrl+-), system
   fonts, menus, transport bar with tempo/time signature/key, track list with
   mute/solo/volume and rename, Sound / Assist / Song tabs, an instrument
   editor with envelope graph and chip-specific controls, user preset library

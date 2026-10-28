@@ -739,10 +739,11 @@ struct Cli {
     midi_out: Option<String>,
     midi_all: bool,
     scale: Option<f32>,
+    size: (u32, u32),
 }
 
 fn parse_cli() -> Result<Cli> {
-    let mut cli = Cli { path: None, render: None, seconds: None, screenshot: None, frames: 30, play: false, demo: None, grid: false, no_mcp: false, midi_out: None, midi_all: false, scale: None };
+    let mut cli = Cli { path: None, render: None, seconds: None, screenshot: None, frames: 30, play: false, demo: None, grid: false, no_mcp: false, midi_out: None, midi_all: false, scale: None, size: (1280, 760) };
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -755,10 +756,15 @@ fn parse_cli() -> Result<Cli> {
             "--no-mcp" => cli.no_mcp = true,
             "--midi-all" => cli.midi_all = true,
             "--scale" => cli.scale = Some(args.next().context("--scale needs a number")?.parse()?),
+            "--size" => {
+                let v = args.next().context("--size needs WxH, e.g. 1920x1080")?;
+                let (w, h) = v.split_once('x').context("--size needs WxH, e.g. 1920x1080")?;
+                cli.size = (w.parse()?, h.parse()?);
+            }
             "--midi-out" => cli.midi_out = Some(args.next().context("--midi-out needs a port name substring")?),
             "--demo" => cli.demo = Some(args.next().context("--demo needs a chip: nes|gameboy|c64|atari|gm")?),
             "-h" | "--help" => {
-                println!("chipsmith [song.score|song.mid] [--demo nes|gameboy|c64|atari|gm] [--play] [--render out.wav [--seconds N]] [--screenshot out.ppm [--frames N]]");
+                println!("chipsmith [song.score|song.mid] [--demo nes|gameboy|c64|atari|gm] [--play] [--render out.wav [--seconds N]] [--grid] [--no-mcp] [--midi-out name] [--scale N] [--size WxH] [--screenshot out.ppm [--frames N]]");
                 std::process::exit(0);
             }
             other if !other.starts_with('-') => cli.path = Some(PathBuf::from(other)),
@@ -790,7 +796,7 @@ fn main() -> Result<()> {
     let gl_attr = video.gl_attr();
     gl_attr.set_context_profile(GLProfile::Core);
     gl_attr.set_double_buffer(true);
-    let window = video.window("Chipsmith", 1280, 760).opengl().resizable().build().context("create window")?;
+    let window = video.window("Chipsmith", cli.size.0, cli.size.1).opengl().resizable().build().context("create window")?;
     let _gl_ctx = window.gl_create_context().map_err(anyhow::Error::msg)?;
     let _ = window.subsystem().gl_set_swap_interval(SwapInterval::VSync);
 
