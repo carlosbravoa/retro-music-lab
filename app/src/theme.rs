@@ -36,8 +36,17 @@ pub fn faint(c: Color32, alpha: u8) -> Color32 {
     Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), alpha)
 }
 
+/// Read the first readable file, also looking under `$SNAP` when packaged.
 fn first_existing(paths: &[&str]) -> Option<Vec<u8>> {
-    paths.iter().find_map(|p| std::fs::read(p).ok())
+    let snap = std::env::var("SNAP").ok();
+    paths.iter().find_map(|p| {
+        if let Some(s) = &snap {
+            if let Ok(b) = std::fs::read(format!("{s}{p}")) {
+                return Some(b);
+            }
+        }
+        std::fs::read(p).ok()
+    })
 }
 
 pub fn fonts() -> FontDefinitions {

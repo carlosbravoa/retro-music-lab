@@ -1,0 +1,50 @@
+name: chipsmith
+base: core24
+adopt-info: chipsmith
+summary: Retro music maker with real chip sound (NES, Game Boy, C64, Atari)
+description: |
+  Chipsmith lets you make retro game music on a PC keyboard: play over a loop,
+  let it snap your timing and keep you in key, fill in drums and accompaniment,
+  and arrange sections. Instruments are clean-room emulations of the NES 2A03,
+  Game Boy APU, C64 SID and Atari POKEY chips plus General MIDI SoundFont
+  sounds, mixable per track. Songs are plain text (.score) that an LLM can
+  edit, export to MIDI or WAV, and an MCP server lets a coding agent work on
+  the open song.
+license: MIT
+confinement: strict
+grade: stable
+platforms:
+  amd64:
+
+apps:
+  chipsmith:
+    command: bin/chipsmith
+    extensions: [gnome]
+    plugs: [home, removable-media, audio-playback, alsa, network, network-bind]
+    environment:
+      SDL_AUDIODRIVER: pulseaudio
+      SDL_VIDEODRIVER: x11,wayland
+
+parts:
+  chipsmith:
+    plugin: rust
+    source: .
+    rust-path: [app]
+    build-packages:
+      - pkg-config
+      - libsdl2-dev
+      - libgl-dev
+      - libasound2-dev
+      - libgtk-3-dev
+    stage-packages:
+      - libsdl2-2.0-0
+      - libasound2t64
+      - fluid-soundfont-gm
+      - fonts-ubuntu
+      - fonts-dejavu-core
+    override-pull: |
+      craftctl default
+      craftctl set version="$(grep -m1 '^version = ' Cargo.toml | cut -d'"' -f2)"
+    prime:
+      - -usr/share/doc
+      - -usr/share/man

@@ -23,6 +23,11 @@ pub fn candidate_paths() -> Vec<PathBuf> {
             v.extend(sf);
         }
     }
+    if let Ok(snap) = std::env::var("SNAP") {
+        for p in ["/usr/share/sounds/sf2/FluidR3_GM.sf2", "/usr/share/sounds/sf2/default-GM.sf2"] {
+            v.push(PathBuf::from(format!("{snap}{p}")));
+        }
+    }
     for p in [
         "/usr/share/sounds/sf2/default-GM.sf2",
         "/usr/share/sounds/sf2/FluidR3_GM.sf2",
