@@ -656,7 +656,7 @@ impl App {
         }
         let lo = sel.iter().map(|n| n.start).min().unwrap() / tpb * tpb;
         let hi = sel.iter().map(|n| n.end()).max().unwrap();
-        let span = ((hi - lo + tpb - 1) / tpb).max(1) * tpb;
+        let span = (hi - lo).div_ceil(tpb).max(1) * tpb;
         let copies: Vec<Note> = sel.iter().map(|n| Note { start: n.start + span, ..n.clone() }).collect();
         let count = copies.len();
         self.doc.edit(format!("duplicate {count} notes"), |s| s.tracks[ti].notes.extend(copies.clone()));

@@ -63,8 +63,8 @@ impl GridView {
             for r in range {
                 let tick = r as Tick * step_ticks;
                 let (bar, beat) = song.bar_beat(tick);
-                let is_bar = tick % tpb == 0;
-                let is_beat = tick % score::PPQ as Tick == 0;
+                let is_bar = tick.is_multiple_of(tpb);
+                let is_beat = tick.is_multiple_of(score::PPQ as Tick);
                 let is_play = r == play_row;
                 ui.horizontal(|ui| {
                     let pos = if is_beat { format!("{bar:03}:{:02}", beat as u32) } else { format!("    .{:02}", ((beat.fract()) * 100.0).round() as u32) };

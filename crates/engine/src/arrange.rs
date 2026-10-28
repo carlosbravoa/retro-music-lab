@@ -79,8 +79,7 @@ pub fn duplicate_bars(song: &mut Song, bars: (u32, u32), to_bar: u32) {
 
 /// Replace `repeat=n` markers by actual copies (so the roll shows what plays).
 pub fn unroll_repeats(song: &mut Song) {
-    loop {
-        let Some(idx) = song.sections.iter().position(|s| s.repeat > 1) else { break };
+    while let Some(idx) = song.sections.iter().position(|s| s.repeat > 1) {
         let s = song.sections[idx].clone();
         let n = s.end_bar - s.start_bar + 1;
         let times = s.repeat - 1;

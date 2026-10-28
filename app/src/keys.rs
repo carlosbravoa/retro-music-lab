@@ -23,10 +23,9 @@ impl KeyMap {
         let upper = [Q, Num2, W, Num3, E, R, Num5, T, Num6, Y, Num7, U, I, Num9, O, Num0, P, LeftBracket, Equals, RightBracket];
         let base = if let Some(i) = lower.iter().position(|k| *k == sc) {
             48 + i as i32
-        } else if let Some(i) = upper.iter().position(|k| *k == sc) {
-            60 + i as i32
         } else {
-            return None;
+            let i = upper.iter().position(|k| *k == sc)?;
+            60 + i as i32
         };
         let n = base + self.octave * 12;
         (0..=127).contains(&n).then_some(n as u8)

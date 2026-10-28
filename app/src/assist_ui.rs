@@ -133,7 +133,7 @@ impl App {
     pub fn fill_in(&mut self) {
         let song = self.doc.song();
         let (cur_bar, _) = song.bar_beat(self.handle.status.position());
-        let bar = song.sections.iter().filter(|s| s.start_bar > cur_bar + 0).map(|s| s.start_bar - 1).min().filter(|b| *b >= cur_bar).unwrap_or(cur_bar);
+        let bar = song.sections.iter().filter(|s| s.start_bar > cur_bar).map(|s| s.start_bar - 1).min().filter(|b| *b >= cur_bar).unwrap_or(cur_bar);
         let bar = bar.max(1);
         let notes = assist::drum_fill(song, &self.assist.drum_style, bar, self.assist.fill_variant);
         let ti = self.role_track("drums", 0, "kit");

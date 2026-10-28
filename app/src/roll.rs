@@ -369,7 +369,7 @@ impl RollView {
             let mut t = (self.scroll_x / quant as f32).floor() * quant as f32;
             while t < self.scroll_x + visible_ticks {
                 let x = x_of(t);
-                if (t as Tick) % PPQ as Tick != 0 {
+                if !(t as Tick).is_multiple_of(PPQ as Tick) {
                     painter.line_segment([Pos2::new(x, grid.min.y), Pos2::new(x, grid.max.y)], Stroke::new(1.0_f32, Color32::from_gray(44)));
                 }
                 t += quant as f32;

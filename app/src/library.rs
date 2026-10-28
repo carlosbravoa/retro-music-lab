@@ -39,7 +39,7 @@ pub fn list_presets() -> Vec<(String, Vec<(String, String)>)> {
             }
         }
     }
-    out.sort_by(|a, b| a.0.to_lowercase().cmp(&b.0.to_lowercase()));
+    out.sort_by_key(|a| a.0.to_lowercase());
     out
 }
 

@@ -32,6 +32,7 @@ fn pattern(style: &str) -> Option<Pat> {
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn lay(notes: &mut Vec<Note>, song: &Song, bar: u32, steps: &str, key: u8, accent: u8, soft: u8, swing: f32) {
     let base = song.tick_of_bar(bar);
     let step = PPQ as Tick / 4;
@@ -312,7 +313,7 @@ pub fn accompany(chords: &[PlacedChord], bass_style: &str, comp_style: &str) -> 
                 let mut t = pc.start;
                 let mut i = 0;
                 while t < pc.end {
-                    let up = (i / cycle.len()) % 2 == 0;
+                    let up = (i / cycle.len()).is_multiple_of(2);
                     let idx = if up { i % cycle.len() } else { cycle.len() - 1 - i % cycle.len() };
                     comp.push(Note::new(t, s16 - 10, cycle[idx], if i % 4 == 0 { 100 } else { 84 }));
                     t += s16;
@@ -476,8 +477,8 @@ pub fn chords_per_bar(song: &Song, key: &Key) -> Vec<BarChord> {
             continue;
         }
         let mut best: Option<(u8, f32)> = None;
-        for d in 0..iv.len() {
-            let root = (key.tonic + iv[d]) % 12;
+        for interval in iv.iter() {
+            let root = (key.tonic + interval) % 12;
             let tri = key.chord(60 + root, false);
             let score: f32 = tri.iter().enumerate().map(|(i, p)| w[(p % 12) as usize] * if i == 0 { 1.2 } else { 1.0 }).sum();
             if best.map(|b| score > b.1).unwrap_or(true) {
@@ -506,7 +507,7 @@ pub fn strong_beat_clashes(song: &Song, track: &Track, chords: &[BarChord]) -> V
     let beat = PPQ as Tick;
     for (i, n) in track.notes.iter().enumerate() {
         let (bar, b) = song.bar_beat(n.start);
-        let on_strong = (n.start % beat) == 0 && ((b - 1.0).round() as u32) % 2 == 0;
+        let on_strong = (n.start % beat) == 0 && ((b - 1.0).round() as u32).is_multiple_of(2);
         if !on_strong {
             continue;
         }
