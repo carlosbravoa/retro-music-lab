@@ -23,6 +23,17 @@ pub fn render_song(song: &Song, seconds: Option<f64>) -> Result<Vec<f32>> {
     for chunk in out.chunks_mut(1024) {
         eng.render(chunk);
     }
+    let units: Vec<String> = chips::presets::CHIPS
+        .iter()
+        .enumerate()
+        .filter_map(|(i, c)| {
+            let u = handle.status.chip_units[i].load(std::sync::atomic::Ordering::Relaxed);
+            (u > 0).then(|| format!("{c} x{u}"))
+        })
+        .collect();
+    if !units.is_empty() {
+        println!("chip units used: {}", units.join(", "));
+    }
     Ok(out)
 }
 

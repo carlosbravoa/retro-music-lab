@@ -3,6 +3,7 @@
 
 pub mod document;
 pub mod playable;
+pub mod presets;
 pub mod sequencer;
 
 pub use document::Document;

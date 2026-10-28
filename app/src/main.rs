@@ -2,6 +2,7 @@
 //! SoundFont, see it in a piano roll, jam on the PC keyboard.
 
 mod keys;
+mod panel;
 mod render;
 mod roll;
 
@@ -14,6 +15,7 @@ use egui_sdl2_gl::sdl2::video::{GLProfile, SwapInterval};
 use egui_sdl2_gl::{egui, gl, sdl2, DpiScaling, ShaderVersion};
 use engine::{Command, Document, EngineHandle};
 use keys::KeyMap;
+use panel::PanelState;
 use roll::{RollAction, RollView};
 use score::Song;
 use std::collections::HashSet;
@@ -35,6 +37,7 @@ struct App {
     doc: Document,
     handle: EngineHandle,
     roll: RollView,
+    panel: PanelState,
     selected: Option<usize>,
     keymap: KeyMap,
     held: HashSet<Scancode>,
@@ -70,16 +73,21 @@ impl App {
         match score::load_path(&path) {
             Ok(song) => {
                 let n: usize = song.tracks.iter().map(|t| t.notes.len()).sum();
-                self.status_line = format!("Loaded {} ({} tracks, {} notes, {:.0} bpm)", path.display(), song.tracks.len(), n, song.initial_bpm());
-                self.doc = Document::new(song, Some(path.clone()));
-                self.path_field = path.display().to_string();
-                self.selected = None;
-                self.handle.send(Command::Stop);
-                self.handle.send(Command::Seek(0));
-                self.push_song();
+                let msg = format!("Loaded {} ({} tracks, {} notes, {:.0} bpm)", path.display(), song.tracks.len(), n, song.initial_bpm());
+                self.load_song(song, Some(path), msg);
             }
             Err(e) => self.status_line = format!("Open failed: {e}"),
         }
+    }
+
+    fn load_song(&mut self, song: Song, path: Option<PathBuf>, msg: String) {
+        self.status_line = msg;
+        self.path_field = path.as_ref().map(|p| p.display().to_string()).unwrap_or_default();
+        self.doc = Document::new(song, path);
+        self.selected = None;
+        self.handle.send(Command::Stop);
+        self.handle.send(Command::Seek(0));
+        self.push_song();
     }
 
     fn save(&mut self) {
@@ -164,6 +172,29 @@ impl App {
 
         egui::TopBottomPanel::top("toolbar").show(ctx, |ui| {
             ui.horizontal(|ui| {
+                let mut new_song: Option<(String, bool)> = None;
+                ui.menu_button("New", |ui| {
+                    for chip in ["gm", "nes", "gameboy", "c64", "atari"] {
+                        if ui.button(chips::presets::chip_display_name(chip)).clicked() {
+                            new_song = Some((chip.to_string(), false));
+                            ui.close_menu();
+                        }
+                    }
+                });
+                ui.menu_button("Demo", |ui| {
+                    for chip in ["gm", "nes", "gameboy", "c64", "atari"] {
+                        if ui.button(chips::presets::chip_display_name(chip)).clicked() {
+                            new_song = Some((chip.to_string(), true));
+                            ui.close_menu();
+                        }
+                    }
+                });
+                if let Some((chip, demo)) = new_song {
+                    let song = if demo { engine::presets::demo_song(&chip) } else { engine::presets::new_song(&chip) };
+                    let msg = format!("{} song for {}", if demo { "Demo" } else { "New" }, chips::presets::chip_display_name(&chip));
+                    self.load_song(song, None, msg);
+                }
+                ui.separator();
                 if ui.button(if playing { "■ Stop" } else { "▶ Play" }).clicked() {
                     self.toggle_play();
                 }
@@ -262,6 +293,12 @@ impl App {
             }
         });
 
+        egui::SidePanel::right("instruments").default_width(300.0).show(ctx, |ui| {
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                panel::instrument_panel(ui, &mut self.panel, &mut self.doc, self.selected, &self.handle.status);
+            });
+        });
+
         egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| {
             match self.roll.show(ui, self.doc.song(), self.selected, pos, playing) {
                 RollAction::Seek(t) => self.handle.send(Command::Seek(t)),
@@ -282,10 +319,11 @@ struct Cli {
     screenshot: Option<PathBuf>,
     frames: u32,
     play: bool,
+    demo: Option<String>,
 }
 
 fn parse_cli() -> Result<Cli> {
-    let mut cli = Cli { path: None, render: None, seconds: None, screenshot: None, frames: 30, play: false };
+    let mut cli = Cli { path: None, render: None, seconds: None, screenshot: None, frames: 30, play: false, demo: None };
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -294,8 +332,9 @@ fn parse_cli() -> Result<Cli> {
             "--screenshot" => cli.screenshot = Some(PathBuf::from(args.next().context("--screenshot needs a .ppm path")?)),
             "--frames" => cli.frames = args.next().context("--frames needs a number")?.parse()?,
             "--play" => cli.play = true,
+            "--demo" => cli.demo = Some(args.next().context("--demo needs a chip: nes|gameboy|c64|atari|gm")?),
             "-h" | "--help" => {
-                println!("chipsmith [song.score|song.mid] [--play] [--render out.wav [--seconds N]] [--screenshot out.ppm [--frames N]]");
+                println!("chipsmith [song.score|song.mid] [--demo nes|gameboy|c64|atari|gm] [--play] [--render out.wav [--seconds N]] [--screenshot out.ppm [--frames N]]");
                 std::process::exit(0);
             }
             other if !other.starts_with('-') => cli.path = Some(PathBuf::from(other)),
@@ -308,8 +347,11 @@ fn parse_cli() -> Result<Cli> {
 fn main() -> Result<()> {
     let cli = parse_cli()?;
     if let Some(out) = &cli.render {
-        let path = cli.path.clone().context("--render needs a song file")?;
-        let song = score::load_path(&path)?;
+        let song = match (&cli.demo, &cli.path) {
+            (Some(chip), _) => engine::presets::demo_song(chip),
+            (None, Some(path)) => score::load_path(path)?,
+            (None, None) => anyhow::bail!("--render needs a song file or --demo"),
+        };
         let buf = render::render_song(&song, cli.seconds)?;
         let (peak, rms) = render::stats(&buf);
         render::write_wav(out, &buf, render::SAMPLE_RATE)?;
@@ -374,6 +416,7 @@ fn main() -> Result<()> {
         doc: Document::new(Song::default(), None),
         handle,
         roll: RollView::default(),
+        panel: PanelState::default(),
         selected: None,
         keymap: KeyMap::default(),
         held: HashSet::new(),
@@ -386,6 +429,9 @@ fn main() -> Result<()> {
     app.push_song();
     if let Some(p) = arg_path {
         app.open(p);
+    }
+    if let Some(chip) = &cli.demo {
+        app.load_song(engine::presets::demo_song(chip), None, format!("Demo song for {}", chips::presets::chip_display_name(chip)));
     }
     if cli.play {
         app.handle.send(Command::Play);

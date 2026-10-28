@@ -1,2 +1,314 @@
-//! Voice allocation across chip units (filled in with the instrument layer).
-pub struct Rack;
+//! Voice allocation across chip units. One unit per chip by default (authentic
+//! voice limits); when a chip runs out of voices a second unit is spawned (the
+//! "escape") up to `max_units`, and the UI shows the count as a warning.
+
+use crate::core::{ChipCore, VoiceKind, VoiceState};
+use crate::cores::new_core;
+use crate::instrument::{ActiveNote, EnvState, InstrumentDef, NoteEffects, FRAME_HZ};
+use std::collections::HashMap;
+
+struct Unit {
+    chip: String,
+    core: Box<dyn ChipCore>,
+    slots: Vec<Option<ActiveNote>>,
+    /// Voice reserved as the second half of a 16-bit POKEY pair.
+    partner_of: Vec<Option<usize>>,
+}
+
+pub struct Rack {
+    sample_rate: u32,
+    units: Vec<Unit>,
+    defs: HashMap<u32, InstrumentDef>,
+    pub max_units: usize,
+    frame_acc: f64,
+    age: u64,
+    silent: VoiceState,
+}
+
+impl Rack {
+    pub fn new(sample_rate: u32) -> Self {
+        Rack { sample_rate, units: Vec::new(), defs: HashMap::new(), max_units: 4, frame_acc: 0.0, age: 0, silent: VoiceState::default() }
+    }
+
+    /// Replace the instrument set. Units stay (and keep sounding notes).
+    pub fn configure(&mut self, defs: Vec<InstrumentDef>) {
+        self.defs = defs.into_iter().map(|d| (d.id, d)).collect();
+        for u in &mut self.units {
+            for d in self.defs.values().filter(|d| d.chip == u.chip) {
+                for (k, v) in &d.chip_params {
+                    u.core.set_param(usize::MAX, k, v);
+                }
+            }
+        }
+    }
+
+    pub fn has_instrument(&self, id: u32) -> bool {
+        self.defs.contains_key(&id)
+    }
+
+    pub fn unit_count(&self, chip: &str) -> usize {
+        self.units.iter().filter(|u| u.chip == chip).count()
+    }
+
+    pub fn active_voices(&self, chip: &str) -> usize {
+        self.units.iter().filter(|u| u.chip == chip).map(|u| u.slots.iter().filter(|s| s.is_some()).count()).sum()
+    }
+
+    fn spawn_unit(&mut self, chip: &str) -> Option<usize> {
+        if self.unit_count(chip) >= self.max_units {
+            return None;
+        }
+        let core = new_core(chip, self.sample_rate)?;
+        let n = core.voices().len();
+        let mut unit = Unit { chip: chip.to_string(), core, slots: (0..n).map(|_| None).collect(), partner_of: vec![None; n] };
+        for d in self.defs.values().filter(|d| d.chip == chip) {
+            for (k, v) in &d.chip_params {
+                unit.core.set_param(usize::MAX, k, v);
+            }
+        }
+        self.units.push(unit);
+        Some(self.units.len() - 1)
+    }
+
+    fn voice_fits(kind: VoiceKind, want: VoiceKind) -> bool {
+        kind == want
+    }
+
+    /// Find (unit, voice) for a new note, stealing or spawning as needed.
+    fn allocate(&mut self, def: &InstrumentDef, kind: VoiceKind, paired: bool) -> Option<(usize, usize)> {
+        let fits = |u: &Unit, v: usize| -> bool {
+            Self::voice_fits(u.core.voices()[v], kind)
+                && u.partner_of[v].is_none()
+                && (!paired || (v % 2 == 0 && v + 1 < u.slots.len() && u.slots[v + 1].is_none() && u.partner_of[v + 1].is_none()))
+        };
+        // 1. free voice in an existing unit
+        for (ui, u) in self.units.iter().enumerate() {
+            if u.chip != def.chip {
+                continue;
+            }
+            for v in 0..u.slots.len() {
+                if u.slots[v].is_none() && fits(u, v) {
+                    return Some((ui, v));
+                }
+            }
+        }
+        // 2. spawn another unit (escape hatch)
+        if let Some(ui) = self.spawn_unit(&def.chip) {
+            let u = &self.units[ui];
+            for v in 0..u.slots.len() {
+                if fits(u, v) {
+                    return Some((ui, v));
+                }
+            }
+        }
+        // 3. steal: released notes first, then the oldest
+        let mut best: Option<(usize, usize, u64, bool)> = None;
+        for (ui, u) in self.units.iter().enumerate() {
+            if u.chip != def.chip {
+                continue;
+            }
+            for v in 0..u.slots.len() {
+                if !Self::voice_fits(u.core.voices()[v], kind) || u.partner_of[v].is_some() {
+                    continue;
+                }
+                if let Some(n) = &u.slots[v] {
+                    let key = (ui, v, n.age, !n.gate);
+                    let better = match best {
+                        None => true,
+                        Some((_, _, age, released)) => (key.3, std::cmp::Reverse(n.age)) > (released, std::cmp::Reverse(age)),
+                    };
+                    if better {
+                        best = Some(key);
+                    }
+                }
+            }
+        }
+        best.map(|(ui, v, _, _)| (ui, v))
+    }
+
+    pub fn note_on(&mut self, inst: u32, key: u8, vel: u8, effects: &[(String, String)]) {
+        let Some(def) = self.defs.get(&inst).cloned() else { return };
+        // polyphony limit per instrument: retire its oldest note
+        let active: usize = self.units.iter().map(|u| u.slots.iter().flatten().filter(|n| n.inst == inst).count()).sum();
+        if active >= def.poly.max(1) as usize {
+            let mut oldest: Option<(usize, usize, u64)> = None;
+            for (ui, u) in self.units.iter().enumerate() {
+                for (v, s) in u.slots.iter().enumerate() {
+                    if let Some(n) = s {
+                        if n.inst == inst && oldest.map(|o| n.age < o.2).unwrap_or(true) {
+                            oldest = Some((ui, v, n.age));
+                        }
+                    }
+                }
+            }
+            if let Some((ui, v, _)) = oldest {
+                self.free(ui, v);
+            }
+        }
+        let kit_sound = def.kit.as_ref().and_then(|k| k.sound(key)).cloned();
+        if def.kit.is_some() && kit_sound.is_none() {
+            return; // unmapped drum key
+        }
+        let kind = kit_sound.as_ref().map(|s| s.kind).unwrap_or(def.kind);
+        let paired = def.chip == "atari" && def.voice_params.iter().any(|(k, v)| k == "pair" && v == "1");
+        // Drum kits live on one channel per voice kind: a new hit cuts the previous
+        // one of the same kind (authentic), instead of grabbing another voice.
+        if def.kit.is_some() {
+            let mut hit: Option<(usize, usize)> = None;
+            for (ui, u) in self.units.iter().enumerate() {
+                for (vi, s) in u.slots.iter().enumerate() {
+                    if let Some(n) = s {
+                        if n.inst == inst && n.kit_sound.as_ref().map(|k| k.kind) == Some(kind) {
+                            hit = Some((ui, vi));
+                        }
+                    }
+                }
+            }
+            if let Some((ui, vi)) = hit {
+                self.free(ui, vi);
+            }
+        }
+        let Some((ui, v)) = self.allocate(&def, kind, paired) else { return };
+        self.free(ui, v);
+        let unit = &mut self.units[ui];
+        for (k, val) in &def.voice_params {
+            unit.core.set_param(v, k, val);
+        }
+        if let Some(s) = &kit_sound {
+            for (k, val) in &s.params {
+                unit.core.set_param(v, k, val);
+            }
+        }
+        if paired {
+            unit.partner_of[v + 1] = Some(v);
+        }
+        self.age += 1;
+        let effects = NoteEffects::parse(&def.chip, kind, effects);
+        let mut note = ActiveNote { inst, key, vel, gate: true, env: EnvState::new(), frame: 0, age: self.age, effects, kit_sound, state: VoiceState::default() };
+        // push the first frame immediately so short notes are never missed
+        let st = note.frame(&def);
+        unit.core.set_voice(v, &st);
+        unit.slots[v] = Some(note);
+    }
+
+    pub fn note_off(&mut self, inst: u32, key: u8) {
+        for u in &mut self.units {
+            for s in u.slots.iter_mut().flatten() {
+                if s.inst == inst && s.key == key && s.gate {
+                    s.gate = false;
+                    if s.kit_sound.is_some() {
+                        // drums ring out fully
+                        s.gate = true;
+                    }
+                }
+            }
+        }
+    }
+
+    fn free(&mut self, ui: usize, v: usize) {
+        let unit = &mut self.units[ui];
+        if unit.slots[v].is_some() {
+            unit.core.set_voice(v, &self.silent);
+            unit.slots[v] = None;
+        }
+        if let Some(p) = unit.partner_of.iter().position(|p| *p == Some(v)) {
+            unit.partner_of[p] = None;
+            unit.core.set_param(v, "pair", "0");
+        }
+    }
+
+    pub fn all_notes_off(&mut self) {
+        for ui in 0..self.units.len() {
+            for v in 0..self.units[ui].slots.len() {
+                self.free(ui, v);
+            }
+            self.units[ui].core.reset();
+        }
+    }
+
+    /// Advance the 60 Hz macro clock: update every sounding voice.
+    fn tick(&mut self) {
+        let defs = &self.defs;
+        for u in &mut self.units {
+            for v in 0..u.slots.len() {
+                let mut done = false;
+                if let Some(n) = u.slots[v].as_mut() {
+                    if let Some(def) = defs.get(&n.inst) {
+                        let st = n.frame(def);
+                        u.core.set_voice(v, &st);
+                        done = n.finished();
+                    } else {
+                        done = true;
+                    }
+                }
+                if done {
+                    u.core.set_voice(v, &self.silent);
+                    u.slots[v] = None;
+                    if let Some(p) = u.partner_of.iter().position(|p| *p == Some(v)) {
+                        u.partner_of[p] = None;
+                        u.core.set_param(v, "pair", "0");
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn render_add(&mut self, out: &mut [f32]) {
+        if self.units.is_empty() {
+            return;
+        }
+        let total = out.len() / 2;
+        let spf = self.sample_rate as f64 / FRAME_HZ as f64;
+        let mut done = 0usize;
+        while done < total {
+            if self.frame_acc <= 0.0 {
+                self.tick();
+                self.frame_acc += spf;
+            }
+            let n = (self.frame_acc.ceil() as usize).min(total - done).max(1);
+            for u in &mut self.units {
+                u.core.render_add(&mut out[done * 2..(done + n) * 2]);
+            }
+            done += n;
+            self.frame_acc -= n as f64;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn def(id: u32, params: &[(&str, &str)]) -> InstrumentDef {
+        let p: Vec<(String, String)> = params.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        InstrumentDef::from_params(id, "t", &p).unwrap()
+    }
+
+    #[test]
+    fn allocates_and_escapes() {
+        let mut r = Rack::new(48000);
+        r.configure(vec![def(0, &[("chip", "nes"), ("voice", "pulse"), ("poly", "4")])]);
+        r.note_on(0, 60, 100, &[]);
+        r.note_on(0, 64, 100, &[]);
+        assert_eq!(r.unit_count("nes"), 1);
+        assert_eq!(r.active_voices("nes"), 2);
+        r.note_on(0, 67, 100, &[]); // third pulse: NES only has two -> second unit
+        assert_eq!(r.unit_count("nes"), 2);
+        r.note_off(0, 60);
+        let mut buf = vec![0f32; 2 * 48000];
+        r.render_add(&mut buf); // 1 s: released note finishes
+        assert!(r.active_voices("nes") <= 2);
+        r.all_notes_off();
+        assert_eq!(r.active_voices("nes"), 0);
+    }
+
+    #[test]
+    fn polyphony_limit_steals() {
+        let mut r = Rack::new(48000);
+        r.configure(vec![def(1, &[("chip", "gameboy"), ("voice", "pulse"), ("poly", "1")])]);
+        r.note_on(1, 60, 100, &[]);
+        r.note_on(1, 62, 100, &[]);
+        assert_eq!(r.active_voices("gameboy"), 1);
+        assert_eq!(r.unit_count("gameboy"), 1);
+    }
+}

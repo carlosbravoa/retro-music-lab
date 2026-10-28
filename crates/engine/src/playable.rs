@@ -9,7 +9,9 @@ use std::sync::Arc;
 pub enum RouteKind {
     /// Rendered by the SoundFont synth on this MIDI channel.
     Gm,
-    /// Rendered by chip synth `idx` (M1).
+    /// Rendered by the chip rack through instrument `id`.
+    Inst(u32),
+    /// Rendered by an extra test synth `idx`.
     Chip(u16),
 }
 
@@ -33,6 +35,8 @@ pub enum EventKind {
 pub struct Event {
     pub tick: Tick,
     pub track: u16,
+    /// Index of the note in its track (for per-note effects).
+    pub note: u32,
     pub kind: EventKind,
 }
 
@@ -49,9 +53,9 @@ impl Playable {
         let routes = allocate_routes(&song);
         let mut events = Vec::new();
         for (ti, tr) in song.tracks.iter().enumerate() {
-            for n in &tr.notes {
-                events.push(Event { tick: n.start, track: ti as u16, kind: EventKind::NoteOn { key: n.pitch, vel: n.vel } });
-                events.push(Event { tick: n.end(), track: ti as u16, kind: EventKind::NoteOff { key: n.pitch } });
+            for (ni, n) in tr.notes.iter().enumerate() {
+                events.push(Event { tick: n.start, track: ti as u16, note: ni as u32, kind: EventKind::NoteOn { key: n.pitch, vel: n.vel } });
+                events.push(Event { tick: n.end(), track: ti as u16, note: ni as u32, kind: EventKind::NoteOff { key: n.pitch } });
             }
         }
         // offs before ons at the same tick so retriggers work
@@ -79,6 +83,9 @@ fn allocate_routes(song: &Song) -> Vec<Route> {
         .iter()
         .map(|tr| {
             let inst = song.instrument_for_track(tr);
+            if let Some(i) = inst.filter(|i| i.chip().is_some()) {
+                return Route { kind: RouteKind::Inst(i.id), channel: 0, program: 0, bank: 0, muted: is_muted(tr) };
+            }
             let is_perc = tr.is_percussion()
                 || inst.map(|i| i.get("bank") == Some("128") || i.get("kit").is_some()).unwrap_or(false);
             let program = inst

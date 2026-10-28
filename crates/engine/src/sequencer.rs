@@ -2,6 +2,8 @@
 //! Nothing here allocates or blocks on the hot path except swapping songs.
 
 use crate::playable::{EventKind, Playable, RouteKind};
+use chips::instrument::InstrumentDef;
+use chips::Rack;
 use score::{Tick, PPQ};
 use sf2::GmSynth;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -30,6 +32,9 @@ pub struct Status {
     pub load_pct: AtomicU32,
     pub sample_rate: AtomicU32,
     pub buffer_frames: AtomicU32,
+    /// Chip units in use, indexed like `chips::presets::CHIPS` (nes, gameboy, c64, atari).
+    pub chip_units: [AtomicU32; 4],
+    pub chip_voices: [AtomicU32; 4],
 }
 
 impl Status {
@@ -72,6 +77,12 @@ impl Sequencer {
 
     fn set_song(&mut self, p: Arc<Playable>, synths: &mut Synths) {
         self.all_notes_off(synths);
+        let defs: Vec<InstrumentDef> = p.song.instruments.iter().filter_map(|i| InstrumentDef::from_params(i.id, &i.name, &i.params)).collect();
+        synths.rack.max_units = match score::attr(&p.song.extra_header, "strict") {
+            Some("1") | Some("true") | Some("yes") => 1,
+            _ => 4,
+        };
+        synths.rack.configure(defs);
         if self.mutes.len() != p.routes.len() {
             self.mutes = p.routes.iter().map(|r| r.muted).collect();
         }
@@ -116,7 +127,8 @@ impl Sequencer {
                 if self.mutes.get(e.track as usize).copied().unwrap_or(false) {
                     return;
                 }
-                synths.note_on(r.kind, r.channel, key, vel);
+                let effects: &[(String, String)] = p.song.tracks.get(e.track as usize).and_then(|t| t.notes.get(e.note as usize)).map(|n| n.effects.as_slice()).unwrap_or(&[]);
+                synths.note_on(r.kind, r.channel, key, vel, effects);
                 if self.active.len() < self.active.capacity() {
                     self.active.push((e.track, key));
                 }
@@ -203,17 +215,19 @@ impl Sequencer {
 /// All synths living on the audio thread.
 pub struct Synths {
     pub gm: Option<GmSynth>,
+    pub rack: Rack,
     pub chips: Vec<Box<dyn chips::ChipSynth>>,
 }
 
 impl Synths {
-    fn note_on(&mut self, kind: RouteKind, channel: u8, key: u8, vel: u8) {
+    fn note_on(&mut self, kind: RouteKind, channel: u8, key: u8, vel: u8, effects: &[(String, String)]) {
         match kind {
             RouteKind::Gm => {
                 if let Some(g) = self.gm.as_mut() {
                     g.note_on(channel, key, vel)
                 }
             }
+            RouteKind::Inst(id) => self.rack.note_on(id, key, vel, effects),
             RouteKind::Chip(i) => {
                 if let Some(c) = self.chips.get_mut(i as usize) {
                     c.note_on(channel, key, vel)
@@ -228,6 +242,7 @@ impl Synths {
                     g.note_off(channel, key)
                 }
             }
+            RouteKind::Inst(id) => self.rack.note_off(id, key),
             RouteKind::Chip(i) => {
                 if let Some(c) = self.chips.get_mut(i as usize) {
                     c.note_off(channel, key)
@@ -239,6 +254,7 @@ impl Synths {
         if let Some(g) = self.gm.as_mut() {
             g.all_notes_off();
         }
+        self.rack.all_notes_off();
         for c in &mut self.chips {
             c.all_notes_off();
         }
@@ -247,6 +263,7 @@ impl Synths {
         if let Some(g) = self.gm.as_mut() {
             g.render_add(out);
         }
+        self.rack.render_add(out);
         for c in &mut self.chips {
             c.render_add(out);
         }
@@ -302,10 +319,10 @@ impl AudioEngine {
             Command::NoteOn { track, key, vel } => {
                 if let Some(p) = &self.seq.playable {
                     if let Some(r) = p.routes.get(track as usize) {
-                        self.synths.note_on(r.kind, r.channel, key, vel);
+                        self.synths.note_on(r.kind, r.channel, key, vel, &[]);
                     }
                 } else {
-                    self.synths.note_on(RouteKind::Gm, 0, key, vel);
+                    self.synths.note_on(RouteKind::Gm, 0, key, vel, &[]);
                 }
             }
             Command::NoteOff { track, key } => {
@@ -333,6 +350,10 @@ impl AudioEngine {
             *s = (*s * self.gain).clamp(-1.0, 1.0);
         }
         self.status.position.store(self.seq.pos as Tick, std::sync::atomic::Ordering::Relaxed);
+        for (i, chip) in chips::presets::CHIPS.iter().enumerate() {
+            self.status.chip_units[i].store(self.synths.rack.unit_count(chip) as u32, Ordering::Relaxed);
+            self.status.chip_voices[i].store(self.synths.rack.active_voices(chip) as u32, Ordering::Relaxed);
+        }
         self.status.playing.store(self.seq.playing, std::sync::atomic::Ordering::Relaxed);
         let frames = out.len() / 2;
         let budget = frames as f64 / self.seq.sample_rate;
@@ -346,7 +367,7 @@ pub fn create(sample_rate: u32, buffer_frames: u32, gm: Option<GmSynth>) -> (Aud
     let status = Arc::new(Status::default());
     status.sample_rate.store(sample_rate, Ordering::Relaxed);
     status.buffer_frames.store(buffer_frames, Ordering::Relaxed);
-    let engine = AudioEngine { seq: Sequencer::new(sample_rate), synths: Synths { gm, chips: Vec::new() }, rx, status: status.clone(), gain: 0.8 };
+    let engine = AudioEngine { seq: Sequencer::new(sample_rate), synths: Synths { gm, rack: Rack::new(sample_rate), chips: Vec::new() }, rx, status: status.clone(), gain: 0.8 };
     (engine, EngineHandle { tx, status })
 }
 
