@@ -11,7 +11,10 @@ use std::sync::Arc;
 
 pub enum Command {
     Play,
+    /// Click for this many ticks at the current tempo, then play from the current position.
+    PlayCountIn(Tick),
     Stop,
+    SetMetronome(bool),
     Seek(Tick),
     SetLoop(Option<(Tick, Tick)>),
     SetSong(Arc<Playable>),
@@ -35,6 +38,10 @@ pub struct Status {
     /// Chip units in use, indexed like `chips::presets::CHIPS` (nes, gameboy, c64, atari).
     pub chip_units: [AtomicU32; 4],
     pub chip_voices: [AtomicU32; 4],
+    /// Ticks of count-in still to go (0 when none).
+    pub countin: AtomicU64,
+    /// Incremented every time the loop wraps, so recording can commit a pass.
+    pub loop_wraps: AtomicU32,
 }
 
 impl Status {
@@ -68,11 +75,53 @@ pub struct Sequencer {
     /// (track, key) pairs currently sounding from the sequencer, for clean stops.
     active: Vec<(u16, u8)>,
     sample_rate: f64,
+    metronome: bool,
+    /// Count-in ticks remaining; while > 0 the transport clicks but does not move.
+    countin: f64,
+    countin_total: f64,
+    /// Beat index the last click was produced for (absolute beat number, or count-in beat).
+    last_click_beat: i64,
+    click: Click,
+    loop_wraps: u32,
+}
+
+/// A tiny synthesized metronome click (decaying sine).
+#[derive(Default)]
+struct Click {
+    remaining: u32,
+    phase: f32,
+    step: f32,
+    amp: f32,
+}
+
+impl Click {
+    fn trigger(&mut self, sample_rate: f64, accent: bool) {
+        self.remaining = (sample_rate * 0.03) as u32;
+        self.phase = 0.0;
+        self.step = (if accent { 1760.0 } else { 1175.0 }) / sample_rate as f32 * std::f32::consts::TAU;
+        self.amp = if accent { 0.5 } else { 0.35 };
+    }
+    fn render_add(&mut self, out: &mut [f32]) {
+        if self.remaining == 0 {
+            return;
+        }
+        for frame in out.chunks_exact_mut(2) {
+            if self.remaining == 0 {
+                break;
+            }
+            let v = self.phase.sin() * self.amp;
+            self.phase += self.step;
+            self.amp *= 0.9975;
+            self.remaining -= 1;
+            frame[0] += v;
+            frame[1] += v;
+        }
+    }
 }
 
 impl Sequencer {
     fn new(sample_rate: u32) -> Self {
-        Sequencer { playable: None, playing: false, pos: 0.0, next_event: 0, looping: None, mutes: Vec::new(), active: Vec::with_capacity(256), sample_rate: sample_rate as f64 }
+        Sequencer { playable: None, playing: false, pos: 0.0, next_event: 0, looping: None, mutes: Vec::new(), active: Vec::with_capacity(256), sample_rate: sample_rate as f64, metronome: false, countin: 0.0, countin_total: 0.0, last_click_beat: i64::MIN, click: Click::default(), loop_wraps: 0 }
     }
 
     fn set_song(&mut self, p: Arc<Playable>, synths: &mut Synths) {
@@ -142,15 +191,47 @@ impl Sequencer {
         }
     }
 
+    fn maybe_click(&mut self, beat: i64, accent: bool) {
+        if self.metronome && beat != self.last_click_beat {
+            self.last_click_beat = beat;
+            self.click.trigger(self.sample_rate, accent);
+        }
+    }
+
     /// Advance transport and render `out.len()/2` frames.
     fn render(&mut self, out: &mut [f32], synths: &mut Synths) {
         let total = out.len() / 2;
         if !self.playing || self.playable.is_none() {
             synths.render_add(out);
+            self.click.render_add(out);
             return;
         }
         let p = self.playable.clone().unwrap();
         let mut done = 0usize;
+        // count-in: click through the bar without moving the song
+        if self.countin > 0.0 {
+            let bpm = p.song.bpm_at(self.pos as Tick);
+            let tpf = bpm / 60.0 * PPQ as f64 / self.sample_rate;
+            let total_ticks = self.countin_total;
+            while done < total && self.countin > 0.0 {
+                let elapsed = total_ticks - self.countin;
+                let beat = (elapsed / PPQ as f64).floor() as i64;
+                let beats_per_bar = p.song.time_sig.quarters_per_bar().round() as i64;
+                self.maybe_click(-1000 + beat, beat % beats_per_bar.max(1) == 0);
+                let to_next_beat = ((beat + 1) as f64 * PPQ as f64 - elapsed).max(1e-6);
+                let frames = ((to_next_beat.min(self.countin)) / tpf).ceil().max(1.0) as usize;
+                let frames = frames.min(total - done);
+                synths.render_add(&mut out[done * 2..(done + frames) * 2]);
+                self.click.render_add(&mut out[done * 2..(done + frames) * 2]);
+                done += frames;
+                self.countin -= frames as f64 * tpf;
+            }
+            if self.countin > 0.0 {
+                return;
+            }
+            self.countin = 0.0;
+            self.last_click_beat = i64::MIN;
+        }
         while done < total {
             let bpm = p.song.bpm_at(self.pos as Tick);
             let tpf = bpm / 60.0 * PPQ as f64 / self.sample_rate; // ticks per frame
@@ -183,16 +264,33 @@ impl Sequencer {
                     hit_loop = false;
                 }
             }
+            // metronome: split at the next beat so clicks land on the beat
+            let beat_now = (self.pos / PPQ as f64).floor() as i64;
+            let next_beat_tick = (beat_now + 1) as f64 * PPQ as f64;
+            if self.metronome {
+                let bpb = p.song.time_sig.quarters_per_bar().round() as i64;
+                let on_beat = (self.pos - beat_now as f64 * PPQ as f64) < 1.0;
+                if on_beat {
+                    self.maybe_click(beat_now, beat_now % bpb.max(1) == 0);
+                }
+                if next_beat_tick < boundary && next_beat_tick > self.pos {
+                    boundary = next_beat_tick;
+                    hit_loop = false;
+                }
+            }
             let frames = ((boundary - self.pos) / tpf).ceil().max(0.0) as usize;
             let frames = frames.min(total - done);
             if frames > 0 {
                 synths.render_add(&mut out[done * 2..(done + frames) * 2]);
+                self.click.render_add(&mut out[done * 2..(done + frames) * 2]);
                 done += frames;
                 self.pos += frames as f64 * tpf;
             }
             if hit_loop && self.pos >= boundary - 1e-6 {
                 let start = self.looping.unwrap().0;
                 self.seek(start, synths);
+                self.loop_wraps = self.loop_wraps.wrapping_add(1);
+                self.last_click_beat = i64::MIN;
             } else if frames == 0 && !hit_loop {
                 // boundary coincided with pos (event exactly here); loop again to fire it
                 if p.events.get(self.next_event).map(|e| (e.tick as f64) > self.pos).unwrap_or(true) {
@@ -287,10 +385,21 @@ impl AudioEngine {
                     self.seq.next_event = p.event_index_at(self.seq.pos as Tick);
                 }
             }
+            Command::PlayCountIn(ticks) => {
+                self.seq.countin = ticks as f64;
+                self.seq.countin_total = ticks as f64;
+                self.seq.last_click_beat = i64::MIN;
+                self.seq.playing = true;
+                if let Some(p) = &self.seq.playable {
+                    self.seq.next_event = p.event_index_at(self.seq.pos as Tick);
+                }
+            }
             Command::Stop => {
                 self.seq.playing = false;
+                self.seq.countin = 0.0;
                 self.seq.all_notes_off(&mut self.synths);
             }
+            Command::SetMetronome(on) => self.seq.metronome = on,
             Command::Seek(t) => self.seq.seek(t, &mut self.synths),
             Command::SetLoop(l) => self.seq.looping = l,
             Command::SetSong(p) => self.seq.set_song(p, &mut self.synths),
@@ -355,6 +464,8 @@ impl AudioEngine {
             self.status.chip_voices[i].store(self.synths.rack.active_voices(chip) as u32, Ordering::Relaxed);
         }
         self.status.playing.store(self.seq.playing, std::sync::atomic::Ordering::Relaxed);
+        self.status.countin.store(self.seq.countin.max(0.0) as u64, Ordering::Relaxed);
+        self.status.loop_wraps.store(self.seq.loop_wraps, Ordering::Relaxed);
         let frames = out.len() / 2;
         let budget = frames as f64 / self.seq.sample_rate;
         let pct = (t0.elapsed().as_secs_f64() / budget * 100.0) as u32;

@@ -113,7 +113,7 @@ pub fn instrument_panel(ui: &mut egui::Ui, st: &mut PanelState, doc: &mut Docume
                                 }
                             });
                             st.editing = Some(id);
-                            ui.close_menu();
+                            ui.close();
                         }
                     }
                 });

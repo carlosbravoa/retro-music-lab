@@ -1,6 +1,7 @@
-//! Chipsmith: retro music maker. M0 = load a .score/.mid, play it through a
-//! SoundFont, see it in a piano roll, jam on the PC keyboard.
+//! Chipsmith: retro music maker. SDL2 window, egui UI, audio callback into the
+//! engine. See SCOPE.md for the milestones.
 
+mod grid;
 mod keys;
 mod panel;
 mod render;
@@ -13,13 +14,16 @@ use egui_sdl2_gl::sdl2::event::Event;
 use egui_sdl2_gl::sdl2::keyboard::{Keycode, Mod, Scancode};
 use egui_sdl2_gl::sdl2::video::{GLProfile, SwapInterval};
 use egui_sdl2_gl::{egui, gl, sdl2, DpiScaling, ShaderVersion};
+use engine::theory::Key;
 use engine::{Command, Document, EngineHandle};
+use grid::{GridAction, GridView};
 use keys::KeyMap;
 use panel::PanelState;
 use roll::{RollAction, RollView};
-use score::Song;
-use std::collections::HashSet;
+use score::{Note, Song, Tick, PPQ};
+use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::Ordering;
 use std::time::Instant;
 
 struct Callback {
@@ -33,15 +37,60 @@ impl AudioCallback for Callback {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum View {
+    Roll,
+    Grid,
+}
+
+/// Quantize grid: divisions per beat, optionally triplet.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Quant {
+    div: u32,
+    triplet: bool,
+}
+
+impl Quant {
+    const CHOICES: [(Quant, &'static str); 7] = [
+        (Quant { div: 1, triplet: false }, "1/4"),
+        (Quant { div: 2, triplet: false }, "1/8"),
+        (Quant { div: 4, triplet: false }, "1/16"),
+        (Quant { div: 8, triplet: false }, "1/32"),
+        (Quant { div: 2, triplet: true }, "1/8T"),
+        (Quant { div: 4, triplet: true }, "1/16T"),
+        (Quant { div: 1, triplet: true }, "1/4T"),
+    ];
+    fn ticks(self) -> Tick {
+        let t = PPQ as Tick / self.div as Tick;
+        if self.triplet { t * 2 / 3 } else { t }
+    }
+    fn label(self) -> &'static str {
+        Self::CHOICES.iter().find(|(q, _)| *q == self).map(|(_, l)| *l).unwrap_or("?")
+    }
+}
+
 struct App {
     doc: Document,
     handle: EngineHandle,
     roll: RollView,
+    grid: GridView,
     panel: PanelState,
+    view: View,
     selected: Option<usize>,
     keymap: KeyMap,
-    held: HashSet<Scancode>,
+    /// Scancode -> sounding pitches (several in chord mode).
+    held: HashMap<Scancode, Vec<u8>>,
     looping: bool,
+    metronome: bool,
+    scale_lock: bool,
+    chord_mode: bool,
+    quant: Quant,
+    recording: bool,
+    /// Notes recorded in the current pass, not yet committed.
+    take: Vec<Note>,
+    /// Pitch -> (start tick, velocity) for keys still held while recording.
+    pending: HashMap<u8, (Tick, u8)>,
+    last_wraps: u32,
     status_line: String,
     sf2_name: String,
     path_field: String,
@@ -49,6 +98,33 @@ struct App {
 }
 
 impl App {
+    fn new(handle: EngineHandle, sf2_name: String) -> App {
+        App {
+            doc: Document::new(Song::default(), None),
+            handle,
+            roll: RollView::default(),
+            grid: GridView::default(),
+            panel: PanelState::default(),
+            view: View::Roll,
+            selected: None,
+            keymap: KeyMap::default(),
+            held: HashMap::new(),
+            looping: false,
+            metronome: false,
+            scale_lock: false,
+            chord_mode: false,
+            quant: Quant { div: 4, triplet: false },
+            recording: false,
+            take: Vec::new(),
+            pending: HashMap::new(),
+            last_wraps: 0,
+            status_line: "New or Demo to start, or open a .score/.mid. Space plays, Z-/ and Q-] play notes, Ctrl+R records.".into(),
+            sf2_name,
+            path_field: String::new(),
+            last_sent_revision: u64::MAX,
+        }
+    }
+
     fn push_song(&mut self) {
         self.handle.send(Command::SetSong(self.doc.playable()));
         self.last_sent_revision = self.doc.revision;
@@ -58,15 +134,19 @@ impl App {
         self.apply_loop();
     }
 
-    fn apply_loop(&mut self) {
+    fn loop_range(&self) -> (Tick, Tick) {
         let song = self.doc.song();
-        let range = if self.looping {
-            let end = song.tick_of_bar(song.length_bars() + 1);
-            Some((0, end.max(song.ticks_per_bar())))
-        } else {
-            None
-        };
+        let end = song.tick_of_bar(song.length_bars() + 1);
+        (0, end.max(song.ticks_per_bar()))
+    }
+
+    fn apply_loop(&mut self) {
+        let range = self.looping.then(|| self.loop_range());
         self.handle.send(Command::SetLoop(range));
+    }
+
+    fn key(&self) -> Option<Key> {
+        self.doc.song().key.as_deref().and_then(Key::parse)
     }
 
     fn open(&mut self, path: PathBuf) {
@@ -85,6 +165,10 @@ impl App {
         self.path_field = path.as_ref().map(|p| p.display().to_string()).unwrap_or_default();
         self.doc = Document::new(song, path);
         self.selected = None;
+        self.roll.selection.clear();
+        self.recording = false;
+        self.take.clear();
+        self.pending.clear();
         self.handle.send(Command::Stop);
         self.handle.send(Command::Seek(0));
         self.push_song();
@@ -92,33 +176,237 @@ impl App {
 
     fn save(&mut self) {
         if self.doc.path.as_ref().map(|p| p.extension().map(|e| e != "score").unwrap_or(true)).unwrap_or(true) {
-            // imported MIDI or untitled: save next to it as .score
             let p = self.doc.path.clone().unwrap_or_else(|| PathBuf::from("untitled.score")).with_extension("score");
             self.doc.path = Some(p);
         }
         match self.doc.save() {
-            Ok(p) => self.status_line = format!("Saved {}", p.display()),
+            Ok(p) => {
+                self.status_line = format!("Saved {}", p.display());
+                self.path_field = p.display().to_string();
+            }
             Err(e) => self.status_line = format!("Save failed: {e}"),
         }
     }
 
     fn toggle_play(&mut self) {
         if self.handle.status.is_playing() {
-            self.handle.send(Command::Stop);
+            self.stop();
         } else {
             self.handle.send(Command::Play);
         }
     }
 
+    fn stop(&mut self) {
+        self.handle.send(Command::Stop);
+        if self.recording {
+            self.finish_pending(self.handle.status.position());
+            self.commit_take("record");
+            self.recording = false;
+        }
+    }
+
+    fn toggle_record(&mut self) {
+        if self.recording {
+            self.finish_pending(self.handle.status.position());
+            self.commit_take("record");
+            self.recording = false;
+            self.status_line = "Recording stopped".into();
+            return;
+        }
+        if self.selected.is_none() {
+            self.status_line = "Select a track to record into".into();
+            return;
+        }
+        self.recording = true;
+        self.last_wraps = self.handle.status.loop_wraps.load(Ordering::Relaxed);
+        if !self.handle.status.is_playing() {
+            if !self.looping {
+                self.looping = true;
+                self.apply_loop();
+            }
+            let bar = self.doc.song().ticks_per_bar();
+            self.handle.send(Command::PlayCountIn(bar));
+            self.status_line = "Count-in... play on the keyboard, the loop records every pass (Ctrl+R stops)".into();
+        } else {
+            self.status_line = "Recording".into();
+        }
+    }
+
+    /// Pitches a physical key produces right now (scale lock, chord mode).
+    fn pitches_for(&self, sc: Scancode) -> Vec<u8> {
+        let Some(raw) = self.keymap.note(sc) else { return vec![] };
+        let key = self.key();
+        let p = match (self.scale_lock, key) {
+            (true, Some(k)) => k.snap(raw),
+            _ => raw,
+        };
+        match (self.chord_mode, key) {
+            (true, Some(k)) => k.chord(p, false),
+            (true, None) => vec![p, p + 4, p + 7].into_iter().filter(|x| *x <= 127).collect(),
+            _ => vec![p],
+        }
+    }
+
+    fn note_down(&mut self, sc: Scancode) {
+        if self.held.contains_key(&sc) {
+            return;
+        }
+        let pitches = self.pitches_for(sc);
+        if pitches.is_empty() {
+            return;
+        }
+        let track = self.selected.unwrap_or(0) as u16;
+        let vel = self.keymap.velocity;
+        let pos = self.handle.status.position();
+        let recording_live = self.recording && self.handle.status.is_playing() && self.handle.status.countin.load(Ordering::Relaxed) == 0;
+        for &p in &pitches {
+            self.handle.send(Command::NoteOn { track, key: p, vel });
+            if recording_live {
+                self.pending.insert(p, (pos, vel));
+            }
+        }
+        if self.view == View::Grid {
+            let step = self.quant.ticks();
+            let row = self.grid.row;
+            let col = self.grid.col;
+            let tick = row as Tick * step;
+            let dur = step * self.grid.step.max(1) as Tick;
+            if col < self.doc.song().tracks.len() {
+                self.doc.edit("enter note", |s| {
+                    let t = &mut s.tracks[col];
+                    t.notes.retain(|n| !(n.start == tick && pitches.contains(&n.pitch)));
+                    for &p in &pitches {
+                        t.notes.push(Note::new(tick, dur, p, vel));
+                    }
+                });
+                self.grid.row += self.grid.step.max(1);
+                self.grid.scroll_to_cursor = true;
+            }
+        }
+        self.held.insert(sc, pitches);
+    }
+
+    fn note_up(&mut self, sc: Scancode) {
+        let Some(pitches) = self.held.remove(&sc) else { return };
+        let track = self.selected.unwrap_or(0) as u16;
+        let pos = self.handle.status.position();
+        for p in pitches {
+            self.handle.send(Command::NoteOff { track, key: p });
+            if let Some((start, vel)) = self.pending.remove(&p) {
+                self.add_to_take(start, pos, p, vel);
+            }
+        }
+    }
+
+    fn add_to_take(&mut self, start: Tick, end: Tick, pitch: u8, vel: u8) {
+        let q = self.quant.ticks();
+        let (loop_start, loop_end) = self.loop_range();
+        let s = (start + q / 2) / q * q;
+        let mut e = if end >= start { end } else { loop_end }; // key released after a wrap
+        e = ((e + q / 2) / q * q).max(s + q);
+        if self.looping {
+            e = e.min(loop_end.max(s + q));
+        }
+        let _ = loop_start;
+        self.take.push(Note::new(s, e - s, pitch, vel));
+    }
+
+    /// Close notes still held (loop wrapped or recording stopped) at `at`.
+    fn finish_pending(&mut self, at: Tick) {
+        let pend: Vec<(u8, (Tick, u8))> = self.pending.drain().collect();
+        for (p, (start, vel)) in pend {
+            self.add_to_take(start, at, p, vel);
+            // keep recording the held key from the loop start
+            if self.recording {
+                self.pending.insert(p, (0, vel));
+            }
+        }
+    }
+
+    fn commit_take(&mut self, label: &str) {
+        if self.take.is_empty() {
+            return;
+        }
+        let Some(ti) = self.selected else { return };
+        let notes = std::mem::take(&mut self.take);
+        let n = notes.len();
+        self.doc.edit(format!("{label} ({n} notes)"), |s| {
+            if let Some(t) = s.tracks.get_mut(ti) {
+                t.notes.extend(notes);
+            }
+        });
+    }
+
+    /// Called every frame: commit a recording pass when the loop wraps.
+    fn poll_recording(&mut self) {
+        if !self.recording {
+            return;
+        }
+        let wraps = self.handle.status.loop_wraps.load(Ordering::Relaxed);
+        if wraps != self.last_wraps {
+            self.last_wraps = wraps;
+            let (_, end) = self.loop_range();
+            self.finish_pending(end);
+            self.commit_take("record pass");
+        }
+        if !self.handle.status.is_playing() {
+            self.finish_pending(self.handle.status.position());
+            self.commit_take("record");
+            self.recording = false;
+        }
+    }
+
+    fn delete_selection(&mut self) {
+        match self.view {
+            View::Roll => {
+                let Some(ti) = self.selected else { return };
+                if self.roll.selection.is_empty() {
+                    return;
+                }
+                let sel = std::mem::take(&mut self.roll.selection);
+                self.doc.edit(format!("delete {} notes", sel.len()), |s| {
+                    let t = &mut s.tracks[ti];
+                    let mut i = 0;
+                    t.notes.retain(|_| {
+                        let keep = !sel.contains(&i);
+                        i += 1;
+                        keep
+                    });
+                });
+            }
+            View::Grid => {
+                let step = self.quant.ticks();
+                let tick = self.grid.row as Tick * step;
+                let col = self.grid.col;
+                if col < self.doc.song().tracks.len() {
+                    self.doc.edit("clear cell", |s| s.tracks[col].notes.retain(|n| !(n.start >= tick && n.start < tick + step)));
+                }
+            }
+        }
+    }
+
     fn key_down(&mut self, sc: Scancode, keycode: Option<Keycode>, m: Mod, repeat: bool) {
         let ctrl = m.intersects(Mod::LCTRLMOD | Mod::RCTRLMOD);
-        if repeat {
+        let shift = m.intersects(Mod::LSHIFTMOD | Mod::RSHIFTMOD);
+        if repeat && !matches!(keycode, Some(Keycode::Up | Keycode::Down | Keycode::Left | Keycode::Right)) {
             return;
         }
         match keycode {
             Some(Keycode::Space) => return self.toggle_play(),
             Some(Keycode::Home) => return self.handle.send(Command::Seek(0)),
             Some(Keycode::Escape) => return self.handle.send(Command::Panic),
+            Some(Keycode::Tab) => {
+                self.view = if self.view == View::Roll { View::Grid } else { View::Roll };
+                self.grid.scroll_to_cursor = true;
+                return;
+            }
+            Some(Keycode::Delete) | Some(Keycode::Backspace) => return self.delete_selection(),
+            Some(Keycode::Z) if ctrl && shift => {
+                if let Some(l) = self.doc.redo() {
+                    self.status_line = format!("Redo {l}");
+                }
+                return;
+            }
             Some(Keycode::Z) if ctrl => {
                 if let Some(l) = self.doc.undo() {
                     self.status_line = format!("Undo {l}");
@@ -132,6 +420,19 @@ impl App {
                 return;
             }
             Some(Keycode::S) if ctrl => return self.save(),
+            Some(Keycode::R) if ctrl => return self.toggle_record(),
+            Some(Keycode::M) if ctrl => {
+                self.metronome = !self.metronome;
+                return self.handle.send(Command::SetMetronome(self.metronome));
+            }
+            Some(Keycode::K) if ctrl => {
+                self.scale_lock = !self.scale_lock;
+                return;
+            }
+            Some(Keycode::H) if ctrl => {
+                self.chord_mode = !self.chord_mode;
+                return;
+            }
             Some(Keycode::L) if ctrl => {
                 self.looping = !self.looping;
                 return self.apply_loop();
@@ -144,26 +445,71 @@ impl App {
                 self.keymap.octave = (self.keymap.octave - 1).max(-4);
                 return;
             }
+            Some(Keycode::Up) if self.view == View::Grid => {
+                self.grid.row = self.grid.row.saturating_sub(if ctrl { 4 } else { 1 });
+                self.grid.scroll_to_cursor = true;
+                return;
+            }
+            Some(Keycode::Down) if self.view == View::Grid => {
+                self.grid.row += if ctrl { 4 } else { 1 };
+                self.grid.scroll_to_cursor = true;
+                return;
+            }
+            Some(Keycode::Left) if self.view == View::Grid => {
+                self.grid.col = self.grid.col.saturating_sub(1);
+                self.selected = Some(self.grid.col);
+                return;
+            }
+            Some(Keycode::Right) if self.view == View::Grid => {
+                self.grid.col = (self.grid.col + 1).min(self.doc.song().tracks.len().saturating_sub(1));
+                self.selected = Some(self.grid.col);
+                return;
+            }
+            Some(Keycode::Up) => return self.nudge_selection(0, 1),
+            Some(Keycode::Down) => return self.nudge_selection(0, -1),
+            Some(Keycode::Left) => return self.nudge_selection(-(self.quant.ticks() as i64), 0),
+            Some(Keycode::Right) => return self.nudge_selection(self.quant.ticks() as i64, 0),
             _ => {}
         }
         if ctrl {
             return;
         }
-        if let Some(note) = self.keymap.note(sc) {
-            if self.held.insert(sc) {
-                let track = self.selected.unwrap_or(0) as u16;
-                self.handle.send(Command::NoteOn { track, key: note, vel: self.keymap.velocity });
-            }
+        self.note_down(sc);
+    }
+
+    fn nudge_selection(&mut self, dt: i64, dp: i32) {
+        if self.view == View::Roll && !self.roll.selection.is_empty() {
+            self.move_selected(dt, dp);
         }
     }
 
+    fn move_selected(&mut self, dt: i64, dp: i32) {
+        let Some(ti) = self.selected else { return };
+        let sel = self.roll.selection.clone();
+        let mut moved: Vec<Note> = Vec::new();
+        self.doc.edit("move notes", |s| {
+            let t = &mut s.tracks[ti];
+            let mut i = 0;
+            t.notes.retain(|n| {
+                let hit = sel.contains(&i);
+                i += 1;
+                if hit {
+                    let mut m = n.clone();
+                    m.start = (m.start as i64 + dt).max(0) as Tick;
+                    m.pitch = (m.pitch as i32 + dp).clamp(0, 127) as u8;
+                    moved.push(m);
+                }
+                !hit
+            });
+            t.notes.extend(moved.iter().cloned());
+        });
+        // reselect the moved notes in the re-sorted track
+        let t = &self.doc.song().tracks[ti];
+        self.roll.selection = t.notes.iter().enumerate().filter(|(_, n)| moved.contains(n)).map(|(i, _)| i).collect();
+    }
+
     fn key_up(&mut self, sc: Scancode) {
-        if self.held.remove(&sc) {
-            if let Some(note) = self.keymap.note(sc) {
-                let track = self.selected.unwrap_or(0) as u16;
-                self.handle.send(Command::NoteOff { track, key: note });
-            }
-        }
+        self.note_up(sc);
     }
 
     fn ui(&mut self, ctx: &egui::Context) {
@@ -177,7 +523,7 @@ impl App {
                     for chip in ["gm", "nes", "gameboy", "c64", "atari"] {
                         if ui.button(chips::presets::chip_display_name(chip)).clicked() {
                             new_song = Some((chip.to_string(), false));
-                            ui.close_menu();
+                            ui.close();
                         }
                     }
                 });
@@ -185,7 +531,7 @@ impl App {
                     for chip in ["gm", "nes", "gameboy", "c64", "atari"] {
                         if ui.button(chips::presets::chip_display_name(chip)).clicked() {
                             new_song = Some((chip.to_string(), true));
-                            ui.close_menu();
+                            ui.close();
                         }
                     }
                 });
@@ -195,24 +541,45 @@ impl App {
                     self.load_song(song, None, msg);
                 }
                 ui.separator();
-                if ui.button(if playing { "■ Stop" } else { "▶ Play" }).clicked() {
+                if ui.button(if playing { "Stop" } else { "Play" }).on_hover_text("Space").clicked() {
                     self.toggle_play();
                 }
-                if ui.button("⏮").on_hover_text("Home: to start").clicked() {
+                if ui.button("|<").on_hover_text("Home: to start").clicked() {
                     self.handle.send(Command::Seek(0));
+                }
+                let rec_label = if self.recording { egui::RichText::new("REC").color(egui::Color32::from_rgb(255, 70, 70)).strong() } else { egui::RichText::new("Rec") };
+                if ui.button(rec_label).on_hover_text("Ctrl+R: record over the loop (1 bar count-in)").clicked() {
+                    self.toggle_record();
                 }
                 let mut lp = self.looping;
                 if ui.toggle_value(&mut lp, "Loop").on_hover_text("Ctrl+L").changed() {
                     self.looping = lp;
                     self.apply_loop();
                 }
+                let mut met = self.metronome;
+                if ui.toggle_value(&mut met, "Click").on_hover_text("Ctrl+M metronome").changed() {
+                    self.metronome = met;
+                    self.handle.send(Command::SetMetronome(met));
+                }
                 ui.separator();
                 let (bar, beat) = self.doc.song().bar_beat(pos);
                 ui.monospace(format!("{bar:03}:{beat:05.2}"));
                 ui.label(format!("{:.0} bpm", self.doc.song().bpm_at(pos)));
                 ui.separator();
-                ui.label("File:");
-                let r = ui.add(egui::TextEdit::singleline(&mut self.path_field).desired_width(360.0));
+                egui::ComboBox::from_id_salt("quant").selected_text(format!("Grid {}", self.quant.label())).show_ui(ui, |ui| {
+                    for (q, l) in Quant::CHOICES {
+                        ui.selectable_value(&mut self.quant, q, l);
+                    }
+                });
+                ui.toggle_value(&mut self.scale_lock, "Scale").on_hover_text("Ctrl+K: keys snap to the song key");
+                ui.toggle_value(&mut self.chord_mode, "Chord").on_hover_text("Ctrl+H: one key plays a diatonic triad");
+                let mut grid = self.view == View::Grid;
+                if ui.toggle_value(&mut grid, "Grid view").on_hover_text("Tab").changed() {
+                    self.view = if grid { View::Grid } else { View::Roll };
+                    self.grid.scroll_to_cursor = true;
+                }
+                ui.separator();
+                let r = ui.add(egui::TextEdit::singleline(&mut self.path_field).desired_width(260.0).hint_text("path/to/song.score"));
                 let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                 if ui.button("Open").clicked() || enter {
                     let p = PathBuf::from(self.path_field.trim());
@@ -239,24 +606,38 @@ impl App {
                 ui.label(&self.status_line);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let st = &self.handle.status;
+                    let key = self.key().map(|k| k.name()).unwrap_or_else(|| "no key".into());
                     ui.label(format!(
-                        "{}  {} Hz / {} frames  load {}%  keys oct {:+}",
+                        "{}  {} Hz / {} frames  load {}%  |  {key}  keys oct {:+}  vel {}",
                         self.sf2_name,
-                        st.sample_rate.load(std::sync::atomic::Ordering::Relaxed),
-                        st.buffer_frames.load(std::sync::atomic::Ordering::Relaxed),
-                        st.load_pct.load(std::sync::atomic::Ordering::Relaxed),
-                        self.keymap.octave
+                        st.sample_rate.load(Ordering::Relaxed),
+                        st.buffer_frames.load(Ordering::Relaxed),
+                        st.load_pct.load(Ordering::Relaxed),
+                        self.keymap.octave,
+                        self.keymap.velocity
                     ));
                 });
             });
         });
 
-        egui::SidePanel::left("tracks").default_width(260.0).show(ctx, |ui| {
-            ui.heading(if self.doc.song().title.is_empty() { "Tracks" } else { self.doc.song().title.as_str() });
-            ui.label(format!("preset: {}   key: {}", self.doc.song().preset, self.doc.song().key.as_deref().unwrap_or("?")));
+        egui::SidePanel::left("tracks").default_width(240.0).show(ctx, |ui| {
+            let title = self.doc.song().title.clone();
+            ui.heading(if title.is_empty() { "Tracks" } else { title.as_str() });
+            let song_key = self.doc.song().key.clone().unwrap_or_default();
+            let mut key_text = song_key.clone();
+            ui.horizontal(|ui| {
+                ui.label("Key:");
+                let r = ui.add(egui::TextEdit::singleline(&mut key_text).desired_width(90.0).hint_text("A minor"));
+                if r.lost_focus() && key_text != song_key {
+                    let k = key_text.trim().to_string();
+                    self.doc.edit("set key", |s| s.key = if k.is_empty() { None } else { Some(k) });
+                }
+                ui.label(format!("preset {}", self.doc.song().preset));
+            });
             ui.separator();
             let mut mute_change: Option<(usize, bool)> = None;
             let mut select: Option<usize> = None;
+            let mut add_track = false;
             egui::ScrollArea::vertical().show(ui, |ui| {
                 for (i, tr) in self.doc.song().tracks.iter().enumerate() {
                     ui.horizontal(|ui| {
@@ -269,15 +650,30 @@ impl App {
                             None if tr.is_percussion() => "GM drums".to_string(),
                             None => score::notes::gm_name(tr.program).to_string(),
                         };
-                        let label = format!("{i:2} {}  ·  {inst}  ·  {} notes", tr.name, tr.notes.len());
+                        let c = roll::PALETTE[i % roll::PALETTE.len()];
+                        let label = egui::RichText::new(format!("{i:2} {}  ·  {inst}  ·  {}", tr.name, tr.notes.len())).color(c);
                         if ui.selectable_label(self.selected == Some(i), label).clicked() {
                             select = Some(i);
                         }
                     });
                 }
+                if ui.button("+ track").clicked() {
+                    add_track = true;
+                }
             });
             if let Some(i) = select {
                 self.selected = Some(i);
+                self.grid.col = i;
+                self.roll.selection.clear();
+            }
+            if add_track {
+                let n = self.doc.song().tracks.len();
+                self.doc.edit("add track", |s| {
+                    let mut t = score::Track::new(format!("Track {n}"), (n % 15) as u8 + if n % 15 >= 9 { 1 } else { 0 }, 80);
+                    t.instrument = s.instruments.first().map(|i| i.id);
+                    s.tracks.push(t);
+                });
+                self.selected = Some(n);
             }
             if let Some((i, m)) = mute_change {
                 self.doc.edit(if m { "mute track" } else { "unmute track" }, |s| {
@@ -288,7 +684,6 @@ impl App {
                     }
                 });
                 self.handle.send(Command::SetMute(i as u16, m));
-                // keep the audio snapshot in sync without re-sending notes
                 self.last_sent_revision = self.doc.revision;
             }
         });
@@ -299,13 +694,59 @@ impl App {
             });
         });
 
-        egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| {
-            match self.roll.show(ui, self.doc.song(), self.selected, pos, playing) {
-                RollAction::Seek(t) => self.handle.send(Command::Seek(t)),
-                RollAction::None => {}
+        egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| match self.view {
+            View::Roll => {
+                // live preview of notes being recorded
+                let mut extra: Vec<Note> = self.take.clone();
+                for (p, (start, vel)) in &self.pending {
+                    if pos > *start {
+                        extra.push(Note::new(*start, pos - *start, *p, *vel));
+                    }
+                }
+                match self.roll.show(ui, self.doc.song(), self.selected, pos, playing, self.quant.ticks(), &extra) {
+                    RollAction::Seek(t) => self.handle.send(Command::Seek(t)),
+                    RollAction::AddNote { start, pitch } => {
+                        if let Some(ti) = self.selected {
+                            let dur = self.quant.ticks();
+                            let vel = self.keymap.velocity;
+                            self.doc.edit("add note", |s| s.tracks[ti].notes.push(Note::new(start, dur, pitch, vel)));
+                            let t = &self.doc.song().tracks[ti];
+                            if let Some(i) = t.notes.iter().position(|n| n.start == start && n.pitch == pitch) {
+                                self.roll.selection.insert(i);
+                            }
+                            let track = ti as u16;
+                            self.handle.send(Command::NoteOn { track, key: pitch, vel });
+                            self.handle.send(Command::NoteOff { track, key: pitch });
+                        }
+                    }
+                    RollAction::MoveSelected { dt, dp } => self.move_selected(dt, dp),
+                    RollAction::ResizeSelected { ddur } => {
+                        if let Some(ti) = self.selected {
+                            let sel = self.roll.selection.clone();
+                            let q = self.quant.ticks() as i64;
+                            self.doc.edit("resize notes", |s| {
+                                for (i, n) in s.tracks[ti].notes.iter_mut().enumerate() {
+                                    if sel.contains(&i) {
+                                        n.dur = (n.dur as i64 + ddur).max(q) as Tick;
+                                    }
+                                }
+                            });
+                        }
+                    }
+                    RollAction::None => {}
+                }
             }
+            View::Grid => match self.grid.show(ui, self.doc.song(), pos, self.quant.ticks(), self.selected) {
+                GridAction::SetCursor(r, c) => {
+                    self.grid.row = r;
+                    self.grid.col = c;
+                    self.selected = Some(c);
+                }
+                GridAction::None => {}
+            },
         });
 
+        self.poll_recording();
         if self.doc.revision != self.last_sent_revision {
             self.push_song();
         }
@@ -320,10 +761,11 @@ struct Cli {
     frames: u32,
     play: bool,
     demo: Option<String>,
+    grid: bool,
 }
 
 fn parse_cli() -> Result<Cli> {
-    let mut cli = Cli { path: None, render: None, seconds: None, screenshot: None, frames: 30, play: false, demo: None };
+    let mut cli = Cli { path: None, render: None, seconds: None, screenshot: None, frames: 30, play: false, demo: None, grid: false };
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -332,6 +774,7 @@ fn parse_cli() -> Result<Cli> {
             "--screenshot" => cli.screenshot = Some(PathBuf::from(args.next().context("--screenshot needs a .ppm path")?)),
             "--frames" => cli.frames = args.next().context("--frames needs a number")?.parse()?,
             "--play" => cli.play = true,
+            "--grid" => cli.grid = true,
             "--demo" => cli.demo = Some(args.next().context("--demo needs a chip: nes|gameboy|c64|atari|gm")?),
             "-h" | "--help" => {
                 println!("chipsmith [song.score|song.mid] [--demo nes|gameboy|c64|atari|gm] [--play] [--render out.wav [--seconds N]] [--screenshot out.ppm [--frames N]]");
@@ -366,16 +809,10 @@ fn main() -> Result<()> {
     let gl_attr = video.gl_attr();
     gl_attr.set_context_profile(GLProfile::Core);
     gl_attr.set_double_buffer(true);
-    let window = video
-        .window("Chipsmith", 1280, 760)
-        .opengl()
-        .resizable()
-        .build()
-        .context("create window")?;
+    let window = video.window("Chipsmith", 1280, 760).opengl().resizable().build().context("create window")?;
     let _gl_ctx = window.gl_create_context().map_err(anyhow::Error::msg)?;
     let _ = window.subsystem().gl_set_swap_interval(SwapInterval::VSync);
 
-    // Audio: build the engine inside the callback factory so it knows the real spec.
     let sf_path = sf2::find_soundfont();
     let sf = match &sf_path {
         Some(p) => match sf2::load_soundfont(p) {
@@ -394,11 +831,7 @@ fn main() -> Result<()> {
     let mut handle_slot: Option<EngineHandle> = None;
     let device = audio
         .open_playback(None, &desired, |spec| {
-            let gm = sf.as_ref().and_then(|sf| {
-                sf2::GmSynth::new(sf, sf_path.as_deref().unwrap(), spec.freq as u32)
-                    .map_err(|e| eprintln!("synth: {e}"))
-                    .ok()
-            });
+            let gm = sf.as_ref().and_then(|sf| sf2::GmSynth::new(sf, sf_path.as_deref().unwrap(), spec.freq as u32).map_err(|e| eprintln!("synth: {e}")).ok());
             let (engine, handle) = engine::create(spec.freq as u32, spec.samples as u32, gm);
             handle_slot = Some(handle);
             eprintln!("audio: {} Hz, {} frames, {} ch", spec.freq, spec.samples, spec.channels);
@@ -412,20 +845,8 @@ fn main() -> Result<()> {
     let egui_ctx = egui::Context::default();
     let mut event_pump = sdl.event_pump().map_err(anyhow::Error::msg)?;
 
-    let mut app = App {
-        doc: Document::new(Song::default(), None),
-        handle,
-        roll: RollView::default(),
-        panel: PanelState::default(),
-        selected: None,
-        keymap: KeyMap::default(),
-        held: HashSet::new(),
-        looping: false,
-        status_line: "Open a .score or .mid file. Space plays, Z–M / Q–P keys play notes.".into(),
-        sf2_name: sf_path.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "no SoundFont".into()),
-        path_field: String::new(),
-        last_sent_revision: u64::MAX,
-    };
+    let sf2_name = sf_path.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "no SoundFont".into());
+    let mut app = App::new(handle, sf2_name);
     app.push_song();
     if let Some(p) = arg_path {
         app.open(p);
@@ -435,6 +856,9 @@ fn main() -> Result<()> {
     }
     if cli.play {
         app.handle.send(Command::Play);
+    }
+    if cli.grid {
+        app.view = View::Grid;
     }
     let mut frame_no: u32 = 0;
 
@@ -449,6 +873,10 @@ fn main() -> Result<()> {
                 }
                 Event::KeyUp { scancode: Some(sc), .. } => app.key_up(*sc),
                 _ => {}
+            }
+            // Tab would move egui focus; our Tab toggles views, so swallow it.
+            if matches!(&event, Event::KeyDown { keycode: Some(Keycode::Tab), .. } | Event::KeyUp { keycode: Some(Keycode::Tab), .. }) && !wants_text {
+                continue;
             }
             egui_state.process_input(&window, event, &mut painter);
         }
@@ -484,10 +912,86 @@ fn main() -> Result<()> {
             }
         }
         window.gl_swap_window();
-        // VSync paces us; if it is unavailable, don't spin.
         if !app.handle.status.is_playing() {
             std::thread::sleep(std::time::Duration::from_millis(8));
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Drive the engine by hand (no audio device) and check the recording path:
+    /// count-in, quantized note capture, commit on loop wrap, scale lock, chords.
+    #[test]
+    fn records_quantized_notes_over_the_loop() {
+        let (mut eng, handle) = engine::create(48000, 256, None);
+        let mut app = App::new(handle, "none".into());
+        app.load_song(engine::presets::new_song("nes"), None, String::new());
+        app.selected = Some(0);
+        app.quant = Quant { div: 4, triplet: false };
+        let mut buf = vec![0f32; 512];
+        let mut run = |eng: &mut engine::AudioEngine, frames: usize| {
+            for _ in 0..frames / 256 {
+                eng.render(&mut buf);
+            }
+        };
+        app.toggle_record();
+        assert!(app.recording && app.looping);
+        run(&mut eng, 48000 * 2); // 1 bar count-in at 120 bpm = 2 s
+        assert_eq!(app.handle.status.countin.load(Ordering::Relaxed), 0);
+        assert!(app.handle.status.is_playing());
+        let pos0 = app.handle.status.position();
+        assert!(pos0 < PPQ as Tick, "song should have just started, pos {pos0}");
+
+        // play C3 (Z) slightly late, release after ~ one beat
+        run(&mut eng, 2048); // ~43 ms late
+        app.note_down(Scancode::Z);
+        assert_eq!(app.pending.len(), 1);
+        run(&mut eng, 24000); // half a second = one beat at 120
+        app.note_up(Scancode::Z);
+        assert_eq!(app.take.len(), 1);
+        let n = &app.take[0];
+        assert_eq!(n.pitch, 48);
+        assert_eq!(n.start, 0, "late key should snap back to the downbeat");
+        assert_eq!(n.dur, PPQ as Tick, "one beat, quantized to the 16th grid");
+
+        // loop wraps (4 bars at 120 = 8 s): the pass is committed into track 0
+        run(&mut eng, 48000 * 9);
+        app.poll_recording();
+        assert!(app.take.is_empty());
+        assert_eq!(app.doc.song().tracks[0].notes.len(), 1);
+        assert!(app.doc.undo_labels().next().unwrap().starts_with("record pass"));
+
+        // scale lock + chord mode in A minor: C# snaps to D, chord on D is D-F-A
+        app.scale_lock = true;
+        app.chord_mode = true;
+        let pitches = app.pitches_for(Scancode::S); // S = C#3 (49)
+        assert_eq!(pitches, vec![50, 53, 57]);
+        app.toggle_record();
+        assert!(!app.recording);
+    }
+
+    #[test]
+    fn grid_entry_and_delete() {
+        let (_eng, handle) = engine::create(48000, 256, None);
+        let mut app = App::new(handle, "none".into());
+        app.load_song(engine::presets::new_song("gm"), None, String::new());
+        app.view = View::Grid;
+        app.selected = Some(1);
+        app.grid.col = 1;
+        app.grid.row = 4;
+        app.note_down(Scancode::Q); // C4
+        app.note_up(Scancode::Q);
+        assert_eq!(app.grid.row, 5);
+        let t = &app.doc.song().tracks[1];
+        assert_eq!(t.notes.len(), 1);
+        assert_eq!(t.notes[0].start, 4 * app.quant.ticks());
+        assert_eq!(t.notes[0].pitch, 60);
+        app.grid.row = 4;
+        app.delete_selection();
+        assert!(app.doc.song().tracks[1].notes.is_empty());
+    }
 }

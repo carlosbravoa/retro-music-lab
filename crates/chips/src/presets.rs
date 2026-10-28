@@ -21,8 +21,9 @@ pub fn kit(chip: &str, name: &str) -> Option<Kit> {
     use VoiceKind::*;
     let sounds: Vec<(u8, KitSound)> = match chip {
         "nes" => vec![
-            (36, snd(Triangle, 0, 240.0, 45.0, 5, 0.20)),
-            (35, snd(Triangle, 0, 180.0, 40.0, 6, 0.25)),
+            // kicks on the noise channel so the kit fits one chip next to a triangle bass
+            (36, snd(Noise, 0, 3500.0, 900.0, 3, 0.12)),
+            (35, snd(Noise, 1, 2400.0, 700.0, 4, 0.14)),
             (38, snd(Noise, 0, 22000.0, 7000.0, 6, 0.16)),
             (40, snd(Noise, 1, 14000.0, 14000.0, 1, 0.14)),
             (37, snd(Noise, 1, 60000.0, 60000.0, 1, 0.03)),
@@ -41,8 +42,8 @@ pub fn kit(chip: &str, name: &str) -> Option<Kit> {
             (56, snd(Pulse, 0, 820.0, 820.0, 1, 0.10)),
         ],
         "gameboy" => vec![
-            (36, snd(Wave, 1, 220.0, 45.0, 5, 0.20)),
-            (35, snd(Wave, 1, 170.0, 40.0, 6, 0.25)),
+            (36, snd(Noise, 0, 4000.0, 1000.0, 3, 0.12)),
+            (35, snd(Noise, 1, 2600.0, 800.0, 4, 0.14)),
             (38, snd(Noise, 0, 32000.0, 8000.0, 6, 0.16)),
             (40, snd(Noise, 1, 16000.0, 16000.0, 1, 0.14)),
             (37, snd(Noise, 1, 64000.0, 64000.0, 1, 0.03)),

@@ -1,22 +1,40 @@
-//! Piano roll view: time on X (ticks), pitch on Y. Read-only in M0 except
-//! clicking empty space to seek.
+//! Piano roll: time on X (ticks), pitch on Y. Mouse: click empty space adds a
+//! note on the selected track, click a note selects it (Shift adds), drag
+//! moves, drag the right edge resizes, click the bar header seeks.
 
 use egui::{Align2, Color32, CornerRadius, FontId, Pos2, Rect, Sense, Stroke, Vec2};
-use score::{Song, Tick, PPQ};
+use score::{Note, Song, Tick, PPQ};
+use std::collections::HashSet;
 
 pub struct RollView {
-    /// Pixels per beat (quarter note).
     pub px_per_beat: f32,
     pub row_h: f32,
-    /// Leftmost visible tick and topmost visible pitch (as float for smooth scroll).
     pub scroll_x: f32,
     pub scroll_pitch: f32,
     pub follow: bool,
+    /// Selected note indices in the selected track.
+    pub selection: HashSet<usize>,
+    drag: Option<Drag>,
+}
+
+#[derive(Clone, Copy)]
+enum DragKind {
+    Pan,
+    Move,
+    Resize,
+}
+
+#[derive(Clone, Copy)]
+struct Drag {
+    kind: DragKind,
+    origin: Pos2,
+    dt: i64,
+    dp: i32,
 }
 
 impl Default for RollView {
     fn default() -> Self {
-        RollView { px_per_beat: 48.0, row_h: 10.0, scroll_x: 0.0, scroll_pitch: 84.0, follow: true }
+        RollView { px_per_beat: 48.0, row_h: 10.0, scroll_x: 0.0, scroll_pitch: 84.0, follow: true, selection: HashSet::new(), drag: None }
     }
 }
 
@@ -26,57 +44,157 @@ const HEADER_H: f32 = 18.0;
 pub enum RollAction {
     None,
     Seek(Tick),
+    AddNote { start: Tick, pitch: u8 },
+    MoveSelected { dt: i64, dp: i32 },
+    ResizeSelected { ddur: i64 },
 }
 
 fn is_black(p: u8) -> bool {
     matches!(p % 12, 1 | 3 | 6 | 8 | 10)
 }
 
+pub const PALETTE: [Color32; 6] = [
+    Color32::from_rgb(90, 160, 255),
+    Color32::from_rgb(255, 150, 70),
+    Color32::from_rgb(120, 220, 120),
+    Color32::from_rgb(230, 110, 230),
+    Color32::from_rgb(255, 220, 80),
+    Color32::from_rgb(90, 220, 220),
+];
+
 impl RollView {
-    pub fn show(&mut self, ui: &mut egui::Ui, song: &Song, selected: Option<usize>, playhead: Tick, playing: bool) -> RollAction {
+    pub fn show(&mut self, ui: &mut egui::Ui, song: &Song, selected: Option<usize>, playhead: Tick, playing: bool, quant: Tick, extra: &[Note]) -> RollAction {
         let avail = ui.available_size();
         let (resp, painter) = ui.allocate_painter(avail, Sense::click_and_drag());
         let rect = resp.rect;
         let grid = Rect::from_min_max(Pos2::new(rect.min.x + KEY_W, rect.min.y + HEADER_H), rect.max);
         let mut action = RollAction::None;
+        let quant = quant.max(1);
 
         // input: scroll / zoom
-        let (scroll, zoom, ctrl) = ui.input(|i| (i.smooth_scroll_delta, i.zoom_delta(), i.modifiers.ctrl));
+        let (scroll, zoom, ctrl, shift) = ui.input(|i| (i.smooth_scroll_delta, i.zoom_delta(), i.modifiers.ctrl, i.modifiers.shift));
         if resp.hovered() {
             if ctrl && scroll.y != 0.0 {
                 self.px_per_beat = (self.px_per_beat * (1.0 + scroll.y * 0.01)).clamp(8.0, 400.0);
-            } else {
-                if scroll.x != 0.0 || (ui.input(|i| i.modifiers.shift) && scroll.y != 0.0) {
-                    let dx = if scroll.x != 0.0 { scroll.x } else { scroll.y };
-                    self.scroll_x = (self.scroll_x - dx / self.px_per_beat * PPQ as f32).max(0.0);
-                    self.follow = false;
-                } else if scroll.y != 0.0 {
-                    self.scroll_pitch = (self.scroll_pitch + scroll.y / self.row_h).clamp(12.0, 127.0);
-                }
+            } else if scroll.x != 0.0 || (shift && scroll.y != 0.0) {
+                let dx = if scroll.x != 0.0 { scroll.x } else { scroll.y };
+                self.scroll_x = (self.scroll_x - dx / self.px_per_beat * PPQ as f32).max(0.0);
+                self.follow = false;
+            } else if scroll.y != 0.0 {
+                self.scroll_pitch = (self.scroll_pitch + scroll.y / self.row_h).clamp(12.0, 127.0);
             }
             if zoom != 1.0 {
                 self.px_per_beat = (self.px_per_beat * zoom).clamp(8.0, 400.0);
             }
         }
-        if resp.dragged() {
-            let d = resp.drag_delta();
-            self.scroll_x = (self.scroll_x - d.x / self.px_per_beat * PPQ as f32).max(0.0);
-            self.scroll_pitch = (self.scroll_pitch + d.y / self.row_h).clamp(12.0, 127.0);
-            if d.x != 0.0 {
-                self.follow = false;
-            }
-        }
 
         let px_per_tick = self.px_per_beat / PPQ as f32;
         let visible_ticks = grid.width() / px_per_tick;
-        if playing && self.follow {
+        if playing && self.follow && self.drag.is_none() {
             let ph = playhead as f32;
             if ph < self.scroll_x || ph > self.scroll_x + visible_ticks * 0.9 {
                 self.scroll_x = (ph - visible_ticks * 0.1).max(0.0);
             }
         }
-        let x_of = |tick: f32| grid.min.x + (tick - self.scroll_x) * px_per_tick;
-        let y_of = |pitch: f32| grid.min.y + (self.scroll_pitch - pitch) * self.row_h;
+        let (scroll_x, scroll_pitch, row_h) = (self.scroll_x, self.scroll_pitch, self.row_h);
+        let x_of = move |tick: f32| grid.min.x + (tick - scroll_x) * px_per_tick;
+        let y_of = move |pitch: f32| grid.min.y + (scroll_pitch - pitch) * row_h;
+        let tick_at = move |x: f32| ((x - grid.min.x) / px_per_tick + scroll_x).max(0.0);
+        let pitch_at = move |y: f32| (scroll_pitch - (y - grid.min.y) / row_h).floor().clamp(0.0, 127.0) as u8;
+
+        // hit test helper on the selected track
+        let track = selected.and_then(|t| song.tracks.get(t));
+        let note_at = |pos: Pos2| -> Option<(usize, bool)> {
+            let tr = track?;
+            let t = tick_at(pos.x) as Tick;
+            let p = pitch_at(pos.y);
+            for (i, n) in tr.notes.iter().enumerate().rev() {
+                if n.pitch == p && t >= n.start && t < n.end().max(n.start + (6.0 / px_per_tick) as Tick) {
+                    let edge = x_of(n.end() as f32) - pos.x < 6.0;
+                    return Some((i, edge));
+                }
+            }
+            None
+        };
+
+        // --- mouse: drag
+        if resp.drag_started() {
+            if let Some(pos) = resp.interact_pointer_pos() {
+                if pos.x < grid.min.x || pos.y < grid.min.y {
+                    self.drag = Some(Drag { kind: DragKind::Pan, origin: pos, dt: 0, dp: 0 });
+                } else if let Some((i, edge)) = note_at(pos) {
+                    if !self.selection.contains(&i) {
+                        self.selection.clear();
+                        self.selection.insert(i);
+                    }
+                    self.drag = Some(Drag { kind: if edge { DragKind::Resize } else { DragKind::Move }, origin: pos, dt: 0, dp: 0 });
+                } else {
+                    self.drag = Some(Drag { kind: DragKind::Pan, origin: pos, dt: 0, dp: 0 });
+                }
+            }
+        }
+        if resp.dragged() {
+            if let Some(d) = self.drag.as_mut() {
+                match d.kind {
+                    DragKind::Pan => {
+                        let delta = resp.drag_delta();
+                        self.scroll_x = (self.scroll_x - delta.x / self.px_per_beat * PPQ as f32).max(0.0);
+                        self.scroll_pitch = (self.scroll_pitch + delta.y / self.row_h).clamp(12.0, 127.0);
+                        if delta.x != 0.0 {
+                            self.follow = false;
+                        }
+                    }
+                    DragKind::Move | DragKind::Resize => {
+                        if let Some(pos) = resp.interact_pointer_pos() {
+                            let raw_dt = ((pos.x - d.origin.x) / px_per_tick) as i64;
+                            d.dt = (raw_dt as f64 / quant as f64).round() as i64 * quant as i64;
+                            d.dp = if matches!(d.kind, DragKind::Move) { -((pos.y - d.origin.y) / self.row_h).round() as i32 } else { 0 };
+                        }
+                    }
+                }
+            }
+        }
+        if resp.drag_stopped() {
+            if let Some(d) = self.drag.take() {
+                match d.kind {
+                    DragKind::Move if d.dt != 0 || d.dp != 0 => action = RollAction::MoveSelected { dt: d.dt, dp: d.dp },
+                    DragKind::Resize if d.dt != 0 => action = RollAction::ResizeSelected { ddur: d.dt },
+                    _ => {}
+                }
+            }
+        }
+        // --- mouse: click
+        if resp.clicked() {
+            if let Some(pos) = resp.interact_pointer_pos() {
+                if pos.y < grid.min.y && pos.x >= grid.min.x {
+                    let tick = tick_at(pos.x) as Tick;
+                    action = RollAction::Seek((tick + PPQ as Tick / 2) / PPQ as Tick * PPQ as Tick);
+                } else if pos.x >= grid.min.x {
+                    if let Some((i, _)) = note_at(pos) {
+                        if shift {
+                            if !self.selection.remove(&i) {
+                                self.selection.insert(i);
+                            }
+                        } else {
+                            self.selection.clear();
+                            self.selection.insert(i);
+                        }
+                    } else if track.is_some() {
+                        let t = tick_at(pos.x) as Tick;
+                        let start = t / quant * quant;
+                        self.selection.clear();
+                        action = RollAction::AddNote { start, pitch: pitch_at(pos.y) };
+                    }
+                }
+            }
+        }
+        if resp.hovered() {
+            if let Some(pos) = ui.input(|i| i.pointer.hover_pos()) {
+                if let Some((_, edge)) = note_at(pos) {
+                    ui.ctx().set_cursor_icon(if edge { egui::CursorIcon::ResizeHorizontal } else { egui::CursorIcon::Grab });
+                }
+            }
+        }
 
         painter.rect_filled(rect, CornerRadius::ZERO, Color32::from_gray(24));
 
@@ -92,7 +210,6 @@ impl RollView {
             let row = Rect::from_min_size(Pos2::new(grid.min.x, y), Vec2::new(grid.width(), self.row_h));
             let shade = if is_black(p as u8) { Color32::from_gray(30) } else { Color32::from_gray(38) };
             painter.rect_filled(row.intersect(grid), CornerRadius::ZERO, shade);
-            // key label column
             let key = Rect::from_min_size(Pos2::new(rect.min.x, y), Vec2::new(KEY_W - 2.0, self.row_h - 1.0));
             let kc = if is_black(p as u8) { Color32::from_gray(40) } else { Color32::from_gray(200) };
             painter.rect_filled(key, CornerRadius::ZERO, kc);
@@ -101,11 +218,21 @@ impl RollView {
             }
         }
 
-        // bar/beat lines + header
+        // quantize grid, beat and bar lines
         let tpb = song.ticks_per_bar() as f32;
         let first_bar = (self.scroll_x / tpb).floor() as i64;
         let last_bar = ((self.scroll_x + visible_ticks) / tpb).ceil() as i64;
         let beats_per_bar = song.time_sig.quarters_per_bar() as i64;
+        if quant as f32 * px_per_tick >= 6.0 {
+            let mut t = (self.scroll_x / quant as f32).floor() * quant as f32;
+            while t < self.scroll_x + visible_ticks {
+                let x = x_of(t);
+                if (t as Tick) % PPQ as Tick != 0 {
+                    painter.line_segment([Pos2::new(x, grid.min.y), Pos2::new(x, grid.max.y)], Stroke::new(1.0_f32, Color32::from_gray(44)));
+                }
+                t += quant as f32;
+            }
+        }
         for b in first_bar..=last_bar {
             let bt = b as f32 * tpb;
             let x = x_of(bt);
@@ -117,12 +244,11 @@ impl RollView {
                 for q in 1..beats_per_bar {
                     let x = x_of(bt + q as f32 * PPQ as f32);
                     if x >= grid.min.x && x <= grid.max.x {
-                        painter.line_segment([Pos2::new(x, grid.min.y), Pos2::new(x, grid.max.y)], Stroke::new(1.0_f32, Color32::from_gray(52)));
+                        painter.line_segment([Pos2::new(x, grid.min.y), Pos2::new(x, grid.max.y)], Stroke::new(1.0_f32, Color32::from_gray(58)));
                     }
                 }
             }
         }
-        // sections
         for s in &song.sections {
             let x0 = x_of(song.tick_of_bar(s.start_bar) as f32);
             let x1 = x_of(song.tick_of_bar(s.end_bar + 1) as f32);
@@ -133,59 +259,64 @@ impl RollView {
             }
         }
 
-        // notes: unselected tracks faint first, selected on top
+        // notes
         let vis_lo = self.scroll_x - PPQ as f32 * 64.0;
         let vis_hi = self.scroll_x + visible_ticks;
-        let draw_track = |ti: usize, color: Color32| {
-            let tr = &song.tracks[ti];
-            for n in &tr.notes {
-                let s = n.start as f32;
-                if s > vis_hi || (n.end() as f32) < vis_lo {
-                    continue;
+        let drag = self.drag;
+        let draw_note = |n: &Note, color: Color32, offset: Option<(i64, i32, bool)>| {
+            let (mut s, mut e, mut p) = (n.start as i64, n.end() as i64, n.pitch as i32);
+            if let Some((dt, dp, resize)) = offset {
+                if resize {
+                    e = (e + dt).max(s + quant as i64);
+                } else {
+                    s += dt;
+                    e += dt;
+                    p += dp;
                 }
-                let x0 = x_of(s);
-                let x1 = x_of(n.end() as f32).max(x0 + 2.0);
-                let y = y_of(n.pitch as f32 + 1.0);
-                let r = Rect::from_min_max(Pos2::new(x0, y + 1.0), Pos2::new(x1 - 1.0, y + self.row_h - 1.0));
-                let r = r.intersect(grid);
-                if r.is_positive() {
-                    painter.rect_filled(r, CornerRadius::same(1), color);
-                }
+            }
+            if s as f32 > vis_hi || (e as f32) < vis_lo || !(0..=127).contains(&p) {
+                return;
+            }
+            let x0 = x_of(s as f32);
+            let x1 = x_of(e as f32).max(x0 + 2.0);
+            let y = y_of(p as f32 + 1.0);
+            let r = Rect::from_min_max(Pos2::new(x0, y + 1.0), Pos2::new(x1 - 1.0, y + row_h - 1.0)).intersect(grid);
+            if r.is_positive() {
+                painter.rect_filled(r, CornerRadius::same(1), color);
             }
         };
-        let palette = [
-            Color32::from_rgb(90, 160, 255),
-            Color32::from_rgb(255, 150, 70),
-            Color32::from_rgb(120, 220, 120),
-            Color32::from_rgb(230, 110, 230),
-            Color32::from_rgb(255, 220, 80),
-            Color32::from_rgb(90, 220, 220),
-        ];
-        for ti in 0..song.tracks.len() {
+        for (ti, tr) in song.tracks.iter().enumerate() {
             if Some(ti) != selected {
-                let c = palette[ti % palette.len()];
-                draw_track(ti, Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), 60));
+                let c = PALETTE[ti % PALETTE.len()];
+                let faint = Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), 60);
+                for n in &tr.notes {
+                    draw_note(n, faint, None);
+                }
             }
         }
-        if let Some(ti) = selected.filter(|t| *t < song.tracks.len()) {
-            draw_track(ti, palette[ti % palette.len()]);
+        if let (Some(ti), Some(tr)) = (selected, track) {
+            let c = PALETTE[ti % PALETTE.len()];
+            for (i, n) in tr.notes.iter().enumerate() {
+                let sel = self.selection.contains(&i);
+                let offset = match (sel, drag) {
+                    (true, Some(d)) => match d.kind {
+                        DragKind::Move => Some((d.dt, d.dp, false)),
+                        DragKind::Resize => Some((d.dt, 0, true)),
+                        DragKind::Pan => None,
+                    },
+                    _ => None,
+                };
+                draw_note(n, if sel { Color32::WHITE } else { c }, offset);
+            }
+        }
+        for n in extra {
+            draw_note(n, Color32::from_rgb(255, 230, 60), None);
         }
 
         // playhead
         let px = x_of(playhead as f32);
         if px >= grid.min.x && px <= grid.max.x {
             painter.line_segment([Pos2::new(px, rect.min.y), Pos2::new(px, grid.max.y)], Stroke::new(2.0_f32, Color32::from_rgb(255, 80, 80)));
-        }
-
-        if resp.clicked() {
-            if let Some(pos) = resp.interact_pointer_pos() {
-                if pos.x >= grid.min.x {
-                    let tick = ((pos.x - grid.min.x) / px_per_tick + self.scroll_x).max(0.0) as Tick;
-                    // snap to beat
-                    let snapped = (tick + PPQ as Tick / 2) / PPQ as Tick * PPQ as Tick;
-                    action = RollAction::Seek(snapped);
-                }
-            }
         }
         action
     }

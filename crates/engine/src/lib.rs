@@ -5,6 +5,7 @@ pub mod document;
 pub mod playable;
 pub mod presets;
 pub mod sequencer;
+pub mod theory;
 
 pub use document::Document;
 pub use playable::{Playable, Route, RouteKind};

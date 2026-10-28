@@ -8,14 +8,20 @@ let a coding agent co-edit the open song over MCP.
 Songs are plain text (`.score` v2, see `docs/score-format-v2.md`) and export
 to standard MIDI. Full scope and milestones: `SCOPE.md`.
 
-## Status: M0 (skeleton)
+## Status: M2 in progress
 
 - Loads `.score` (v1/v2) and `.mid`, saves `.score`.
-- Plays through a SoundFont (rustysynth) with a sample-accurate sequencer,
-  tempo map, loop, mute, undo/redo.
-- Piano roll (read-only), track list, transport. PC keyboard plays the selected
-  track live (two rows: `Z`–`/` from C3, `Q`–`]` from C4, PageUp/Down octave).
-- Offline render to WAV for checks and previews.
+- Plays through a SoundFont (rustysynth) and clean-room chip cores (NES 2A03,
+  Game Boy APU, Atari POKEY; C64 SID in progress) with a sample-accurate
+  sequencer, tempo map, loop, metronome, mute, undo/redo.
+- Instruments: per-chip templates and drum kits, 60 Hz envelopes, vibrato,
+  arpeggio and duty macros, per-note effects (`arp=`, `slide=`, `duty=`...).
+  Voice limits are real per chip; extra units are spawned when exceeded and the
+  panel warns. `strict: 1` in the header forbids extra units.
+- Piano roll with mouse editing (click adds, drag moves, edge resizes, Delete),
+  tracker grid view (Tab), live recording over the loop with count-in and grid
+  quantize (Ctrl+R), scale lock and chord mode on the PC keyboard.
+- Offline render to WAV, demo songs per chip (`--demo nes`).
 
 ## Build and run
 
@@ -30,9 +36,13 @@ Needs SDL2 and OpenGL development libraries and a GM SoundFont. The app looks
 for `$CHIPSMITH_SF2`, then `assets/*.sf2`, then the usual system locations
 (`/usr/share/sounds/sf2/`).
 
-Keys: Space play/stop · Home to start · Ctrl+L loop · Ctrl+S save ·
-Ctrl+Z / Ctrl+Y undo/redo · Esc all notes off. In the roll: wheel scrolls
-pitch, Shift+wheel scrolls time, Ctrl+wheel zooms, click seeks.
+Keys: Space play/stop · Home to start · Ctrl+R record · Ctrl+L loop ·
+Ctrl+M metronome · Ctrl+K scale lock · Ctrl+H chord mode · Tab roll/grid ·
+Ctrl+S save · Ctrl+Z / Ctrl+Y undo/redo · Delete remove selection ·
+PageUp/PageDown octave · Esc all notes off. Piano keys: `Z`–`/` from C3,
+`Q`–`]` from C4. In the roll: wheel scrolls pitch, Shift+wheel scrolls time,
+Ctrl+wheel zooms, click the bar header to seek. In the grid: arrows move the
+cursor, piano keys write a note and advance.
 
 ## Layout
 
