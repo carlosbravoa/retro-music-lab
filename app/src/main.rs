@@ -175,6 +175,8 @@ impl App {
         self.handle.send(Command::SetMetronome(s.metronome));
         self.keymap.velocity = s.velocity.clamp(1, 127);
         self.keymap.octave = s.octave.clamp(-4, 4);
+        self.uist.show_keys = s.show_keys;
+        self.uist.show_scope = s.show_scope;
         if !s.midi_port.is_empty() {
             self.open_midi_port(&s.midi_port);
         }
@@ -196,6 +198,8 @@ impl App {
         self.settings.octave = self.keymap.octave;
         self.settings.midi_port = self.midi_out.as_ref().map(|m| m.name.clone()).unwrap_or_default();
         self.settings.last_file = self.doc.path.as_ref().map(|p| p.display().to_string()).unwrap_or_default();
+        self.settings.show_keys = self.uist.show_keys;
+        self.settings.show_scope = self.uist.show_scope;
     }
 
     pub fn save_settings(&mut self) {
@@ -566,8 +570,12 @@ impl App {
                 self.chord_mode = !self.chord_mode;
                 return;
             }
+            Some(Keycode::L) if ctrl && shift => return self.loop_selection(),
             Some(Keycode::L) if ctrl => {
                 self.looping = !self.looping;
+                if !self.looping {
+                    self.loop_custom = None;
+                }
                 return self.apply_loop();
             }
             Some(Keycode::PageUp) => {

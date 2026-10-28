@@ -224,10 +224,18 @@ impl RollView {
                 }
             }
         }
-        if resp.hovered() {
+        if resp.hovered() && self.drag.is_none() {
             if let Some(pos) = ui.input(|i| i.pointer.hover_pos()) {
-                if let Some((_, edge)) = note_at(pos) {
+                if let Some((i, edge)) = note_at(pos) {
                     ui.ctx().set_cursor_icon(if edge { egui::CursorIcon::ResizeHorizontal } else { egui::CursorIcon::Grab });
+                    if let Some(n) = track.and_then(|t| t.notes.get(i)) {
+                        let name = if perc { score::notes::drum_name(n.pitch).map(str::to_string).unwrap_or_else(|| score::notes::note_name(n.pitch)) } else { score::notes::note_name(n.pitch) };
+                        let fx = if n.effects.is_empty() { String::new() } else { format!("  {}", n.effects.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join(" ")) };
+                        let text = format!("{name}  {}  {} beats  v{}{fx}", score::write::fmt_pos(song, n.start), score::write::fmt_beats(n.dur as f64 / PPQ as f64), n.vel);
+                        egui::Tooltip::always_open(ui.ctx().clone(), ui.layer_id(), egui::Id::new("note_tip"), egui::PopupAnchor::Pointer).show(|ui| {
+                            ui.label(egui::RichText::new(text).monospace());
+                        });
+                    }
                 }
             }
         }

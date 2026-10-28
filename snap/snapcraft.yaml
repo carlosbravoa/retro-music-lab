@@ -26,7 +26,13 @@ apps:
       SDL_VIDEODRIVER: x11,wayland
 
 parts:
+  rust-deps:
+    plugin: nil
+    build-packages: [curl, ca-certificates]
+    override-build: |
+      curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --no-modify-path --profile minimal
   chipsmith:
+    after: [rust-deps]
     plugin: rust
     source: .
     rust-path: [app]

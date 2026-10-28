@@ -52,6 +52,27 @@ impl App {
         }
     }
 
+    /// Loop the bars spanned by the selected notes.
+    pub fn loop_selection(&mut self) {
+        let Some(ti) = self.selected else { return };
+        let song = self.doc.song();
+        let tpb = song.ticks_per_bar();
+        let t = &song.tracks[ti];
+        let sel: Vec<&Note> = self.roll.selection.iter().filter_map(|i| t.notes.get(*i)).collect();
+        if sel.is_empty() {
+            return;
+        }
+        let lo = sel.iter().map(|n| n.start).min().unwrap() / tpb * tpb;
+        let hi = sel.iter().map(|n| n.end()).max().unwrap().div_ceil(tpb) * tpb;
+        self.loop_custom = Some((lo, hi.max(lo + tpb)));
+        self.looping = true;
+        self.apply_loop();
+        self.handle.send(Command::Seek(lo));
+        let (b0, _) = self.doc.song().bar_beat(lo);
+        let (b1, _) = self.doc.song().bar_beat(hi - 1);
+        self.status_line = format!("Looping bars {b0}-{b1}");
+    }
+
     pub fn tab(&self) -> RightTab {
         self.uist.tab.unwrap_or(RightTab::Sound)
     }
@@ -419,6 +440,9 @@ impl App {
         egui::TopBottomPanel::bottom("status").show(ctx, |ui| {
             ui.horizontal(|ui| {
                 ui.label(RichText::new(&self.status_line).color(TEXT_DIM));
+                if !self.roll.selection.is_empty() {
+                    ui.label(RichText::new(format!("· {} notes selected (Ctrl+Shift+L loops them, Ctrl+D duplicates)", self.roll.selection.len())).small().color(ACCENT));
+                }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let st = &self.handle.status;
                     let mut chips_txt = Vec::new();

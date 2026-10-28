@@ -16,6 +16,8 @@ pub struct Settings {
     /// 0 = auto-detect; otherwise a multiplier such as 1.0, 1.5, 2.0.
     pub ui_scale: f32,
     pub recent: Vec<String>,
+    pub show_keys: bool,
+    pub show_scope: bool,
 }
 
 fn path() -> Option<PathBuf> {
@@ -25,7 +27,7 @@ fn path() -> Option<PathBuf> {
 
 impl Settings {
     pub fn load() -> Settings {
-        let mut s = Settings { quant_div: 4, velocity: 100, ..Default::default() };
+        let mut s = Settings { quant_div: 4, velocity: 100, show_keys: true, show_scope: true, ..Default::default() };
         let Some(p) = path() else { return s };
         let Ok(text) = std::fs::read_to_string(p) else { return s };
         let map: BTreeMap<&str, &str> = text.lines().filter_map(|l| l.split_once('=')).map(|(k, v)| (k.trim(), v.trim())).collect();
@@ -56,6 +58,12 @@ impl Settings {
         if let Some(v) = get("recent") {
             s.recent = v.split('|').filter(|x| !x.is_empty()).map(str::to_string).collect();
         }
+        if let Some(v) = get("show_keys") {
+            s.show_keys = v == "1";
+        }
+        if let Some(v) = get("show_scope") {
+            s.show_scope = v == "1";
+        }
         s
     }
 
@@ -71,7 +79,7 @@ impl Settings {
             let _ = std::fs::create_dir_all(dir);
         }
         let text = format!(
-            "midi_port={}\nquant_div={}\nquant_triplet={}\nmetronome={}\nvelocity={}\noctave={}\nsoundfont={}\nlast_file={}\nui_scale={}\nrecent={}\n",
+            "midi_port={}\nquant_div={}\nquant_triplet={}\nmetronome={}\nvelocity={}\noctave={}\nsoundfont={}\nlast_file={}\nui_scale={}\nrecent={}\nshow_keys={}\nshow_scope={}\n",
             self.midi_port,
             self.quant_div,
             self.quant_triplet as u8,
@@ -81,7 +89,9 @@ impl Settings {
             self.soundfont,
             self.last_file,
             self.ui_scale,
-            self.recent.join("|")
+            self.recent.join("|"),
+            self.show_keys as u8,
+            self.show_scope as u8
         );
         let _ = std::fs::write(p, text);
     }
