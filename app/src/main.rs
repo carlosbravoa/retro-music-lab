@@ -6,7 +6,9 @@ mod assist_ui;
 mod bridge;
 mod grid;
 mod keys;
+mod midi;
 mod panel;
+mod settings;
 mod render;
 mod roll;
 
@@ -99,6 +101,10 @@ pub struct App {
     /// Pitch -> (start tick, velocity) for keys still held while recording.
     pending: HashMap<u8, (Tick, u8)>,
     last_wraps: u32,
+    settings: settings::Settings,
+    midi_out: Option<midi::MidiOut>,
+    midi_ports: Vec<String>,
+    gm_to_midi: bool,
     status_line: String,
     sf2_name: String,
     path_field: String,
@@ -130,10 +136,62 @@ impl App {
             take: Vec::new(),
             pending: HashMap::new(),
             last_wraps: 0,
+            settings: settings::Settings::default(),
+            midi_out: None,
+            midi_ports: Vec::new(),
+            gm_to_midi: false,
             status_line: "New or Demo to start, or open a .score/.mid. Space plays, Z-/ and Q-] play notes, Ctrl+R records.".into(),
             sf2_name,
             path_field: String::new(),
             last_sent_revision: u64::MAX,
+        }
+    }
+
+    /// Apply loaded settings to the live state.
+    fn apply_settings(&mut self) {
+        let s = self.settings.clone();
+        self.quant = Quant { div: s.quant_div.max(1), triplet: s.quant_triplet };
+        self.metronome = s.metronome;
+        self.handle.send(Command::SetMetronome(s.metronome));
+        self.keymap.velocity = s.velocity.clamp(1, 127);
+        self.keymap.octave = s.octave.clamp(-4, 4);
+        if !s.midi_port.is_empty() {
+            self.open_midi_port(&s.midi_port);
+        }
+    }
+
+    fn snapshot_settings(&mut self) {
+        self.settings.quant_div = self.quant.div;
+        self.settings.quant_triplet = self.quant.triplet;
+        self.settings.metronome = self.metronome;
+        self.settings.velocity = self.keymap.velocity;
+        self.settings.octave = self.keymap.octave;
+        self.settings.midi_port = self.midi_out.as_ref().map(|m| m.name.clone()).unwrap_or_default();
+        self.settings.last_file = self.doc.path.as_ref().map(|p| p.display().to_string()).unwrap_or_default();
+    }
+
+    pub fn save_settings(&mut self) {
+        self.snapshot_settings();
+        self.settings.save();
+    }
+
+    pub fn open_midi_port(&mut self, name: &str) {
+        self.close_midi_port();
+        let (tx, rx) = rtrb::RingBuffer::new(4096);
+        match midi::MidiOut::open(name, rx) {
+            Ok(m) => {
+                self.status_line = format!("MIDI out: {}", m.name);
+                self.midi_out = Some(m);
+                self.handle.send(Command::SetMidiOut(Some(tx)));
+            }
+            Err(e) => self.status_line = format!("MIDI out: {e}"),
+        }
+    }
+
+    pub fn close_midi_port(&mut self) {
+        if self.midi_out.is_some() {
+            self.handle.send(Command::SetMidiOut(None));
+            self.midi_out = None;
         }
     }
 
@@ -709,7 +767,20 @@ impl App {
 
         egui::SidePanel::right("instruments").default_width(320.0).show(ctx, |ui| {
             egui::ScrollArea::vertical().show(ui, |ui| {
-                panel::instrument_panel(ui, &mut self.panel, &mut self.doc, self.selected, &self.handle.status);
+                let open = self.midi_out.as_ref().map(|m| m.name.clone());
+                let ports = self.midi_ports.clone();
+                match panel::instrument_panel(ui, &mut self.panel, &mut self.doc, self.selected, &self.handle.status, &ports, open.as_deref()) {
+                    panel::PanelAction::OpenMidi(p) => self.open_midi_port(&p),
+                    panel::PanelAction::CloseMidi => self.close_midi_port(),
+                    panel::PanelAction::None => {}
+                }
+                if self.midi_out.is_some() {
+                    let mut all = self.gm_to_midi;
+                    if ui.checkbox(&mut all, "GM tracks to MIDI out").on_hover_text("Play General MIDI tracks on the hardware synth instead of the SoundFont").changed() {
+                        self.gm_to_midi = all;
+                        self.handle.send(Command::SetGmToMidi(all));
+                    }
+                }
                 ui.separator();
                 assist_ui::assist_panel(ui, self);
             });
@@ -793,10 +864,12 @@ struct Cli {
     demo: Option<String>,
     grid: bool,
     no_mcp: bool,
+    midi_out: Option<String>,
+    midi_all: bool,
 }
 
 fn parse_cli() -> Result<Cli> {
-    let mut cli = Cli { path: None, render: None, seconds: None, screenshot: None, frames: 30, play: false, demo: None, grid: false, no_mcp: false };
+    let mut cli = Cli { path: None, render: None, seconds: None, screenshot: None, frames: 30, play: false, demo: None, grid: false, no_mcp: false, midi_out: None, midi_all: false };
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -807,6 +880,8 @@ fn parse_cli() -> Result<Cli> {
             "--play" => cli.play = true,
             "--grid" => cli.grid = true,
             "--no-mcp" => cli.no_mcp = true,
+            "--midi-all" => cli.midi_all = true,
+            "--midi-out" => cli.midi_out = Some(args.next().context("--midi-out needs a port name substring")?),
             "--demo" => cli.demo = Some(args.next().context("--demo needs a chip: nes|gameboy|c64|atari|gm")?),
             "-h" | "--help" => {
                 println!("chipsmith [song.score|song.mid] [--demo nes|gameboy|c64|atari|gm] [--play] [--render out.wav [--seconds N]] [--screenshot out.ppm [--frames N]]");
@@ -845,7 +920,12 @@ fn main() -> Result<()> {
     let _gl_ctx = window.gl_create_context().map_err(anyhow::Error::msg)?;
     let _ = window.subsystem().gl_set_swap_interval(SwapInterval::VSync);
 
-    let sf_path = sf2::find_soundfont();
+    let pre_settings = settings::Settings::load();
+    let sf_path = if !pre_settings.soundfont.is_empty() && std::path::Path::new(&pre_settings.soundfont).is_file() {
+        Some(PathBuf::from(&pre_settings.soundfont))
+    } else {
+        sf2::find_soundfont()
+    };
     let sf = match &sf_path {
         Some(p) => match sf2::load_soundfont(p) {
             Ok(sf) => Some(sf),
@@ -879,6 +959,16 @@ fn main() -> Result<()> {
 
     let sf2_name = sf_path.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "no SoundFont".into());
     let mut app = App::new(handle, sf2_name);
+    app.settings = settings::Settings::load();
+    app.midi_ports = midi::list_ports();
+    app.apply_settings();
+    if let Some(p) = &cli.midi_out {
+        app.open_midi_port(p);
+    }
+    if cli.midi_all {
+        app.gm_to_midi = true;
+        app.handle.send(Command::SetGmToMidi(true));
+    }
     app.push_song();
     if let Some(p) = arg_path {
         app.open(p);
@@ -959,6 +1049,8 @@ fn main() -> Result<()> {
             std::thread::sleep(std::time::Duration::from_millis(8));
         }
     }
+    app.save_settings();
+    app.close_midi_port();
     Ok(())
 }
 

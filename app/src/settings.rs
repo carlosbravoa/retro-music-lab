@@ -1,0 +1,71 @@
+//! Persistent settings: `~/.config/chipsmith/settings` as `key=value` lines.
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Settings {
+    pub midi_port: String,
+    pub quant_div: u32,
+    pub quant_triplet: bool,
+    pub metronome: bool,
+    pub velocity: u8,
+    pub octave: i32,
+    pub soundfont: String,
+    pub last_file: String,
+}
+
+fn path() -> Option<PathBuf> {
+    let base = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
+    Some(base.join("chipsmith").join("settings"))
+}
+
+impl Settings {
+    pub fn load() -> Settings {
+        let mut s = Settings { quant_div: 4, velocity: 100, ..Default::default() };
+        let Some(p) = path() else { return s };
+        let Ok(text) = std::fs::read_to_string(p) else { return s };
+        let map: BTreeMap<&str, &str> = text.lines().filter_map(|l| l.split_once('=')).map(|(k, v)| (k.trim(), v.trim())).collect();
+        let get = |k: &str| map.get(k).copied();
+        if let Some(v) = get("midi_port") {
+            s.midi_port = v.to_string();
+        }
+        if let Some(v) = get("quant_div").and_then(|v| v.parse().ok()) {
+            s.quant_div = v;
+        }
+        s.quant_triplet = get("quant_triplet") == Some("1");
+        s.metronome = get("metronome") == Some("1");
+        if let Some(v) = get("velocity").and_then(|v| v.parse().ok()) {
+            s.velocity = v;
+        }
+        if let Some(v) = get("octave").and_then(|v| v.parse().ok()) {
+            s.octave = v;
+        }
+        if let Some(v) = get("soundfont") {
+            s.soundfont = v.to_string();
+        }
+        if let Some(v) = get("last_file") {
+            s.last_file = v.to_string();
+        }
+        s
+    }
+
+    pub fn save(&self) {
+        let Some(p) = path() else { return };
+        if let Some(dir) = p.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let text = format!(
+            "midi_port={}\nquant_div={}\nquant_triplet={}\nmetronome={}\nvelocity={}\noctave={}\nsoundfont={}\nlast_file={}\n",
+            self.midi_port,
+            self.quant_div,
+            self.quant_triplet as u8,
+            self.metronome as u8,
+            self.velocity,
+            self.octave,
+            self.soundfont,
+            self.last_file
+        );
+        let _ = std::fs::write(p, text);
+    }
+}

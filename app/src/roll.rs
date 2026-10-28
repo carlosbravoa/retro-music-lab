@@ -249,7 +249,8 @@ impl RollView {
                 if let Some(a) = ann {
                     if let Some((_, label)) = a.chords.iter().find(|(bar, _)| *bar as i64 == b + 1) {
                         let digits = format!("{}", b + 1).len() as f32;
-                        painter.text(Pos2::new(x + 8.0 + 7.0 * digits, rect.min.y + 2.0), Align2::LEFT_TOP, label, FontId::proportional(11.0), Color32::from_rgb(170, 200, 255));
+                        let sec_w = song.sections.iter().find(|s| s.start_bar as i64 == b + 1).map(|s| s.name.len() as f32 * 6.5 + 6.0).unwrap_or(0.0);
+                        painter.text(Pos2::new(x + 8.0 + 7.0 * digits + sec_w, rect.min.y + 2.0), Align2::LEFT_TOP, label, FontId::proportional(11.0), Color32::from_rgb(170, 200, 255));
                     }
                 }
             }
@@ -268,7 +269,8 @@ impl RollView {
             let r = Rect::from_min_max(Pos2::new(x0.max(grid.min.x), rect.min.y), Pos2::new(x1.min(grid.max.x), rect.min.y + HEADER_H));
             if r.width() > 0.0 {
                 painter.rect_filled(r, CornerRadius::ZERO, Color32::from_rgba_unmultiplied(80, 120, 200, 60));
-                painter.text(Pos2::new(r.min.x + 24.0, r.min.y + 2.0), Align2::LEFT_TOP, &s.name, FontId::proportional(11.0), Color32::from_gray(220));
+                let digits = format!("{}", s.start_bar).len() as f32;
+                painter.text(Pos2::new(r.min.x + 8.0 + 7.0 * digits, r.min.y + 2.0), Align2::LEFT_TOP, &s.name, FontId::proportional(11.0), Color32::from_gray(230));
             }
         }
 

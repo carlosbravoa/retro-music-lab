@@ -45,7 +45,14 @@ impl PanelState {
     }
 }
 
-pub fn instrument_panel(ui: &mut egui::Ui, st: &mut PanelState, doc: &mut Document, selected: Option<usize>, status: &Status) {
+pub enum PanelAction {
+    None,
+    OpenMidi(String),
+    CloseMidi,
+}
+
+pub fn instrument_panel(ui: &mut egui::Ui, st: &mut PanelState, doc: &mut Document, selected: Option<usize>, status: &Status, midi_ports: &[String], midi_open: Option<&str>) -> PanelAction {
+    let mut action = PanelAction::None;
     ui.heading("Sound");
     let song = doc.song();
     let track: Option<&Track> = selected.and_then(|i| song.tracks.get(i));
@@ -54,7 +61,7 @@ pub fn instrument_panel(ui: &mut egui::Ui, st: &mut PanelState, doc: &mut Docume
     if let (Some(ti), Some(tr)) = (selected, track) {
         let current = tr.instrument;
         let label = match current.and_then(|id| song.instrument(id)) {
-            Some(i) => format!("{} ({})", i.name, i.chip().map(chip_display_name).unwrap_or("SoundFont")),
+            Some(i) => format!("{} ({})", i.name, i.chip().map(chip_display_name).unwrap_or(if i.get("midi").is_some() { "MIDI out" } else { "SoundFont" })),
             None if tr.is_percussion() => "GM drum kit".to_string(),
             None => format!("GM {}", score::notes::gm_name(tr.program)),
         };
@@ -98,6 +105,45 @@ pub fn instrument_panel(ui: &mut egui::Ui, st: &mut PanelState, doc: &mut Docume
     ui.horizontal(|ui| {
         ui.heading("Instruments");
         ui.menu_button("Add", |ui| {
+            ui.menu_button("General MIDI (SoundFont)", |ui| {
+                for (name, program) in [("Square lead", 80), ("Saw lead", 81), ("Synth bass", 38), ("Strings", 48), ("Piano", 0), ("Drum kit", 255)] {
+                    if ui.button(name).clicked() {
+                        let id = doc.song().next_instrument_id();
+                        let params: Vec<(String, String)> = if program == 255 {
+                            vec![("sf2".into(), "gm".into()), ("bank".into(), "128".into()), ("program".into(), "0".into())]
+                        } else {
+                            vec![("sf2".into(), "gm".into()), ("program".into(), program.to_string())]
+                        };
+                        let inst = Instrument { id, name: name.to_lowercase(), params };
+                        doc.edit(format!("add instrument {name}"), |s| {
+                            s.instruments.push(inst);
+                            if let Some(ti) = selected {
+                                if let Some(t) = s.tracks.get_mut(ti) {
+                                    t.instrument = Some(id);
+                                }
+                            }
+                        });
+                        st.editing = Some(id);
+                        ui.close();
+                    }
+                }
+            });
+            if ui.button("MIDI out (hardware synth)").on_hover_text("Sends this track to the MIDI output port; channel/program from the params").clicked() {
+                let id = doc.song().next_instrument_id();
+                let ch = selected.and_then(|i| doc.song().tracks.get(i)).map(|t| t.channel).unwrap_or(0);
+                let prog = selected.and_then(|i| doc.song().tracks.get(i)).map(|t| t.program).unwrap_or(80);
+                let inst = Instrument { id, name: "midi out".into(), params: vec![("midi".into(), "out".into()), ("channel".into(), ch.to_string()), ("program".into(), prog.to_string())] };
+                doc.edit("add MIDI out instrument", |s| {
+                    s.instruments.push(inst);
+                    if let Some(ti) = selected {
+                        if let Some(t) = s.tracks.get_mut(ti) {
+                            t.instrument = Some(id);
+                        }
+                    }
+                });
+                st.editing = Some(id);
+                ui.close();
+            }
             for chip in CHIPS {
                 ui.menu_button(chip_display_name(chip), |ui| {
                     for (name, params) in templates(chip) {
@@ -203,6 +249,24 @@ pub fn instrument_panel(ui: &mut egui::Ui, st: &mut PanelState, doc: &mut Docume
         }
     }
 
+    // --- output
+    ui.separator();
+    ui.heading("Output");
+    ui.horizontal(|ui| {
+        ui.label("MIDI out:");
+        let current = midi_open.unwrap_or("none").to_string();
+        egui::ComboBox::from_id_salt("midi_port").selected_text(current).show_ui(ui, |ui| {
+            if ui.selectable_label(midi_open.is_none(), "none").clicked() {
+                action = PanelAction::CloseMidi;
+            }
+            for p in midi_ports {
+                if ui.selectable_label(midi_open == Some(p.as_str()), p).clicked() {
+                    action = PanelAction::OpenMidi(p.clone());
+                }
+            }
+        });
+    });
+
     // --- voice meter
     ui.separator();
     ui.heading("Chips");
@@ -224,4 +288,5 @@ pub fn instrument_panel(ui: &mut egui::Ui, st: &mut PanelState, doc: &mut Docume
     if !any {
         ui.label(RichText::new("no chip voices in use").weak());
     }
+    action
 }

@@ -10,6 +10,10 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 
 pub enum Command {
+    /// Attach (or detach with None) the ring to the MIDI output thread.
+    SetMidiOut(Option<rtrb::Producer<MidiMsg>>),
+    /// Send General MIDI tracks to the MIDI output instead of the SoundFont.
+    SetGmToMidi(bool),
     Play,
     /// Click for this many ticks at the current tempo, then play from the current position.
     PlayCountIn(Tick),
@@ -136,11 +140,22 @@ impl Sequencer {
             self.mutes = p.routes.iter().map(|r| r.muted).collect();
         }
         for r in &p.routes {
-            if let RouteKind::Gm = r.kind {
-                if let Some(gm) = synths.gm.as_mut() {
-                    gm.bank_select(r.channel, r.bank);
-                    gm.program_change(r.channel, r.program);
+            match r.kind {
+                RouteKind::Gm => {
+                    if let Some(gm) = synths.gm.as_mut() {
+                        gm.bank_select(r.channel, r.bank);
+                        gm.program_change(r.channel, r.program);
+                    }
+                    if synths.gm_to_midi {
+                        synths.midi_send([0xB0 | r.channel, 0, r.bank]);
+                        synths.midi_send([0xC0 | r.channel, r.program, 0]);
+                    }
                 }
+                RouteKind::Midi => {
+                    synths.midi_send([0xB0 | r.channel, 0, r.bank]);
+                    synths.midi_send([0xC0 | r.channel, r.program, 0]);
+                }
+                _ => {}
             }
         }
         self.next_event = p.event_index_at(self.pos as Tick);
@@ -311,21 +326,30 @@ impl Sequencer {
 }
 
 /// All synths living on the audio thread.
+/// A 3-byte MIDI message for the external output thread.
+pub type MidiMsg = [u8; 3];
+
 pub struct Synths {
     pub gm: Option<GmSynth>,
     pub rack: Rack,
     pub chips: Vec<Box<dyn chips::ChipSynth>>,
+    /// Ring to the MIDI output thread (None = no port open).
+    pub midi: Option<rtrb::Producer<MidiMsg>>,
+    /// Route General MIDI tracks to the MIDI output instead of the SoundFont.
+    pub gm_to_midi: bool,
 }
 
 impl Synths {
     fn note_on(&mut self, kind: RouteKind, channel: u8, key: u8, vel: u8, effects: &[(String, String)]) {
         match kind {
+            RouteKind::Gm if self.gm_to_midi && self.midi.is_some() => self.midi_send([0x90 | (channel & 15), key & 127, vel.clamp(1, 127)]),
             RouteKind::Gm => {
                 if let Some(g) = self.gm.as_mut() {
                     g.note_on(channel, key, vel)
                 }
             }
             RouteKind::Inst(id) => self.rack.note_on(id, key, vel, effects),
+            RouteKind::Midi => self.midi_send([0x90 | (channel & 15), key & 127, vel.clamp(1, 127)]),
             RouteKind::Chip(i) => {
                 if let Some(c) = self.chips.get_mut(i as usize) {
                     c.note_on(channel, key, vel)
@@ -335,12 +359,14 @@ impl Synths {
     }
     fn note_off(&mut self, kind: RouteKind, channel: u8, key: u8) {
         match kind {
+            RouteKind::Gm if self.gm_to_midi && self.midi.is_some() => self.midi_send([0x80 | (channel & 15), key & 127, 0]),
             RouteKind::Gm => {
                 if let Some(g) = self.gm.as_mut() {
                     g.note_off(channel, key)
                 }
             }
             RouteKind::Inst(id) => self.rack.note_off(id, key),
+            RouteKind::Midi => self.midi_send([0x80 | (channel & 15), key & 127, 0]),
             RouteKind::Chip(i) => {
                 if let Some(c) = self.chips.get_mut(i as usize) {
                     c.note_off(channel, key)
@@ -348,11 +374,22 @@ impl Synths {
             }
         }
     }
+    fn midi_send(&mut self, msg: MidiMsg) {
+        if let Some(tx) = self.midi.as_mut() {
+            let _ = tx.push(msg);
+        }
+    }
+
     fn all_notes_off(&mut self) {
         if let Some(g) = self.gm.as_mut() {
             g.all_notes_off();
         }
         self.rack.all_notes_off();
+        if self.midi.is_some() {
+            for ch in 0..16u8 {
+                self.midi_send([0xB0 | ch, 123, 0]);
+            }
+        }
         for c in &mut self.chips {
             c.all_notes_off();
         }
@@ -400,6 +437,30 @@ impl AudioEngine {
                 self.seq.all_notes_off(&mut self.synths);
             }
             Command::SetMetronome(on) => self.seq.metronome = on,
+            Command::SetGmToMidi(on) => {
+                self.seq.all_notes_off(&mut self.synths);
+                self.synths.gm_to_midi = on;
+                if let Some(pl) = self.seq.playable.clone() {
+                    for r in &pl.routes {
+                        if matches!(r.kind, RouteKind::Gm | RouteKind::Midi) {
+                            self.synths.midi_send([0xB0 | r.channel, 0, r.bank]);
+                            self.synths.midi_send([0xC0 | r.channel, r.program, 0]);
+                        }
+                    }
+                }
+            }
+            Command::SetMidiOut(p) => {
+                self.synths.midi = p;
+                // re-send programs for MIDI routes
+                if let Some(pl) = self.seq.playable.clone() {
+                    for r in &pl.routes {
+                        if let RouteKind::Midi = r.kind {
+                            self.synths.midi_send([0xB0 | r.channel, 0, r.bank]);
+                            self.synths.midi_send([0xC0 | r.channel, r.program, 0]);
+                        }
+                    }
+                }
+            }
             Command::Seek(t) => self.seq.seek(t, &mut self.synths),
             Command::SetLoop(l) => self.seq.looping = l,
             Command::SetSong(p) => self.seq.set_song(p, &mut self.synths),
@@ -478,7 +539,7 @@ pub fn create(sample_rate: u32, buffer_frames: u32, gm: Option<GmSynth>) -> (Aud
     let status = Arc::new(Status::default());
     status.sample_rate.store(sample_rate, Ordering::Relaxed);
     status.buffer_frames.store(buffer_frames, Ordering::Relaxed);
-    let engine = AudioEngine { seq: Sequencer::new(sample_rate), synths: Synths { gm, rack: Rack::new(sample_rate), chips: Vec::new() }, rx, status: status.clone(), gain: 0.8 };
+    let engine = AudioEngine { seq: Sequencer::new(sample_rate), synths: Synths { gm, rack: Rack::new(sample_rate), chips: Vec::new(), midi: None, gm_to_midi: false }, rx, status: status.clone(), gain: 0.8 };
     (engine, EngineHandle { tx, status })
 }
 

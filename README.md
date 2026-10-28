@@ -8,7 +8,7 @@ let a coding agent co-edit the open song over MCP.
 Songs are plain text (`.score` v2, see `docs/score-format-v2.md`) and export
 to standard MIDI. Full scope and milestones: `SCOPE.md`.
 
-## Status: M2 in progress
+## Status: M0-M4 done, M5 in progress
 
 - Loads `.score` (v1/v2) and `.mid`, saves `.score`.
 - Plays through a SoundFont (rustysynth) and clean-room chip cores (NES 2A03,
@@ -21,7 +21,20 @@ to standard MIDI. Full scope and milestones: `SCOPE.md`.
 - Piano roll with mouse editing (click adds, drag moves, edge resizes, Delete),
   tracker grid view (Tab), live recording over the loop with count-in and grid
   quantize (Ctrl+R), scale lock and chord mode on the PC keyboard.
+- Assist panel: drum patterns per style and a Fill button, chord progression
+  to bass + comp/arp/pad tracks, quantize strength/swing, humanize, strict
+  chiptune, key detection, chords per bar in the roll header, out-of-key
+  outlines, snap strong beats to chord tones.
+- Arrangement strip: sections (select = loop that section), add, rename,
+  move, duplicate, repeat/unroll, delete bars, Vary menu (diatonic 3rds,
+  octaves, invert, thin, retrograde, accents) and counter-line to a new track.
+- MIDI out to a hardware synth per track (`MIDI out` instrument) or for all
+  GM tracks (`--midi-all` or the checkbox); MIDI export carries chip effects
+  as CC hints (CC1 vibrato, CC70 duty, CC65/5 slide).
+- Settings persist in `~/.config/chipsmith/settings` (MIDI port, grid,
+  metronome, velocity, octave, SoundFont path, last file).
 - Offline render to WAV, demo songs per chip (`--demo nes`).
+- MCP server for coding agents (see `docs/mcp-tools.md`).
 
 ## Build and run
 
@@ -30,6 +43,8 @@ cargo build --release
 ./target/release/chipsmith song.score            # or song.mid
 ./target/release/chipsmith song.score --play     # start playing
 ./target/release/chipsmith song.score --render out.wav --seconds 20
+./target/release/chipsmith --demo gm --midi-out DOREMiDi --midi-all   # hardware GM synth
+./target/release/chipsmith --no-mcp                                   # without the MCP server
 ```
 
 Needs SDL2 and OpenGL development libraries and a GM SoundFont. The app looks

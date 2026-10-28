@@ -11,6 +11,8 @@ pub enum RouteKind {
     Gm,
     /// Rendered by the chip rack through instrument `id`.
     Inst(u32),
+    /// Sent to the external MIDI output on this channel.
+    Midi,
     /// Rendered by an extra test synth `idx`.
     Chip(u16),
 }
@@ -85,6 +87,12 @@ fn allocate_routes(song: &Song) -> Vec<Route> {
             let inst = song.instrument_for_track(tr);
             if let Some(i) = inst.filter(|i| i.chip().is_some()) {
                 return Route { kind: RouteKind::Inst(i.id), channel: 0, program: 0, bank: 0, muted: is_muted(tr) };
+            }
+            if let Some(i) = inst.filter(|i| i.get("midi").is_some()) {
+                let ch = i.get("channel").and_then(|c| c.parse::<u8>().ok()).unwrap_or(tr.channel) & 15;
+                let program = i.get("program").and_then(|p| p.parse::<u8>().ok()).unwrap_or(tr.program) & 127;
+                let bank = i.get("bank").and_then(|b| b.parse::<u8>().ok()).unwrap_or(0);
+                return Route { kind: RouteKind::Midi, channel: ch, program, bank, muted: is_muted(tr) };
             }
             let is_perc = tr.is_percussion()
                 || inst.map(|i| i.get("bank") == Some("128") || i.get("kit").is_some()).unwrap_or(false);

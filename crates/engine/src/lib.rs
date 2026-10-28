@@ -11,4 +11,4 @@ pub mod theory;
 
 pub use document::Document;
 pub use playable::{Playable, Route, RouteKind};
-pub use sequencer::{create, AudioEngine, Command, EngineHandle, Status};
+pub use sequencer::{create, AudioEngine, Command, EngineHandle, MidiMsg, Status};

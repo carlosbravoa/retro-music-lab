@@ -171,8 +171,27 @@ pub fn export_midi(song: &Song) -> Result<Vec<u8>, MidiError> {
         let mut evs: Vec<(Tick, u8, TrackEventKind)> = Vec::new(); // (tick, order, kind)
         evs.push((0, 0, TrackEventKind::Meta(MetaMessage::TrackName(tr.name.as_bytes()))));
         evs.push((0, 0, TrackEventKind::Midi { channel: ch, message: MidiMessage::ProgramChange { program: u7::new(export_program(song, tr) & 127) } }));
+        let mut last_cc: std::collections::HashMap<u8, u8> = std::collections::HashMap::new();
         for n in &tr.notes {
             let key = u7::new(n.pitch & 127);
+            // chip effects as GM-friendly controller hints, only when they change
+            let mut hints: Vec<(u8, u8)> = Vec::new();
+            let vib = crate::attr(&n.effects, "vib").map(|_| 64).unwrap_or(0);
+            hints.push((1, vib));
+            if let Some(d) = crate::attr(&n.effects, "duty").and_then(|d| d.trim_end_matches('%').parse::<u8>().ok()) {
+                hints.push((70, (d as u16 * 127 / 75).min(127) as u8));
+            }
+            let slide = crate::attr(&n.effects, "slide").is_some();
+            hints.push((65, if slide { 127 } else { 0 }));
+            if slide {
+                hints.push((5, 20));
+            }
+            for (cc, val) in hints {
+                if last_cc.get(&cc).copied() != Some(val) {
+                    last_cc.insert(cc, val);
+                    evs.push((n.start, 1, TrackEventKind::Midi { channel: ch, message: MidiMessage::Controller { controller: u7::new(cc), value: u7::new(val) } }));
+                }
+            }
             evs.push((n.start, 2, TrackEventKind::Midi { channel: ch, message: MidiMessage::NoteOn { key, vel: u7::new(n.vel.clamp(1, 127)) } }));
             evs.push((n.end(), 1, TrackEventKind::Midi { channel: ch, message: MidiMessage::NoteOff { key, vel: u7::new(0) } }));
         }
