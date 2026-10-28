@@ -1,6 +1,7 @@
 //! Chipsmith: retro music maker. SDL2 window, egui UI, audio callback into the
 //! engine. See SCOPE.md for the milestones.
 
+mod assist_ui;
 mod bridge;
 mod grid;
 mod keys;
@@ -81,6 +82,7 @@ pub struct App {
     keymap: KeyMap,
     /// Scancode -> sounding pitches (several in chord mode).
     held: HashMap<Scancode, Vec<u8>>,
+    assist: assist_ui::AssistState,
     looping: bool,
     /// Loop range set by an agent or a section; None = whole song.
     loop_custom: Option<(Tick, Tick)>,
@@ -113,6 +115,7 @@ impl App {
             selected: None,
             keymap: KeyMap::default(),
             held: HashMap::new(),
+            assist: assist_ui::AssistState::default(),
             looping: false,
             loop_custom: None,
             mcp_rx: None,
@@ -697,9 +700,11 @@ impl App {
             }
         });
 
-        egui::SidePanel::right("instruments").default_width(300.0).show(ctx, |ui| {
+        egui::SidePanel::right("instruments").default_width(320.0).show(ctx, |ui| {
             egui::ScrollArea::vertical().show(ui, |ui| {
                 panel::instrument_panel(ui, &mut self.panel, &mut self.doc, self.selected, &self.handle.status);
+                ui.separator();
+                assist_ui::assist_panel(ui, self);
             });
         });
 
@@ -712,7 +717,15 @@ impl App {
                         extra.push(Note::new(*start, pos - *start, *p, *vel));
                     }
                 }
-                match self.roll.show(ui, self.doc.song(), self.selected, pos, playing, self.quant.ticks(), &extra) {
+                let ann = if self.assist.show_harmony {
+                    self.assist.harmony.as_ref().map(|h| roll::Annotations {
+                        chords: h.chords.iter().map(|c| (c.bar, format!("{} {}", c.chord.name, c.roman))).collect(),
+                        out_of_key: self.selected.and_then(|t| h.out_of_key.get(t)).cloned().unwrap_or_default(),
+                    })
+                } else {
+                    None
+                };
+                match self.roll.show(ui, self.doc.song(), self.selected, pos, playing, self.quant.ticks(), &extra, ann.as_ref()) {
                     RollAction::Seek(t) => self.handle.send(Command::Seek(t)),
                     RollAction::AddNote { start, pitch } => {
                         if let Some(ti) = self.selected {
@@ -995,6 +1008,37 @@ mod tests {
         assert_eq!(pitches, vec![50, 53, 57]);
         app.toggle_record();
         assert!(!app.recording);
+    }
+
+    #[test]
+    fn assist_actions_write_tracks() {
+        let (_eng, handle) = engine::create(48000, 256, None);
+        let mut app = App::new(handle, "none".into());
+        app.load_song(engine::presets::new_song("nes"), None, String::new());
+        app.assist.bars = (1, 4);
+        app.write_drums();
+        let drums = app.doc.song().tracks.iter().position(|t| t.is_percussion()).unwrap();
+        assert!(app.doc.song().tracks[drums].notes.len() > 30);
+        app.fill_in();
+        assert!(app.status_line.contains("Fill"));
+        app.assist.progression = "i VI III VII".into();
+        app.generate_accompaniment();
+        let names: Vec<String> = app.doc.song().tracks.iter().map(|t| t.name.to_lowercase()).collect();
+        assert!(names.iter().any(|n| n.contains("bass")));
+        assert!(names.iter().any(|n| n.contains("comp")));
+        let comp = app.doc.song().tracks.iter().find(|t| t.name.to_lowercase().contains("comp")).unwrap();
+        assert_eq!(comp.notes.len(), 4 * 16);
+        assert!(comp.instrument.is_some(), "comp track got a chip instrument");
+        // quantize the comp track after humanizing it
+        app.selected = app.doc.song().tracks.iter().position(|t| t.name.to_lowercase().contains("comp"));
+        app.humanize_target();
+        let t = app.selected.unwrap();
+        assert!(app.doc.song().tracks[t].notes.iter().any(|n| n.start % (PPQ as Tick / 4) != 0));
+        app.assist.strength = 1.0;
+        app.quantize_target();
+        assert!(app.doc.song().tracks[t].notes.iter().all(|n| n.start % (PPQ as Tick / 4) == 0));
+        app.refresh_harmony();
+        assert_eq!(app.assist.harmony.as_ref().unwrap().chords[0].roman, "i");
     }
 
     #[test]

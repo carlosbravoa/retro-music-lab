@@ -39,6 +39,7 @@ pub fn new_song(preset: &str) -> Song {
 /// An 8-bar A-minor pattern on the chip's lead/bass/kit: enough to hear it.
 pub fn demo_song(preset: &str) -> Song {
     let mut song = new_song(preset);
+    let key = crate::theory::Key::parse("A minor").unwrap();
     song.title = format!("{} demo", chips::presets::chip_display_name(preset));
     song.tempos[0].bpm = 150.0;
     song.sections.push(Section { name: "A".into(), start_bar: 1, end_bar: 4, repeat: 1 });
@@ -61,7 +62,8 @@ pub fn demo_song(preset: &str) -> Song {
         for i in 0..8u64 {
             let deg = motif[i as usize];
             let tone = chord_tones[ci][(i as usize / 2) % 3];
-            let pitch = (roots[ci] as i32 + 24 + deg as i32 + if bar % 2 == 1 { tone as i32 - chord_tones[ci][0] as i32 } else { 0 }) as u8;
+            let raw = (roots[ci] as i32 + 24 + deg as i32 + if bar % 2 == 1 { tone as i32 - chord_tones[ci][0] as i32 } else { 0 }) as u8;
+            let pitch = key.snap(raw);
             let mut n = Note::new(base + i * e, if i == 7 { e } else { e * 3 / 4 }, pitch, 100 - (i % 2) as u8 * 15);
             if bar == 7 && i >= 4 {
                 n.effects.push(("arp".into(), "0,4,7".into()));

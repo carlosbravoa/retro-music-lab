@@ -41,6 +41,12 @@ impl Default for RollView {
 const KEY_W: f32 = 44.0;
 const HEADER_H: f32 = 18.0;
 
+/// Harmony overlay: chord label per bar, out-of-key notes of the selected track.
+pub struct Annotations {
+    pub chords: Vec<(u32, String)>,
+    pub out_of_key: HashSet<usize>,
+}
+
 pub enum RollAction {
     None,
     Seek(Tick),
@@ -63,7 +69,8 @@ pub const PALETTE: [Color32; 6] = [
 ];
 
 impl RollView {
-    pub fn show(&mut self, ui: &mut egui::Ui, song: &Song, selected: Option<usize>, playhead: Tick, playing: bool, quant: Tick, extra: &[Note]) -> RollAction {
+    #[allow(clippy::too_many_arguments)]
+    pub fn show(&mut self, ui: &mut egui::Ui, song: &Song, selected: Option<usize>, playhead: Tick, playing: bool, quant: Tick, extra: &[Note], ann: Option<&Annotations>) -> RollAction {
         let avail = ui.available_size();
         let (resp, painter) = ui.allocate_painter(avail, Sense::click_and_drag());
         let rect = resp.rect;
@@ -239,6 +246,12 @@ impl RollView {
             if x >= grid.min.x && x <= grid.max.x {
                 painter.line_segment([Pos2::new(x, grid.min.y), Pos2::new(x, grid.max.y)], Stroke::new(1.0_f32, Color32::from_gray(90)));
                 painter.text(Pos2::new(x + 3.0, rect.min.y + 2.0), Align2::LEFT_TOP, format!("{}", b + 1), FontId::monospace(11.0), Color32::from_gray(180));
+                if let Some(a) = ann {
+                    if let Some((_, label)) = a.chords.iter().find(|(bar, _)| *bar as i64 == b + 1) {
+                        let digits = format!("{}", b + 1).len() as f32;
+                        painter.text(Pos2::new(x + 8.0 + 7.0 * digits, rect.min.y + 2.0), Align2::LEFT_TOP, label, FontId::proportional(11.0), Color32::from_rgb(170, 200, 255));
+                    }
+                }
             }
             if self.px_per_beat >= 16.0 {
                 for q in 1..beats_per_bar {
@@ -307,6 +320,15 @@ impl RollView {
                     _ => None,
                 };
                 draw_note(n, if sel { Color32::WHITE } else { c }, offset);
+                if ann.map(|a| a.out_of_key.contains(&i)).unwrap_or(false) {
+                    let x0 = x_of(n.start as f32);
+                    let x1 = x_of(n.end() as f32).max(x0 + 2.0);
+                    let y = y_of(n.pitch as f32 + 1.0);
+                    let r = Rect::from_min_max(Pos2::new(x0, y + 0.5), Pos2::new(x1 - 1.0, y + row_h - 0.5)).intersect(grid);
+                    if r.is_positive() {
+                        painter.rect_stroke(r, CornerRadius::same(1), Stroke::new(1.5_f32, Color32::from_rgb(255, 70, 70)), egui::StrokeKind::Outside);
+                    }
+                }
             }
         }
         for n in extra {
