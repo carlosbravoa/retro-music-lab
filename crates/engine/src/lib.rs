@@ -1,0 +1,10 @@
+//! Chipsmith engine: the UI-side [`Document`] (song + undo), the audio-side
+//! [`Sequencer`], and the lock-free command/status plumbing between them.
+
+pub mod document;
+pub mod playable;
+pub mod sequencer;
+
+pub use document::Document;
+pub use playable::{Playable, Route, RouteKind};
+pub use sequencer::{create, AudioEngine, Command, EngineHandle, Status};

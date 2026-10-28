@@ -1,0 +1,98 @@
+//! An immutable, playback-ready snapshot of a song: flattened note events in
+//! tick order plus per-track synth routing. Built on the UI thread, swapped into
+//! the audio thread atomically.
+
+use score::{Song, Tick, Track};
+use std::sync::Arc;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RouteKind {
+    /// Rendered by the SoundFont synth on this MIDI channel.
+    Gm,
+    /// Rendered by chip synth `idx` (M1).
+    Chip(u16),
+}
+
+#[derive(Debug, Clone)]
+pub struct Route {
+    pub kind: RouteKind,
+    pub channel: u8,
+    pub program: u8,
+    /// 128 marks a percussion bank.
+    pub bank: u8,
+    pub muted: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EventKind {
+    NoteOn { key: u8, vel: u8 },
+    NoteOff { key: u8 },
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct Event {
+    pub tick: Tick,
+    pub track: u16,
+    pub kind: EventKind,
+}
+
+#[derive(Debug)]
+pub struct Playable {
+    pub song: Arc<Song>,
+    pub events: Vec<Event>,
+    pub routes: Vec<Route>,
+    pub end_tick: Tick,
+}
+
+impl Playable {
+    pub fn new(song: Arc<Song>) -> Playable {
+        let routes = allocate_routes(&song);
+        let mut events = Vec::new();
+        for (ti, tr) in song.tracks.iter().enumerate() {
+            for n in &tr.notes {
+                events.push(Event { tick: n.start, track: ti as u16, kind: EventKind::NoteOn { key: n.pitch, vel: n.vel } });
+                events.push(Event { tick: n.end(), track: ti as u16, kind: EventKind::NoteOff { key: n.pitch } });
+            }
+        }
+        // offs before ons at the same tick so retriggers work
+        events.sort_by_key(|e| (e.tick, matches!(e.kind, EventKind::NoteOn { .. })));
+        let end_tick = song.end_tick();
+        Playable { song, events, routes, end_tick }
+    }
+
+    /// Index of the first event at or after `tick`.
+    pub fn event_index_at(&self, tick: Tick) -> usize {
+        self.events.partition_point(|e| e.tick < tick)
+    }
+}
+
+fn is_muted(tr: &Track) -> bool {
+    matches!(score::attr(&tr.attrs, "mute"), Some("1") | Some("true") | Some("yes"))
+}
+
+/// GM tracks get distinct MIDI channels so their programs do not clash; all
+/// percussion tracks share channel 9. More than 15 melodic tracks wrap around.
+fn allocate_routes(song: &Song) -> Vec<Route> {
+    let melodic: [u8; 15] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12, 13, 14, 15];
+    let mut next = 0usize;
+    song.tracks
+        .iter()
+        .map(|tr| {
+            let inst = song.instrument_for_track(tr);
+            let is_perc = tr.is_percussion()
+                || inst.map(|i| i.get("bank") == Some("128") || i.get("kit").is_some()).unwrap_or(false);
+            let program = inst
+                .and_then(|i| i.get("program"))
+                .and_then(|p| p.parse::<u8>().ok())
+                .unwrap_or(tr.program);
+            let channel = if is_perc {
+                9
+            } else {
+                let c = melodic[next % melodic.len()];
+                next += 1;
+                c
+            };
+            Route { kind: RouteKind::Gm, channel, program: program & 127, bank: if is_perc { 128 } else { 0 }, muted: is_muted(tr) }
+        })
+        .collect()
+}

@@ -1,0 +1,14 @@
+[package]
+name = "engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Chipsmith transport, sequencer, mixer and document/undo"
+
+[dependencies]
+score = { workspace = true }
+sf2 = { workspace = true }
+chips = { workspace = true }
+arc-swap = { workspace = true }
+rtrb = { workspace = true }
+anyhow = { workspace = true }

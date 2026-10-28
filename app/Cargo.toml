@@ -1,0 +1,21 @@
+[package]
+name = "chipsmith"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Retro music maker: chip synths, SoundFont, smart assist, MCP"
+default-run = "chipsmith"
+
+[[bin]]
+name = "chipsmith"
+path = "src/main.rs"
+
+[dependencies]
+score = { workspace = true }
+sf2 = { workspace = true }
+engine = { workspace = true }
+chips = { workspace = true }
+anyhow = { workspace = true }
+sdl2 = { version = "0.38", default-features = false }
+egui_sdl2_gl = { version = "0.33", default-features = false }
+egui = "0.33"

@@ -1,0 +1,94 @@
+# The `.score` format, v2
+
+Plain text, one note per line, readable and editable by a person or an LLM
+with no tooling. v2 is a strict superset of the v1 format produced by the
+Python `retro-music-maker` engine and the `midi-score` skill: every v1 file is
+a valid v2 file, and a v2 file without the new blocks is a valid v1 file.
+
+```
+# SCORE v2
+title: Cave Theme
+source: cave.mid
+tempo: 150 bpm
+time_signature: 4/4
+grid: 1/16 note (4 units per beat)
+key: A minor
+swing: 10%
+preset: nes
+length_bars: 20
+tracks: 2
+
+# Columns:  bar:beat  note  dur(beats)  velocity  [effect=value ...]
+
+## INSTRUMENT 0  "lead"   chip=nes  voice=pulse  duty=50  env=fast-decay  vib=4/0.3
+## INSTRUMENT 1  "bass"   chip=nes  voice=tri
+## INSTRUMENT 3  "drums"  sf2=gm    bank=128  program=0
+
+## SECTION "intro"  bars=1-4
+## SECTION "A"      bars=5-12  repeat=2
+
+## TEMPO 013:01.00  170 bpm
+
+## TRACK 0  "Lead"  channel=0  program=80  instrument=0  notes=3
+005:01.00  E5      0.25  v100
+005:01.25  G5      0.25  v96   arp=0,3,7
+005:01.50  A5      0.50  v100  slide=+2  duty=25
+
+## TRACK 1  "Drums"  channel=9  program=0  instrument=3  notes=2  Percussion
+005:01.00  Kick    0.25  v110
+005:01.50  HiHatC  0.25  v70
+```
+
+## Header
+
+`key: value` lines before the first `##` block. Unknown keys are preserved.
+
+| key | meaning |
+|---|---|
+| `tempo` | initial tempo in bpm (later changes: `## TEMPO`) |
+| `time_signature` | `num/den`; beats in the body are always quarter notes |
+| `grid` | resolution the file was written at; the parser accepts any beat fraction |
+| `key` | free text, e.g. `A minor`; used by the harmony helper |
+| `swing` | percent, applied to off-beat grid units at playback |
+| `preset` | default chip for new tracks: `gm`, `nes`, `c64`, `atari`, `gameboy` |
+| `length_bars`, `tracks` | informational, recomputed on write |
+
+## Blocks
+
+- `## INSTRUMENT id "name" k=v ...` — a synth definition. Needs `chip=` (`nes`,
+  `c64`, `atari`, `gameboy`) or `sf2=` (a SoundFont id, `gm` = the bundled one).
+  Other keys are chip specific (`voice`, `duty`, `env`, `vib`, `sweep`, `wave`,
+  `filter`...) or SoundFont (`bank`, `program`). `bank=128` or `kit=` mark a kit.
+- `## SECTION "name" bars=a-b [repeat=n]` — arrangement labels, 1-based inclusive.
+- `## TEMPO bar:beat N bpm` — tempo change at that position.
+- `## TRACK [idx] "name" channel=N program=N [instrument=id] [notes=N] [k=v...] [Percussion]`
+  `channel=9` is percussion. `instrument=` picks a `## INSTRUMENT`; without it the
+  track is a General MIDI track playing `program`. Extra keys (`mute=1`, `pan=`)
+  are kept. `notes=` and `idx` are informational.
+
+## Note lines
+
+```
+bar:beat  note  dur  vNN  [effect=value ...]   # comment
+```
+
+- `bar:beat` 1-based; `001:01.00` is the first downbeat, `003:02.50` is bar 3
+  halfway through beat 2. Three decimals are used for triplets (`01.333`).
+- `note`: pitch name with sharps or flats (`C4` = MIDI 60, `F#3`, `Db3`), a raw
+  number `n60`, or on percussion tracks a GM drum name: `Kick Snare Clap HiHatC
+  HiHatP HiHatO TomLo TomMid TomHi Crash Ride Cowbell Tamb ...` (full list in
+  `crates/score/src/notes.rs`).
+- `dur` in beats (quarter notes). `vNN` velocity 1..127.
+- Effects are optional `key=value` tokens, one note's worth:
+
+| effect | meaning |
+|---|---|
+| `arp=0,3,7` | fast arpeggio over these semitone offsets (chip style) |
+| `slide=+2` | portamento by semitones over the note |
+| `duty=25` | pulse duty for this note (12, 25, 50, 75) |
+| `vib=4/0.3` | vibrato rate Hz / depth semitones |
+| `vol=...` | envelope override |
+| `cut=0.5` | cut the note after this many beats (staccato) |
+
+`#` starts a comment when preceded by whitespace (so `C#4` is still a note).
+Blank lines and unknown `##` blocks are ignored, so older tools keep working.

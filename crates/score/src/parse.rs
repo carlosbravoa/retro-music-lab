@@ -1,0 +1,422 @@
+//! Text `.score` (v1 and v2) -> [`Song`]. Parsing is validation: every bad line
+//! reports its number, which is what an LLM needs to fix its own output.
+
+use crate::model::*;
+use crate::notes::parse_note_token;
+
+#[derive(Debug, Clone, thiserror::Error)]
+#[error("line {line}: {msg}")]
+pub struct ParseError {
+    pub line: usize,
+    pub msg: String,
+}
+
+fn err(line: usize, msg: impl Into<String>) -> ParseError {
+    ParseError { line, msg: msg.into() }
+}
+
+/// Split a line into whitespace-separated tokens, keeping `"quoted strings"` whole
+/// (quotes removed). A `#` preceded by whitespace starts a comment.
+pub fn tokenize(line: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut in_quote = false;
+    let mut prev_space = true;
+    for c in line.chars() {
+        if in_quote {
+            if c == '"' {
+                in_quote = false;
+                out.push(std::mem::take(&mut cur));
+                prev_space = false;
+            } else {
+                cur.push(c);
+            }
+            continue;
+        }
+        if c == '"' {
+            if !cur.is_empty() {
+                out.push(std::mem::take(&mut cur));
+            }
+            in_quote = true;
+        } else if c == '#' && prev_space {
+            break;
+        } else if c.is_whitespace() {
+            if !cur.is_empty() {
+                out.push(std::mem::take(&mut cur));
+            }
+            prev_space = true;
+            continue;
+        } else {
+            cur.push(c);
+        }
+        prev_space = false;
+    }
+    if !cur.is_empty() {
+        out.push(cur);
+    }
+    out
+}
+
+fn split_kv(tok: &str) -> Option<(&str, &str)> {
+    let (k, v) = tok.split_once('=')?;
+    if k.is_empty() || k.chars().any(|c| !(c.is_alphanumeric() || c == '_' || c == '-')) {
+        return None;
+    }
+    Some((k, v))
+}
+
+/// Parse `bar:beat` -> tick.
+fn parse_pos(song: &Song, tok: &str, line: usize) -> Result<Tick, ParseError> {
+    let (bar, beat) = tok.split_once(':').ok_or_else(|| err(line, format!("bad position '{tok}', want bar:beat")))?;
+    let bar: u32 = bar.parse().map_err(|_| err(line, format!("bad bar in '{tok}'")))?;
+    let beat: f64 = beat.parse().map_err(|_| err(line, format!("bad beat in '{tok}'")))?;
+    if bar == 0 || beat < 1.0 {
+        return Err(err(line, format!("position '{tok}' is 1-based (first beat is 001:01.00)")));
+    }
+    Ok(song.tick_at(bar, beat))
+}
+
+fn parse_beats(tok: &str, line: usize, what: &str) -> Result<Tick, ParseError> {
+    let b: f64 = tok.parse().map_err(|_| err(line, format!("bad {what} '{tok}'")))?;
+    if b < 0.0 {
+        return Err(err(line, format!("negative {what}")));
+    }
+    Ok((b * PPQ as f64).round() as Tick)
+}
+
+fn parse_header_line(song: &mut Song, key: &str, value: &str, line: usize) -> Result<(), ParseError> {
+    let v = value.trim();
+    match key {
+        "title" => song.title = v.to_string(),
+        "source" => song.source = v.to_string(),
+        "tempo" => {
+            let num = v.split_whitespace().next().unwrap_or("");
+            let bpm: f64 = num.parse().map_err(|_| err(line, format!("bad tempo '{v}'")))?;
+            if bpm <= 0.0 {
+                return Err(err(line, "tempo must be positive"));
+            }
+            song.tempos = vec![TempoChange { tick: 0, bpm }];
+        }
+        "time_signature" => {
+            let (n, d) = v.split_once('/').ok_or_else(|| err(line, format!("bad time signature '{v}'")))?;
+            let num: u8 = n.trim().parse().map_err(|_| err(line, "bad time signature numerator"))?;
+            let den: u8 = d.trim().split_whitespace().next().unwrap_or("").parse().map_err(|_| err(line, "bad time signature denominator"))?;
+            if num == 0 || den == 0 {
+                return Err(err(line, "time signature parts must be positive"));
+            }
+            song.time_sig = TimeSig { num, den };
+        }
+        "grid" => {
+            // "1/16 note (4 units per beat)" or "1/16" or "4"
+            let units = if let Some(open) = v.find('(') {
+                v[open + 1..].split_whitespace().next().and_then(|s| s.parse::<u32>().ok())
+            } else if let Some((_, d)) = v.split_once('/') {
+                d.split_whitespace().next().and_then(|s| s.parse::<u32>().ok()).map(|d| (d / 4).max(1))
+            } else {
+                v.parse::<u32>().ok()
+            };
+            song.grid = units.filter(|u| *u > 0).ok_or_else(|| err(line, format!("bad grid '{v}'")))?;
+        }
+        "key" => song.key = if v.is_empty() { None } else { Some(v.to_string()) },
+        "swing" => {
+            let n = v.trim_end_matches('%').trim();
+            song.swing = n.parse().map_err(|_| err(line, format!("bad swing '{v}'")))?;
+        }
+        "preset" => song.preset = v.to_string(),
+        // derived on write; ignore
+        "length_bars" | "tracks" | "tempo_changes" => {}
+        _ => song.extra_header.push((key.to_string(), v.to_string())),
+    }
+    Ok(())
+}
+
+/// Parse a `## BLOCK ...` line. Returns the block kind and remaining tokens.
+fn block_tokens(line: &str) -> Option<(String, Vec<String>)> {
+    let rest = line.trim_start().strip_prefix("##")?;
+    let toks = tokenize(rest);
+    let (kind, rest) = toks.split_first()?;
+    Some((kind.to_ascii_uppercase(), rest.to_vec()))
+}
+
+pub fn parse_score(text: &str) -> Result<Song, ParseError> {
+    let mut song = Song::default();
+    let mut cur: Option<Track> = None;
+    let mut tracks: Vec<Track> = Vec::new();
+    let mut seen_block = false;
+
+    for (idx, raw) in text.lines().enumerate() {
+        let line = idx + 1;
+        let s = raw.trim_end();
+        if s.trim().is_empty() {
+            continue;
+        }
+        if s.trim_start().starts_with("##") {
+            seen_block = true;
+            let Some((kind, toks)) = block_tokens(s) else { continue };
+            match kind.as_str() {
+                "TRACK" => {
+                    if let Some(t) = cur.take() {
+                        tracks.push(t);
+                    }
+                    cur = Some(parse_track_header(&toks, tracks.len(), line)?);
+                }
+                "INSTRUMENT" => {
+                    let inst = parse_instrument(&toks, &song, line)?;
+                    song.instruments.push(inst);
+                }
+                "SECTION" => {
+                    let sec = parse_section(&toks, line)?;
+                    song.sections.push(sec);
+                }
+                "TEMPO" => {
+                    // ## TEMPO 017:01.00 170 bpm
+                    let pos = toks.first().ok_or_else(|| err(line, "TEMPO needs a position"))?;
+                    let tick = parse_pos(&song, pos, line)?;
+                    let bpm: f64 = toks.get(1).and_then(|b| b.parse().ok()).ok_or_else(|| err(line, "TEMPO needs a bpm value"))?;
+                    if bpm <= 0.0 {
+                        return Err(err(line, "tempo must be positive"));
+                    }
+                    song.tempos.retain(|t| t.tick != tick);
+                    song.tempos.push(TempoChange { tick, bpm });
+                }
+                _ => {} // unknown block: ignored, like the Python tools do
+            }
+            continue;
+        }
+        if s.trim_start().starts_with('#') {
+            continue;
+        }
+        if !seen_block {
+            if let Some((k, v)) = s.split_once(':') {
+                let k = k.trim();
+                if !k.is_empty() && !k.contains(' ') && !k.chars().next().unwrap().is_ascii_digit() {
+                    parse_header_line(&mut song, k, v, line)?;
+                    continue;
+                }
+            }
+        }
+        // Note line
+        let toks = tokenize(s);
+        if toks.is_empty() {
+            continue;
+        }
+        let track = cur.as_mut().ok_or_else(|| err(line, "note before any ## TRACK header"))?;
+        if toks.len() < 4 {
+            return Err(err(line, "note line needs: bar:beat note dur vNN"));
+        }
+        let start = parse_pos(&song, &toks[0], line)?;
+        let pitch = parse_note_token(&toks[1], track.is_percussion())
+            .ok_or_else(|| err(line, format!("bad note name '{}'", toks[1])))?;
+        let dur = parse_beats(&toks[2], line, "duration")?.max(1);
+        let vel_s = toks[3].strip_prefix('v').ok_or_else(|| err(line, format!("bad velocity '{}', want vNN", toks[3])))?;
+        let vel: u32 = vel_s.parse().map_err(|_| err(line, format!("bad velocity '{}'", toks[3])))?;
+        let vel = vel.clamp(1, 127) as u8;
+        let mut effects = Vec::new();
+        for t in &toks[4..] {
+            let (k, v) = split_kv(t).ok_or_else(|| err(line, format!("bad effect '{t}', want key=value")))?;
+            effects.push((k.to_string(), v.to_string()));
+        }
+        track.notes.push(Note { start, dur, pitch, vel, effects });
+    }
+    if let Some(t) = cur.take() {
+        tracks.push(t);
+    }
+    song.tracks = tracks;
+    if song.tempos.is_empty() {
+        song.tempos.push(TempoChange { tick: 0, bpm: 120.0 });
+    }
+    song.sort_all();
+    Ok(song)
+}
+
+fn parse_track_header(toks: &[String], index: usize, line: usize) -> Result<Track, ParseError> {
+    // [n] ["name"] k=v...   name is the first token that is not a number and not k=v
+    let mut name: Option<String> = None;
+    let mut attrs: Attrs = Vec::new();
+    for (i, t) in toks.iter().enumerate() {
+        if let Some((k, v)) = split_kv(t) {
+            attrs.push((k.to_string(), v.to_string()));
+        } else if i == 0 && t.parse::<u32>().is_ok() {
+            continue; // legacy index
+        } else if name.is_none() {
+            name = Some(t.clone());
+        } else if t.eq_ignore_ascii_case("percussion") {
+            continue;
+        } else {
+            return Err(err(line, format!("unexpected token '{t}' in TRACK header")));
+        }
+    }
+    let num = |key: &str| -> Result<Option<u32>, ParseError> {
+        match attr(&attrs, key) {
+            Some(v) => v.parse::<u32>().map(Some).map_err(|_| err(line, format!("bad {key}='{v}'"))),
+            None => Ok(None),
+        }
+    };
+    let channel = num("channel")?.unwrap_or_else(|| {
+        // default: spread tracks over channels, skipping the GM drum channel
+        let c = index as u32 % 15;
+        if c >= 9 { c + 1 } else { c }
+    });
+    if channel > 15 {
+        return Err(err(line, "channel must be 0..15"));
+    }
+    let program = num("program")?.unwrap_or(0);
+    if program > 127 {
+        return Err(err(line, "program must be 0..127"));
+    }
+    let instrument = num("instrument")?;
+    attrs.retain(|(k, _)| !matches!(k.as_str(), "channel" | "program" | "instrument" | "notes"));
+    Ok(Track {
+        name: name.unwrap_or_else(|| format!("Track {index}")),
+        instrument,
+        channel: channel as u8,
+        program: program as u8,
+        notes: Vec::new(),
+        attrs,
+    })
+}
+
+fn parse_instrument(toks: &[String], song: &Song, line: usize) -> Result<Instrument, ParseError> {
+    let mut id: Option<u32> = None;
+    let mut name: Option<String> = None;
+    let mut params: Attrs = Vec::new();
+    for t in toks {
+        if let Some((k, v)) = split_kv(t) {
+            params.push((k.to_string(), v.to_string()));
+        } else if id.is_none() && name.is_none() && t.parse::<u32>().is_ok() {
+            id = Some(t.parse().unwrap());
+        } else if name.is_none() {
+            name = Some(t.clone());
+        } else {
+            return Err(err(line, format!("unexpected token '{t}' in INSTRUMENT")));
+        }
+    }
+    let id = id.unwrap_or_else(|| song.next_instrument_id());
+    if song.instrument(id).is_some() {
+        return Err(err(line, format!("duplicate instrument id {id}")));
+    }
+    if attr(&params, "chip").is_none() && attr(&params, "sf2").is_none() {
+        return Err(err(line, "instrument needs chip=... or sf2=..."));
+    }
+    Ok(Instrument { id, name: name.unwrap_or_else(|| format!("inst{id}")), params })
+}
+
+fn parse_section(toks: &[String], line: usize) -> Result<Section, ParseError> {
+    let mut name: Option<String> = None;
+    let mut bars: Option<(u32, u32)> = None;
+    let mut repeat = 1;
+    for t in toks {
+        if let Some((k, v)) = split_kv(t) {
+            match k {
+                "bars" => {
+                    let (a, b) = v.split_once('-').unwrap_or((v, v));
+                    let a: u32 = a.parse().map_err(|_| err(line, format!("bad bars='{v}'")))?;
+                    let b: u32 = b.parse().map_err(|_| err(line, format!("bad bars='{v}'")))?;
+                    if a == 0 || b < a {
+                        return Err(err(line, format!("bad bar range '{v}'")));
+                    }
+                    bars = Some((a, b));
+                }
+                "repeat" => repeat = v.parse().map_err(|_| err(line, format!("bad repeat='{v}'")))?,
+                _ => return Err(err(line, format!("unknown SECTION attribute '{k}'"))),
+            }
+        } else if name.is_none() {
+            name = Some(t.clone());
+        } else {
+            return Err(err(line, format!("unexpected token '{t}' in SECTION")));
+        }
+    }
+    let (start_bar, end_bar) = bars.ok_or_else(|| err(line, "SECTION needs bars=a-b"))?;
+    Ok(Section { name: name.unwrap_or_else(|| "section".into()), start_bar, end_bar, repeat: repeat.max(1) })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const V1: &str = r#"# SCORE v1
+source: game12.hmp
+tempo: 150.0 bpm
+time_signature: 4/4
+grid: 1/16 note (4 units per beat)
+length_bars: 2
+tracks: 2
+
+# Columns:  bar:beat  note  dur(beats)  velocity
+
+## TRACK 0  "Lead 2 (sawtooth)"  channel=1  program=81  notes=2
+001:01.00  A4     0.50  v100
+001:01.50  C5     0.50  v98
+
+## TRACK 9  "Percussion"  channel=9  program=0  notes=2
+001:01.00  C2     0.25  v110
+001:02.00  D2     0.25  v90
+"#;
+
+    #[test]
+    fn parses_v1() {
+        let s = parse_score(V1).unwrap();
+        assert_eq!(s.initial_bpm(), 150.0);
+        assert_eq!(s.tracks.len(), 2);
+        assert_eq!(s.tracks[0].name, "Lead 2 (sawtooth)");
+        assert_eq!(s.tracks[0].program, 81);
+        assert_eq!(s.tracks[0].notes[1].pitch, 72);
+        assert_eq!(s.tracks[0].notes[1].start, PPQ as Tick / 2);
+        assert!(s.tracks[1].is_percussion());
+        assert_eq!(s.tracks[1].notes[0].pitch, 36);
+    }
+
+    const V2: &str = r#"# SCORE v2
+title: Cave
+tempo: 150 bpm
+key: A minor
+preset: nes
+swing: 10%
+
+## INSTRUMENT 0 "lead" chip=nes voice=pulse duty=50
+## INSTRUMENT 3 "drums" sf2=gm bank=128 program=0
+## SECTION intro bars=1-4
+## SECTION A bars=5-12 repeat=2
+## TEMPO 005:01.00 170 bpm
+
+## TRACK "Lead" instrument=0 channel=0 program=80
+005:01.00  E5   0.25  v100
+005:01.25  G5   0.25  v96   arp=0,3,7   # comment
+005:01.333 A5   0.667 v100  slide=+2 duty=25
+
+## TRACK "Drums" instrument=3 channel=9
+005:01.00  Kick    0.25  v110
+005:01.50  HiHatC  0.25  v70
+"#;
+
+    #[test]
+    fn parses_v2() {
+        let s = parse_score(V2).unwrap();
+        assert_eq!(s.key.as_deref(), Some("A minor"));
+        assert_eq!(s.preset, "nes");
+        assert_eq!(s.swing, 10.0);
+        assert_eq!(s.instruments.len(), 2);
+        assert_eq!(s.instruments[0].chip(), Some("nes"));
+        assert_eq!(s.sections.len(), 2);
+        assert_eq!(s.sections[1].repeat, 2);
+        assert_eq!(s.tempos.len(), 2);
+        assert_eq!(s.bpm_at(s.tick_at(5, 1.0)), 170.0);
+        let lead = &s.tracks[0];
+        assert_eq!(lead.instrument, Some(0));
+        assert_eq!(lead.notes[1].effects, vec![("arp".to_string(), "0,3,7".to_string())]);
+        assert_eq!(lead.notes[2].start, s.tick_at(5, 1.0) + 320);
+        assert_eq!(lead.notes[2].dur, 640);
+        assert_eq!(lead.notes[2].effects.len(), 2);
+        assert_eq!(s.tracks[1].notes[0].pitch, 36);
+        assert_eq!(s.tracks[1].notes[1].pitch, 42);
+    }
+
+    #[test]
+    fn errors_have_lines() {
+        let e = parse_score("## TRACK \"x\" channel=0\n001:01.00 H4 1.00 v100\n").unwrap_err();
+        assert_eq!(e.line, 2);
+        assert!(e.msg.contains("bad note name"));
+        let e = parse_score("001:01.00 C4 1.00 v100\n").unwrap_err();
+        assert!(e.msg.contains("before any"));
+    }
+}
