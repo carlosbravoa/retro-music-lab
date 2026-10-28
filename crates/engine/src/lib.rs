@@ -1,6 +1,7 @@
 //! Chipsmith engine: the UI-side [`Document`] (song + undo), the audio-side
 //! [`Sequencer`], and the lock-free command/status plumbing between them.
 
+pub mod arrange;
 pub mod assist;
 pub mod document;
 pub mod playable;
