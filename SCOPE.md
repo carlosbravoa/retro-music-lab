@@ -5,6 +5,10 @@ not collide with the existing Python engine, also named `retro-music-maker`.*
 
 Scoped 2026-10-27 with Carlos. Decisions below are locked unless he says otherwise.
 
+**Status (2026-10-28):** M0–M4 done, M5 nearly done (MCP server, MIDI out,
+settings, MIDI hints landed; snap packaging and SoundFont bundling pending).
+See README.md for what works today and docs/mcp-tools.md for the agent API.
+
 ## 1. What it is
 
 A Linux desktop retro music maker for someone with a good ear but no
