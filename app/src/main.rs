@@ -88,6 +88,7 @@ pub struct App {
     pub editor: inst_editor::EditorState,
     pub tracks_ui: tracks_ui::TracksState,
     pub quit: bool,
+    pub last_autosave: Option<std::time::Instant>,
     pub selected: Option<usize>,
     pub keymap: KeyMap,
     /// Scancode -> sounding pitches (several in chord mode).
@@ -135,6 +136,7 @@ impl App {
             editor: inst_editor::EditorState::default(),
             tracks_ui: tracks_ui::TracksState::default(),
             quit: false,
+            last_autosave: None,
             selected: None,
             keymap: KeyMap::default(),
             held: HashMap::new(),
@@ -285,6 +287,10 @@ impl App {
             Ok(p) => {
                 self.status_line = format!("Saved {}", p.display());
                 self.path_field = p.display().to_string();
+                self.settings.push_recent(&p.display().to_string());
+                if let Some(a) = library::autosave_path() {
+                    let _ = std::fs::remove_file(a);
+                }
             }
             Err(e) => self.status_line = format!("Save failed: {e}"),
         }

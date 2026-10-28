@@ -28,6 +28,8 @@ pub fn keyboard_strip(ui: &mut egui::Ui, app: &mut App) {
     let ww = (r.width() / whites.len() as f32).max(8.0);
     let key = app.key();
     let held: Vec<u8> = app.held.values().flatten().copied().collect();
+    let bits = [app.handle.status.active_keys[0].load(std::sync::atomic::Ordering::Relaxed), app.handle.status.active_keys[1].load(std::sync::atomic::Ordering::Relaxed)];
+    let playing = |k: u8| bits[(k / 64) as usize & 1] & (1u64 << (k % 64)) != 0;
     let labels: std::collections::HashMap<u8, &str> = LOWER.iter().enumerate().map(|(i, (_, l))| ((base + i as i32) as u8, *l)).chain(UPPER.iter().enumerate().map(|(i, (_, l))| ((base + 12 + i as i32) as u8, *l))).collect();
     let x_of = |k: u8| r.min.x + whites.iter().position(|w| *w >= k).unwrap_or(whites.len()) as f32 * ww;
 
@@ -36,7 +38,7 @@ pub fn keyboard_strip(ui: &mut egui::Ui, app: &mut App) {
         let x0 = r.min.x + i as f32 * ww;
         let rect = Rect::from_min_max(Pos2::new(x0 + 1.0, r.min.y + 2.0), Pos2::new(x0 + ww - 1.0, r.max.y - 2.0));
         let in_scale = key.map(|kk| kk.in_scale(*k)).unwrap_or(true);
-        let fill = if held.contains(k) { ACCENT } else if in_scale { Color32::from_gray(225) } else { Color32::from_gray(150) };
+        let fill = if held.contains(k) { ACCENT } else if playing(*k) { theme::faint(ACCENT, 150) } else if in_scale { Color32::from_gray(225) } else { Color32::from_gray(150) };
         p.rect_filled(rect, CornerRadius::same(3), fill);
         if let Some(l) = labels.get(k) {
             p.text(Pos2::new(rect.center().x, rect.max.y - 10.0), Align2::CENTER_CENTER, *l, FontId::monospace(10.0), Color32::from_gray(40));
@@ -53,7 +55,7 @@ pub fn keyboard_strip(ui: &mut egui::Ui, app: &mut App) {
         let x = x_of(k) - ww * 0.3;
         let rect = Rect::from_min_max(Pos2::new(x, r.min.y + 2.0), Pos2::new(x + ww * 0.6, r.min.y + height * 0.58));
         let in_scale = key.map(|kk| kk.in_scale(k)).unwrap_or(true);
-        let fill = if held.contains(&k) { ACCENT } else if in_scale { Color32::from_gray(30) } else { Color32::from_gray(70) };
+        let fill = if held.contains(&k) { ACCENT } else if playing(k) { theme::faint(ACCENT, 170) } else if in_scale { Color32::from_gray(30) } else { Color32::from_gray(70) };
         p.rect_filled(rect, CornerRadius::same(2), fill);
         p.rect_stroke(rect, CornerRadius::same(2), Stroke::new(1.0_f32, Color32::from_gray(15)), egui::StrokeKind::Inside);
         if let Some(l) = labels.get(&k) {

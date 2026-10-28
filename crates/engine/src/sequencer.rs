@@ -50,6 +50,8 @@ pub struct Status {
     pub scope: std::sync::Mutex<Vec<f32>>,
     /// Output peak of the last block, 0..1.
     pub peak: AtomicU32,
+    /// Bitset of MIDI keys currently sounding from the sequencer (all tracks).
+    pub active_keys: [AtomicU64; 2],
 }
 
 impl Status {
@@ -538,6 +540,12 @@ impl AudioEngine {
             peak = peak.max(f[0].abs()).max(f[1].abs());
         }
         self.status.peak.store((peak * 1000.0) as u32, Ordering::Relaxed);
+        let mut bits = [0u64; 2];
+        for (_, key) in &self.seq.active {
+            bits[(key / 64) as usize & 1] |= 1u64 << (key % 64);
+        }
+        self.status.active_keys[0].store(bits[0], Ordering::Relaxed);
+        self.status.active_keys[1].store(bits[1], Ordering::Relaxed);
         if let Ok(mut sc) = self.status.scope.try_lock() {
             if sc.capacity() == 0 {
                 sc.reserve(2048);

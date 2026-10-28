@@ -257,7 +257,23 @@ pub fn assist_panel(ui: &mut egui::Ui, app: &mut App) {
 
     ui.separator();
     ui.label(egui::RichText::new("Accompaniment").strong());
-    ui.add(egui::TextEdit::singleline(&mut app.assist.progression).hint_text("Am F C G  or  i VI III VII  or  Am | F G"));
+    ui.horizontal(|ui| {
+        ui.add(egui::TextEdit::singleline(&mut app.assist.progression).desired_width(170.0).hint_text("Am F C G  or  i VI III VII  or  Am | F G"));
+        let minor = app.key().map(|k| matches!(k.mode, engine::theory::Mode::Minor | engine::theory::Mode::HarmonicMinor | engine::theory::Mode::Dorian | engine::theory::Mode::PentatonicMinor | engine::theory::Mode::Blues)).unwrap_or(true);
+        let choices: &[(&str, &str)] = if minor {
+            &[("Classic minor", "i VI III VII"), ("Dark pop", "i VII VI VII"), ("Epic", "i VI iv V"), ("Andalusian", "i VII VI V"), ("Minor blues", "i | i | i | i | iv | iv | i | i | V | iv | i | V"), ("Dorian vamp", "i IV i IV")]
+        } else {
+            &[("Pop (I V vi IV)", "I V vi IV"), ("50s (I vi IV V)", "I vi IV V"), ("Canon", "I V vi iii IV I IV V"), ("Jazz turnaround", "ii V I I"), ("Blues", "I | I | I | I | IV | IV | I | I | V | IV | I | V"), ("Anthem", "vi IV I V")]
+        };
+        ui.menu_button("Ideas", |ui| {
+            for (name, prog) in choices {
+                if ui.button(format!("{name}:  {prog}")).clicked() {
+                    app.assist.progression = prog.to_string();
+                    ui.close();
+                }
+            }
+        });
+    });
     ui.horizontal(|ui| {
         egui::ComboBox::from_id_salt("bass_style").selected_text(format!("bass: {}", app.assist.bass_style)).show_ui(ui, |ui| {
             for s in &ACCOMP_STYLES[..3] {

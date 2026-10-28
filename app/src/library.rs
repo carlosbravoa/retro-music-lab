@@ -9,6 +9,10 @@ fn base() -> Option<PathBuf> {
     std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config"))).map(|p| p.join("chipsmith"))
 }
 
+pub fn autosave_path() -> Option<PathBuf> {
+    base().map(|b| b.join("autosave.score"))
+}
+
 pub fn dir(kind: &str) -> Option<PathBuf> {
     base().map(|b| b.join(kind))
 }

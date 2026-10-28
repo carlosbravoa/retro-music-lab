@@ -35,6 +35,23 @@ fn song_filter() -> rfd::FileDialog {
 }
 
 impl App {
+    /// Write an autosave every two minutes while the song is dirty.
+    pub fn poll_autosave(&mut self) {
+        if !self.doc.dirty || self.doc.song().tracks.is_empty() {
+            return;
+        }
+        let due = self.last_autosave.map(|t| t.elapsed().as_secs() >= 120).unwrap_or(true);
+        if due {
+            self.last_autosave = Some(std::time::Instant::now());
+            if let Some(p) = crate::library::autosave_path() {
+                if let Some(d) = p.parent() {
+                    let _ = std::fs::create_dir_all(d);
+                }
+                let _ = std::fs::write(&p, self.doc.text());
+            }
+        }
+    }
+
     pub fn tab(&self) -> RightTab {
         self.uist.tab.unwrap_or(RightTab::Sound)
     }
@@ -116,6 +133,8 @@ impl App {
 
     pub fn ui(&mut self, ctx: &egui::Context) {
         self.poll_audition();
+        self.poll_autosave();
+        self.roll.loop_range = self.looping.then(|| self.loop_range());
         let playing = self.handle.status.is_playing();
         let pos = self.handle.status.position();
 
@@ -583,6 +602,19 @@ impl App {
                     self.uist.show_help = true;
                 }
             });
+            if let Some(p) = crate::library::autosave_path().filter(|p| p.is_file()) {
+                ui.add_space(14.0);
+                let age = std::fs::metadata(&p).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).map(|d| d.as_secs() / 60).unwrap_or(0);
+                if ui.link(format!("Recover autosave ({age} min ago)")).clicked() {
+                    match score::load_path(&p) {
+                        Ok(song) => {
+                            self.load_song(song, None, "Recovered the autosave; use Save as… to keep it".into());
+                            self.doc.dirty = true;
+                        }
+                        Err(e) => self.status_line = format!("Autosave unreadable: {e}"),
+                    }
+                }
+            }
             if !self.settings.recent.is_empty() {
                 ui.add_space(18.0);
                 ui.label(RichText::new("Recent").small().color(TEXT_DIM));

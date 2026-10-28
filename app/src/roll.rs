@@ -14,6 +14,8 @@ pub struct RollView {
     pub follow: bool,
     /// Selected note indices in the selected track.
     pub selection: HashSet<usize>,
+    /// Active loop range, drawn in the header.
+    pub loop_range: Option<(Tick, Tick)>,
     drag: Option<Drag>,
 }
 
@@ -34,7 +36,7 @@ struct Drag {
 
 impl Default for RollView {
     fn default() -> Self {
-        RollView { px_per_beat: 48.0, row_h: 10.0, scroll_x: 0.0, scroll_pitch: 84.0, follow: true, selection: HashSet::new(), drag: None }
+        RollView { px_per_beat: 48.0, row_h: 10.0, scroll_x: 0.0, scroll_pitch: 84.0, follow: true, selection: HashSet::new(), loop_range: None, drag: None }
     }
 }
 
@@ -300,6 +302,13 @@ impl RollView {
                 }
             }
         }
+        if let Some((lo, hi)) = self.loop_range {
+            let x0 = x_of(lo as f32).max(grid.min.x);
+            let x1 = x_of(hi as f32).min(grid.max.x);
+            if x1 > x0 {
+                painter.rect_filled(Rect::from_min_max(Pos2::new(x0, rect.min.y + HEADER_H - 3.0), Pos2::new(x1, rect.min.y + HEADER_H)), CornerRadius::ZERO, Color32::from_rgb(255, 170, 60));
+            }
+        }
         for s in &song.sections {
             let x0 = x_of(song.tick_of_bar(s.start_bar) as f32);
             let x1 = x_of(song.tick_of_bar(s.end_bar + 1) as f32);
@@ -350,6 +359,7 @@ impl RollView {
             let c = PALETTE[ti % PALETTE.len()];
             for (i, n) in tr.notes.iter().enumerate() {
                 let sel = self.selection.contains(&i);
+
                 let offset = match (sel, drag) {
                     (true, Some(d)) => match d.kind {
                         DragKind::Move => Some((d.dt, d.dp, false)),
@@ -372,6 +382,18 @@ impl RollView {
         }
         for n in extra {
             draw_note(n, Color32::from_rgb(255, 230, 60), None);
+        }
+        if let Some(tr) = track {
+            if self.px_per_beat >= 90.0 && self.row_h >= 10.0 && self.drag.is_none() {
+                for n in &tr.notes {
+                    let x0 = x_of(n.start as f32);
+                    let y = y_of(n.pitch as f32 + 1.0);
+                    if x0 >= grid.min.x && x0 < grid.max.x - 20.0 && y >= grid.min.y && y < grid.max.y - row_h {
+                        let name = if perc { score::notes::drum_name(n.pitch).map(str::to_string).unwrap_or_else(|| score::notes::note_name(n.pitch)) } else { score::notes::note_name(n.pitch) };
+                        painter.text(Pos2::new(x0 + 3.0, y + row_h * 0.5), Align2::LEFT_CENTER, name, FontId::monospace((row_h - 2.0).min(10.0)), Color32::from_gray(20));
+                    }
+                }
+            }
         }
 
         // velocity lane
