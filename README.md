@@ -35,6 +35,12 @@ to standard MIDI. Full scope and milestones: `SCOPE.md`.
   metronome, velocity, octave, SoundFont path, last file).
 - Offline render to WAV, demo songs per chip (`--demo nes`).
 - MCP server for coding agents (see `docs/mcp-tools.md`).
+- UI: HiDPI aware (auto-detected, `--scale 2`, Ctrl+= / Ctrl+-), system
+  fonts, menus, transport bar with tempo/time signature/key, track list with
+  mute/solo/volume and rename, Sound / Assist / Song tabs, an instrument
+  editor with envelope graph and chip-specific controls, user preset library
+  and song templates (`File > Save as template`), on-screen keyboard with the
+  key map, velocity lane, oscilloscope, native file dialogs, welcome screen.
 
 ## Build and run
 
@@ -51,9 +57,10 @@ Needs SDL2 and OpenGL development libraries and a GM SoundFont. The app looks
 for `$CHIPSMITH_SF2`, then `assets/*.sf2`, then the usual system locations
 (`/usr/share/sounds/sf2/`).
 
-Keys: Space play/stop · Home to start · Ctrl+R record · Ctrl+L loop ·
+Keys (F1 in the app lists them): Space play/stop · Home to start · Ctrl+R record · Ctrl+L loop ·
 Ctrl+M metronome · Ctrl+K scale lock · Ctrl+H chord mode · Tab roll/grid ·
-Ctrl+S save · Ctrl+Z / Ctrl+Y undo/redo · Delete remove selection ·
+Ctrl+S save · Ctrl+O open · Ctrl+Z / Ctrl+Y undo/redo · Ctrl+A select all ·
+Ctrl+D duplicate selection · Delete remove selection · F2/F3 velocity ·
 PageUp/PageDown octave · Esc all notes off. Piano keys: `Z`–`/` from C3,
 `Q`–`]` from C4. In the roll: wheel scrolls pitch, Shift+wheel scrolls time,
 Ctrl+wheel zooms, click the bar header to seek. In the grid: arrows move the

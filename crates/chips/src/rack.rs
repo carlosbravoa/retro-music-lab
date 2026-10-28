@@ -23,11 +23,15 @@ pub struct Rack {
     frame_acc: f64,
     age: u64,
     silent: VoiceState,
+    /// Scratch mix of all units, DC-blocked before adding to the output
+    /// (narrow duties and poly noise sit off-centre on the real chips).
+    mix: Vec<f32>,
+    dc: [(f32, f32); 2],
 }
 
 impl Rack {
     pub fn new(sample_rate: u32) -> Self {
-        Rack { sample_rate, units: Vec::new(), defs: HashMap::new(), max_units: 4, frame_acc: 0.0, age: 0, silent: VoiceState::default() }
+        Rack { sample_rate, units: Vec::new(), defs: HashMap::new(), max_units: 4, frame_acc: 0.0, age: 0, silent: VoiceState::default(), mix: Vec::new(), dc: [(0.0, 0.0); 2] }
     }
 
     /// Replace the instrument set. Units stay (and keep sounding notes).
@@ -79,7 +83,7 @@ impl Rack {
         let fits = |u: &Unit, v: usize| -> bool {
             Self::voice_fits(u.core.voices()[v], kind)
                 && u.partner_of[v].is_none()
-                && (!paired || (v % 2 == 0 && v + 1 < u.slots.len() && u.slots[v + 1].is_none() && u.partner_of[v + 1].is_none()))
+                && (!paired || (v.is_multiple_of(2) && v + 1 < u.slots.len() && u.slots[v + 1].is_none() && u.partner_of[v + 1].is_none()))
         };
         // 1. free voice in an existing unit
         for (ui, u) in self.units.iter().enumerate() {
@@ -266,8 +270,21 @@ impl Rack {
                 self.frame_acc += spf;
             }
             let n = (self.frame_acc.ceil() as usize).min(total - done).max(1);
+            if self.mix.len() < n * 2 {
+                self.mix.resize(n * 2, 0.0);
+            }
+            let mix = &mut self.mix[..n * 2];
+            mix.fill(0.0);
             for u in &mut self.units {
-                u.core.render_add(&mut out[done * 2..(done + n) * 2]);
+                u.core.render_add(mix);
+            }
+            for (i, f) in mix.chunks_exact(2).enumerate() {
+                for ch in 0..2 {
+                    let (px, py) = self.dc[ch];
+                    let y = f[ch] - px + 0.9995 * py;
+                    self.dc[ch] = (f[ch], y);
+                    out[(done + i) * 2 + ch] += y;
+                }
             }
             done += n;
             self.frame_acc -= n as f64;

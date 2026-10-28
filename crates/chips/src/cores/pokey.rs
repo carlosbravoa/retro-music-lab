@@ -448,7 +448,7 @@ mod tests {
             assert_eq!(t.len() as u32, len);
             let ones: u32 = t.iter().map(|&b| b as u32).sum();
             // An m-sequence has exactly one more 1 than 0.
-            assert_eq!(ones, (len + 1) / 2);
+            assert_eq!(ones, len.div_ceil(2));
         }
     }
 

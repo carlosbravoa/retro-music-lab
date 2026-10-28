@@ -100,7 +100,7 @@ fn parse_header_line(song: &mut Song, key: &str, value: &str, line: usize) -> Re
         "time_signature" => {
             let (n, d) = v.split_once('/').ok_or_else(|| err(line, format!("bad time signature '{v}'")))?;
             let num: u8 = n.trim().parse().map_err(|_| err(line, "bad time signature numerator"))?;
-            let den: u8 = d.trim().split_whitespace().next().unwrap_or("").parse().map_err(|_| err(line, "bad time signature denominator"))?;
+            let den: u8 = d.split_whitespace().next().unwrap_or("").parse().map_err(|_| err(line, "bad time signature denominator"))?;
             if num == 0 || den == 0 {
                 return Err(err(line, "time signature parts must be positive"));
             }

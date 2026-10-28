@@ -223,8 +223,7 @@ mod tests {
 
     #[test]
     fn midi_roundtrip() {
-        let mut s = Song::default();
-        s.title = "RT".into();
+        let mut s = Song { title: "RT".into(), ..Default::default() };
         s.tempos.push(TempoChange { tick: 4 * PPQ as Tick, bpm: 90.0 });
         let mut t = Track::new("Lead", 0, 81);
         t.notes.push(Note::new(0, 480, 60, 100));

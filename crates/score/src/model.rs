@@ -185,7 +185,7 @@ impl Song {
     pub fn length_bars(&self) -> u32 {
         let tpb = self.ticks_per_bar().max(1);
         let end = self.end_tick();
-        ((end + tpb - 1) / tpb).max(1) as u32
+        end.div_ceil(tpb).max(1) as u32
     }
 
     /// `(bar, beat)` 1-based for a tick; beat is fractional (1.0 = downbeat).
@@ -286,8 +286,10 @@ mod tests {
 
     #[test]
     fn tempo_map_seconds() {
-        let mut s = Song::default();
-        s.tempos = vec![TempoChange { tick: 0, bpm: 120.0 }, TempoChange { tick: 4 * PPQ as Tick, bpm: 60.0 }];
+        let s = Song {
+            tempos: vec![TempoChange { tick: 0, bpm: 120.0 }, TempoChange { tick: 4 * PPQ as Tick, bpm: 60.0 }],
+            ..Default::default()
+        };
         // 4 beats at 120 = 2s, then 4 beats at 60 = 4s
         assert!((s.tick_to_seconds(8 * PPQ as Tick) - 6.0).abs() < 1e-9);
         assert_eq!(s.bpm_at(0), 120.0);

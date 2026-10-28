@@ -5,10 +5,15 @@ mod arrange_ui;
 mod assist_ui;
 mod bridge;
 mod grid;
+mod inst_editor;
+mod keyboard_strip;
 mod keys;
+mod library;
 mod midi;
-mod panel;
 mod settings;
+mod theme;
+mod tracks_ui;
+mod ui;
 mod render;
 mod roll;
 
@@ -21,10 +26,9 @@ use egui_sdl2_gl::sdl2::video::{GLProfile, SwapInterval};
 use egui_sdl2_gl::{egui, gl, sdl2, DpiScaling, ShaderVersion};
 use engine::theory::Key;
 use engine::{Command, Document, EngineHandle};
-use grid::{GridAction, GridView};
+use grid::GridView;
 use keys::KeyMap;
-use panel::PanelState;
-use roll::{RollAction, RollView};
+use roll::RollView;
 use score::{Note, Song, Tick, PPQ};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -50,7 +54,7 @@ pub enum View {
 
 /// Quantize grid: divisions per beat, optionally triplet.
 #[derive(Clone, Copy, PartialEq, Eq)]
-struct Quant {
+pub struct Quant {
     div: u32,
     triplet: bool,
 }
@@ -75,40 +79,48 @@ impl Quant {
 }
 
 pub struct App {
-    doc: Document,
-    handle: EngineHandle,
-    roll: RollView,
-    grid: GridView,
-    panel: PanelState,
-    view: View,
-    selected: Option<usize>,
-    keymap: KeyMap,
+    pub doc: Document,
+    pub handle: EngineHandle,
+    pub roll: RollView,
+    pub grid: GridView,
+    pub view: View,
+    pub uist: ui::UiState,
+    pub editor: inst_editor::EditorState,
+    pub tracks_ui: tracks_ui::TracksState,
+    pub quit: bool,
+    pub selected: Option<usize>,
+    pub keymap: KeyMap,
     /// Scancode -> sounding pitches (several in chord mode).
-    held: HashMap<Scancode, Vec<u8>>,
-    assist: assist_ui::AssistState,
-    arr: arrange_ui::ArrangeState,
-    looping: bool,
+    pub held: HashMap<Scancode, Vec<u8>>,
+    pub assist: assist_ui::AssistState,
+    pub arr: arrange_ui::ArrangeState,
+    pub looping: bool,
     /// Loop range set by an agent or a section; None = whole song.
-    loop_custom: Option<(Tick, Tick)>,
-    mcp_rx: Option<std::sync::mpsc::Receiver<mcp::Call>>,
-    metronome: bool,
-    scale_lock: bool,
-    chord_mode: bool,
-    quant: Quant,
-    recording: bool,
+    pub loop_custom: Option<(Tick, Tick)>,
+    pub mcp_rx: Option<std::sync::mpsc::Receiver<mcp::Call>>,
+    pub metronome: bool,
+    pub scale_lock: bool,
+    pub chord_mode: bool,
+    pub quant: Quant,
+    pub recording: bool,
     /// Notes recorded in the current pass, not yet committed.
-    take: Vec<Note>,
+    pub take: Vec<Note>,
     /// Pitch -> (start tick, velocity) for keys still held while recording.
-    pending: HashMap<u8, (Tick, u8)>,
-    last_wraps: u32,
-    settings: settings::Settings,
-    midi_out: Option<midi::MidiOut>,
-    midi_ports: Vec<String>,
-    gm_to_midi: bool,
-    status_line: String,
-    sf2_name: String,
-    path_field: String,
-    last_sent_revision: u64,
+    pub pending: HashMap<u8, (Tick, u8)>,
+    pub last_wraps: u32,
+    pub settings: settings::Settings,
+    /// Current UI scale (points -> pixels) and the detected default.
+    pub ui_scale: f32,
+    pub auto_scale: f32,
+    /// Set when the user changed the scale; the main loop rebuilds the painter.
+    pub rescale: bool,
+    pub midi_out: Option<midi::MidiOut>,
+    pub midi_ports: Vec<String>,
+    pub gm_to_midi: bool,
+    pub status_line: String,
+    pub sf2_name: String,
+    pub path_field: String,
+    pub last_sent_revision: u64,
 }
 
 impl App {
@@ -118,8 +130,11 @@ impl App {
             handle,
             roll: RollView::default(),
             grid: GridView::default(),
-            panel: PanelState::default(),
             view: View::Roll,
+            uist: ui::UiState { show_keys: true, show_scope: true, ..Default::default() },
+            editor: inst_editor::EditorState::default(),
+            tracks_ui: tracks_ui::TracksState::default(),
+            quit: false,
             selected: None,
             keymap: KeyMap::default(),
             held: HashMap::new(),
@@ -137,6 +152,9 @@ impl App {
             pending: HashMap::new(),
             last_wraps: 0,
             settings: settings::Settings::default(),
+            ui_scale: 1.0,
+            auto_scale: 1.0,
+            rescale: false,
             midi_out: None,
             midi_ports: Vec::new(),
             gm_to_midi: false,
@@ -158,6 +176,14 @@ impl App {
         if !s.midi_port.is_empty() {
             self.open_midi_port(&s.midi_port);
         }
+    }
+
+    pub fn set_scale(&mut self, scale: f32) {
+        let scale = (scale * 4.0).round() / 4.0;
+        self.ui_scale = scale.clamp(0.75, 4.0);
+        self.settings.ui_scale = if (self.ui_scale - self.auto_scale).abs() < 0.01 { 0.0 } else { self.ui_scale };
+        self.rescale = true;
+        self.status_line = format!("UI scale {}x (Ctrl+= / Ctrl+- / Ctrl+0 auto)", self.ui_scale);
     }
 
     fn snapshot_settings(&mut self) {
@@ -195,7 +221,7 @@ impl App {
         }
     }
 
-    fn push_song(&mut self) {
+    pub fn push_song(&mut self) {
         self.handle.send(Command::SetSong(self.doc.playable()));
         self.last_sent_revision = self.doc.revision;
         if self.selected.map(|s| s >= self.doc.song().tracks.len()).unwrap_or(true) {
@@ -204,7 +230,7 @@ impl App {
         self.apply_loop();
     }
 
-    fn loop_range(&self) -> (Tick, Tick) {
+    pub fn loop_range(&self) -> (Tick, Tick) {
         if let Some(r) = self.loop_custom {
             return r;
         }
@@ -213,16 +239,16 @@ impl App {
         (0, end.max(song.ticks_per_bar()))
     }
 
-    fn apply_loop(&mut self) {
+    pub fn apply_loop(&mut self) {
         let range = self.looping.then(|| self.loop_range());
         self.handle.send(Command::SetLoop(range));
     }
 
-    fn key(&self) -> Option<Key> {
+    pub fn key(&self) -> Option<Key> {
         self.doc.song().key.as_deref().and_then(Key::parse)
     }
 
-    fn open(&mut self, path: PathBuf) {
+    pub fn open(&mut self, path: PathBuf) {
         match score::load_path(&path) {
             Ok(song) => {
                 let n: usize = song.tracks.iter().map(|t| t.notes.len()).sum();
@@ -233,8 +259,11 @@ impl App {
         }
     }
 
-    fn load_song(&mut self, song: Song, path: Option<PathBuf>, msg: String) {
+    pub fn load_song(&mut self, song: Song, path: Option<PathBuf>, msg: String) {
         self.status_line = msg;
+        if let Some(p) = &path {
+            self.settings.push_recent(&p.display().to_string());
+        }
         self.path_field = path.as_ref().map(|p| p.display().to_string()).unwrap_or_default();
         self.doc = Document::new(song, path);
         self.selected = None;
@@ -247,7 +276,7 @@ impl App {
         self.push_song();
     }
 
-    fn save(&mut self) {
+    pub fn save(&mut self) {
         if self.doc.path.as_ref().map(|p| p.extension().map(|e| e != "score").unwrap_or(true)).unwrap_or(true) {
             let p = self.doc.path.clone().unwrap_or_else(|| PathBuf::from("untitled.score")).with_extension("score");
             self.doc.path = Some(p);
@@ -261,7 +290,7 @@ impl App {
         }
     }
 
-    fn toggle_play(&mut self) {
+    pub fn toggle_play(&mut self) {
         if self.handle.status.is_playing() {
             self.stop();
         } else {
@@ -269,7 +298,7 @@ impl App {
         }
     }
 
-    fn stop(&mut self) {
+    pub fn stop(&mut self) {
         self.handle.send(Command::Stop);
         if self.recording {
             self.finish_pending(self.handle.status.position());
@@ -278,7 +307,7 @@ impl App {
         }
     }
 
-    fn toggle_record(&mut self) {
+    pub fn toggle_record(&mut self) {
         if self.recording {
             self.finish_pending(self.handle.status.position());
             self.commit_take("record");
@@ -429,7 +458,7 @@ impl App {
         }
     }
 
-    fn delete_selection(&mut self) {
+    pub fn delete_selection(&mut self) {
         match self.view {
             View::Roll => {
                 let Some(ti) = self.selected else { return };
@@ -492,7 +521,32 @@ impl App {
                 }
                 return;
             }
-            Some(Keycode::S) if ctrl => return self.save(),
+            Some(Keycode::S) if ctrl => {
+                if self.doc.path.is_some() {
+                    self.save();
+                } else {
+                    self.save_as_dialog();
+                }
+                return;
+            }
+            Some(Keycode::O) if ctrl => return self.open_dialog(),
+            Some(Keycode::A) if ctrl => return self.select_all(),
+            Some(Keycode::D) if ctrl => return self.duplicate_selection(),
+            Some(Keycode::F1) => {
+                self.uist.show_help = !self.uist.show_help;
+                return;
+            }
+            Some(Keycode::F2) => {
+                self.keymap.velocity = (self.keymap.velocity as i32 - 10).max(10) as u8;
+                return;
+            }
+            Some(Keycode::F3) => {
+                self.keymap.velocity = (self.keymap.velocity as i32 + 10).min(127) as u8;
+                return;
+            }
+            Some(Keycode::Equals) | Some(Keycode::Plus) | Some(Keycode::KpPlus) if ctrl => return self.set_scale(self.ui_scale + 0.25),
+            Some(Keycode::Minus) | Some(Keycode::KpMinus) if ctrl => return self.set_scale(self.ui_scale - 0.25),
+            Some(Keycode::Num0) | Some(Keycode::Kp0) if ctrl => return self.set_scale(self.auto_scale),
             Some(Keycode::R) if ctrl => return self.toggle_record(),
             Some(Keycode::M) if ctrl => {
                 self.metronome = !self.metronome;
@@ -550,13 +604,44 @@ impl App {
         self.note_down(sc);
     }
 
+    /// Copy the selected notes one bar later (or the whole track's last bar if nothing is selected).
+    pub fn duplicate_selection(&mut self) {
+        let Some(ti) = self.selected else { return };
+        let song = self.doc.song();
+        let tpb = song.ticks_per_bar();
+        let sel: Vec<Note> = if self.roll.selection.is_empty() {
+            let last_bar = song.tracks[ti].notes.iter().map(|n| n.start / tpb).max().unwrap_or(0);
+            song.tracks[ti].notes.iter().filter(|n| n.start / tpb == last_bar).cloned().collect()
+        } else {
+            self.roll.selection.iter().filter_map(|i| song.tracks[ti].notes.get(*i)).cloned().collect()
+        };
+        if sel.is_empty() {
+            return;
+        }
+        let lo = sel.iter().map(|n| n.start).min().unwrap() / tpb * tpb;
+        let hi = sel.iter().map(|n| n.end()).max().unwrap();
+        let span = ((hi - lo + tpb - 1) / tpb).max(1) * tpb;
+        let copies: Vec<Note> = sel.iter().map(|n| Note { start: n.start + span, ..n.clone() }).collect();
+        let count = copies.len();
+        self.doc.edit(format!("duplicate {count} notes"), |s| s.tracks[ti].notes.extend(copies.clone()));
+        let t = &self.doc.song().tracks[ti];
+        self.roll.selection = t.notes.iter().enumerate().filter(|(_, n)| n.start >= lo + span && n.start < hi + span).map(|(i, _)| i).collect();
+        self.status_line = format!("Duplicated {count} notes one phrase later (Ctrl+D)");
+    }
+
+    pub fn select_all(&mut self) {
+        if let Some(ti) = self.selected {
+            self.roll.selection = (0..self.doc.song().tracks[ti].notes.len()).collect();
+        }
+    }
+
     fn nudge_selection(&mut self, dt: i64, dp: i32) {
         if self.view == View::Roll && !self.roll.selection.is_empty() {
             self.move_selected(dt, dp);
         }
     }
 
-    fn move_selected(&mut self, dt: i64, dp: i32) {
+    pub fn move_selected(&mut self, dt: i64, dp: i32) {
         let Some(ti) = self.selected else { return };
         let sel = self.roll.selection.clone();
         let mut moved: Vec<Note> = Vec::new();
@@ -584,273 +669,24 @@ impl App {
     fn key_up(&mut self, sc: Scancode) {
         self.note_up(sc);
     }
+}
 
-    fn ui(&mut self, ctx: &egui::Context) {
-        let playing = self.handle.status.is_playing();
-        let pos = self.handle.status.position();
-
-        egui::TopBottomPanel::top("toolbar").show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                let mut new_song: Option<(String, bool)> = None;
-                ui.menu_button("New", |ui| {
-                    for chip in ["gm", "nes", "gameboy", "c64", "atari"] {
-                        if ui.button(chips::presets::chip_display_name(chip)).clicked() {
-                            new_song = Some((chip.to_string(), false));
-                            ui.close();
-                        }
-                    }
-                });
-                ui.menu_button("Demo", |ui| {
-                    for chip in ["gm", "nes", "gameboy", "c64", "atari"] {
-                        if ui.button(chips::presets::chip_display_name(chip)).clicked() {
-                            new_song = Some((chip.to_string(), true));
-                            ui.close();
-                        }
-                    }
-                });
-                if let Some((chip, demo)) = new_song {
-                    let song = if demo { engine::presets::demo_song(&chip) } else { engine::presets::new_song(&chip) };
-                    let msg = format!("{} song for {}", if demo { "Demo" } else { "New" }, chips::presets::chip_display_name(&chip));
-                    self.load_song(song, None, msg);
-                }
-                ui.separator();
-                if ui.button(if playing { "Stop" } else { "Play" }).on_hover_text("Space").clicked() {
-                    self.toggle_play();
-                }
-                if ui.button("|<").on_hover_text("Home: to start").clicked() {
-                    self.handle.send(Command::Seek(0));
-                }
-                let rec_label = if self.recording { egui::RichText::new("REC").color(egui::Color32::from_rgb(255, 70, 70)).strong() } else { egui::RichText::new("Rec") };
-                if ui.button(rec_label).on_hover_text("Ctrl+R: record over the loop (1 bar count-in)").clicked() {
-                    self.toggle_record();
-                }
-                let mut lp = self.looping;
-                if ui.toggle_value(&mut lp, "Loop").on_hover_text("Ctrl+L").changed() {
-                    self.looping = lp;
-                    self.apply_loop();
-                }
-                let mut met = self.metronome;
-                if ui.toggle_value(&mut met, "Click").on_hover_text("Ctrl+M metronome").changed() {
-                    self.metronome = met;
-                    self.handle.send(Command::SetMetronome(met));
-                }
-                ui.separator();
-                let (bar, beat) = self.doc.song().bar_beat(pos);
-                ui.monospace(format!("{bar:03}:{beat:05.2}"));
-                ui.label(format!("{:.0} bpm", self.doc.song().bpm_at(pos)));
-                ui.separator();
-                egui::ComboBox::from_id_salt("quant").selected_text(format!("Grid {}", self.quant.label())).show_ui(ui, |ui| {
-                    for (q, l) in Quant::CHOICES {
-                        ui.selectable_value(&mut self.quant, q, l);
-                    }
-                });
-                ui.toggle_value(&mut self.scale_lock, "Scale").on_hover_text("Ctrl+K: keys snap to the song key");
-                ui.toggle_value(&mut self.chord_mode, "Chord").on_hover_text("Ctrl+H: one key plays a diatonic triad");
-                let mut grid = self.view == View::Grid;
-                if ui.toggle_value(&mut grid, "Grid view").on_hover_text("Tab").changed() {
-                    self.view = if grid { View::Grid } else { View::Roll };
-                    self.grid.scroll_to_cursor = true;
-                }
-                ui.separator();
-                let r = ui.add(egui::TextEdit::singleline(&mut self.path_field).desired_width(260.0).hint_text("path/to/song.score"));
-                let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                if ui.button("Open").clicked() || enter {
-                    let p = PathBuf::from(self.path_field.trim());
-                    self.open(p);
-                }
-                if ui.button("Save").on_hover_text("Ctrl+S").clicked() {
-                    self.save();
-                }
-                ui.add_enabled_ui(self.doc.can_undo(), |ui| {
-                    if ui.button("Undo").clicked() {
-                        self.doc.undo();
-                    }
-                });
-                ui.add_enabled_ui(self.doc.can_redo(), |ui| {
-                    if ui.button("Redo").clicked() {
-                        self.doc.redo();
-                    }
-                });
-            });
-        });
-
-        egui::TopBottomPanel::top("arrangement").show(ctx, |ui| {
-            arrange_ui::arrangement_strip(ui, self);
-        });
-
-        egui::TopBottomPanel::bottom("status").show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(&self.status_line);
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let st = &self.handle.status;
-                    let key = self.key().map(|k| k.name()).unwrap_or_else(|| "no key".into());
-                    ui.label(format!(
-                        "{}  {} Hz / {} frames  load {}%  |  {key}  keys oct {:+}  vel {}",
-                        self.sf2_name,
-                        st.sample_rate.load(Ordering::Relaxed),
-                        st.buffer_frames.load(Ordering::Relaxed),
-                        st.load_pct.load(Ordering::Relaxed),
-                        self.keymap.octave,
-                        self.keymap.velocity
-                    ));
-                });
-            });
-        });
-
-        egui::SidePanel::left("tracks").default_width(240.0).show(ctx, |ui| {
-            let title = self.doc.song().title.clone();
-            ui.heading(if title.is_empty() { "Tracks" } else { title.as_str() });
-            let song_key = self.doc.song().key.clone().unwrap_or_default();
-            let mut key_text = song_key.clone();
-            ui.horizontal(|ui| {
-                ui.label("Key:");
-                let r = ui.add(egui::TextEdit::singleline(&mut key_text).desired_width(90.0).hint_text("A minor"));
-                if r.lost_focus() && key_text != song_key {
-                    let k = key_text.trim().to_string();
-                    self.doc.edit("set key", |s| s.key = if k.is_empty() { None } else { Some(k) });
-                }
-                ui.label(format!("preset {}", self.doc.song().preset));
-            });
-            ui.separator();
-            let mut mute_change: Option<(usize, bool)> = None;
-            let mut select: Option<usize> = None;
-            let mut add_track = false;
-            egui::ScrollArea::vertical().show(ui, |ui| {
-                for (i, tr) in self.doc.song().tracks.iter().enumerate() {
-                    ui.horizontal(|ui| {
-                        let mut muted = matches!(score::attr(&tr.attrs, "mute"), Some("1"));
-                        if ui.toggle_value(&mut muted, "M").changed() {
-                            mute_change = Some((i, muted));
-                        }
-                        let inst = match self.doc.song().instrument_for_track(tr) {
-                            Some(ins) => ins.name.clone(),
-                            None if tr.is_percussion() => "GM drums".to_string(),
-                            None => score::notes::gm_name(tr.program).to_string(),
-                        };
-                        let c = roll::PALETTE[i % roll::PALETTE.len()];
-                        let label = egui::RichText::new(format!("{i:2} {}  ·  {inst}  ·  {}", tr.name, tr.notes.len())).color(c);
-                        if ui.selectable_label(self.selected == Some(i), label).clicked() {
-                            select = Some(i);
-                        }
-                    });
-                }
-                if ui.button("+ track").clicked() {
-                    add_track = true;
-                }
-            });
-            if let Some(i) = select {
-                self.selected = Some(i);
-                self.grid.col = i;
-                self.roll.selection.clear();
-            }
-            if add_track {
-                let n = self.doc.song().tracks.len();
-                self.doc.edit("add track", |s| {
-                    let mut t = score::Track::new(format!("Track {n}"), (n % 15) as u8 + if n % 15 >= 9 { 1 } else { 0 }, 80);
-                    t.instrument = s.instruments.first().map(|i| i.id);
-                    s.tracks.push(t);
-                });
-                self.selected = Some(n);
-            }
-            if let Some((i, m)) = mute_change {
-                self.doc.edit(if m { "mute track" } else { "unmute track" }, |s| {
-                    if m {
-                        score::set_attr(&mut s.tracks[i].attrs, "mute", "1");
-                    } else {
-                        s.tracks[i].attrs.retain(|(k, _)| k != "mute");
-                    }
-                });
-                self.handle.send(Command::SetMute(i as u16, m));
-                self.last_sent_revision = self.doc.revision;
-            }
-        });
-
-        egui::SidePanel::right("instruments").default_width(320.0).show(ctx, |ui| {
-            egui::ScrollArea::vertical().show(ui, |ui| {
-                let open = self.midi_out.as_ref().map(|m| m.name.clone());
-                let ports = self.midi_ports.clone();
-                match panel::instrument_panel(ui, &mut self.panel, &mut self.doc, self.selected, &self.handle.status, &ports, open.as_deref()) {
-                    panel::PanelAction::OpenMidi(p) => self.open_midi_port(&p),
-                    panel::PanelAction::CloseMidi => self.close_midi_port(),
-                    panel::PanelAction::None => {}
-                }
-                if self.midi_out.is_some() {
-                    let mut all = self.gm_to_midi;
-                    if ui.checkbox(&mut all, "GM tracks to MIDI out").on_hover_text("Play General MIDI tracks on the hardware synth instead of the SoundFont").changed() {
-                        self.gm_to_midi = all;
-                        self.handle.send(Command::SetGmToMidi(all));
-                    }
-                }
-                ui.separator();
-                assist_ui::assist_panel(ui, self);
-            });
-        });
-
-        egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| match self.view {
-            View::Roll => {
-                // live preview of notes being recorded
-                let mut extra: Vec<Note> = self.take.clone();
-                for (p, (start, vel)) in &self.pending {
-                    if pos > *start {
-                        extra.push(Note::new(*start, pos - *start, *p, *vel));
-                    }
-                }
-                let ann = if self.assist.show_harmony {
-                    self.assist.harmony.as_ref().map(|h| roll::Annotations {
-                        chords: h.chords.iter().map(|c| (c.bar, format!("{} {}", c.chord.name, c.roman))).collect(),
-                        out_of_key: self.selected.and_then(|t| h.out_of_key.get(t)).cloned().unwrap_or_default(),
-                    })
-                } else {
-                    None
-                };
-                match self.roll.show(ui, self.doc.song(), self.selected, pos, playing, self.quant.ticks(), &extra, ann.as_ref()) {
-                    RollAction::Seek(t) => self.handle.send(Command::Seek(t)),
-                    RollAction::AddNote { start, pitch } => {
-                        if let Some(ti) = self.selected {
-                            let dur = self.quant.ticks();
-                            let vel = self.keymap.velocity;
-                            self.doc.edit("add note", |s| s.tracks[ti].notes.push(Note::new(start, dur, pitch, vel)));
-                            let t = &self.doc.song().tracks[ti];
-                            if let Some(i) = t.notes.iter().position(|n| n.start == start && n.pitch == pitch) {
-                                self.roll.selection.insert(i);
-                            }
-                            let track = ti as u16;
-                            self.handle.send(Command::NoteOn { track, key: pitch, vel });
-                            self.handle.send(Command::NoteOff { track, key: pitch });
-                        }
-                    }
-                    RollAction::MoveSelected { dt, dp } => self.move_selected(dt, dp),
-                    RollAction::ResizeSelected { ddur } => {
-                        if let Some(ti) = self.selected {
-                            let sel = self.roll.selection.clone();
-                            let q = self.quant.ticks() as i64;
-                            self.doc.edit("resize notes", |s| {
-                                for (i, n) in s.tracks[ti].notes.iter_mut().enumerate() {
-                                    if sel.contains(&i) {
-                                        n.dur = (n.dur as i64 + ddur).max(q) as Tick;
-                                    }
-                                }
-                            });
-                        }
-                    }
-                    RollAction::None => {}
-                }
-            }
-            View::Grid => match self.grid.show(ui, self.doc.song(), pos, self.quant.ticks(), self.selected) {
-                GridAction::SetCursor(r, c) => {
-                    self.grid.row = r;
-                    self.grid.col = c;
-                    self.selected = Some(c);
-                }
-                GridAction::None => {}
-            },
-        });
-
-        self.poll_recording();
-        self.poll_mcp();
-        if self.doc.revision != self.last_sent_revision {
-            self.push_song();
-        }
+/// Multiply pointer coordinates of an SDL event (logical -> physical pixels).
+fn scale_pointer(ev: Event, m: f32) -> Event {
+    match ev {
+        Event::MouseMotion { timestamp, window_id, which, mousestate, x, y, xrel, yrel } => Event::MouseMotion {
+            timestamp,
+            window_id,
+            which,
+            mousestate,
+            x: (x as f32 * m) as i32,
+            y: (y as f32 * m) as i32,
+            xrel: (xrel as f32 * m) as i32,
+            yrel: (yrel as f32 * m) as i32,
+        },
+        Event::MouseButtonDown { timestamp, window_id, which, mouse_btn, clicks, x, y } => Event::MouseButtonDown { timestamp, window_id, which, mouse_btn, clicks, x: (x as f32 * m) as i32, y: (y as f32 * m) as i32 },
+        Event::MouseButtonUp { timestamp, window_id, which, mouse_btn, clicks, x, y } => Event::MouseButtonUp { timestamp, window_id, which, mouse_btn, clicks, x: (x as f32 * m) as i32, y: (y as f32 * m) as i32 },
+        other => other,
     }
 }
 
@@ -866,10 +702,11 @@ struct Cli {
     no_mcp: bool,
     midi_out: Option<String>,
     midi_all: bool,
+    scale: Option<f32>,
 }
 
 fn parse_cli() -> Result<Cli> {
-    let mut cli = Cli { path: None, render: None, seconds: None, screenshot: None, frames: 30, play: false, demo: None, grid: false, no_mcp: false, midi_out: None, midi_all: false };
+    let mut cli = Cli { path: None, render: None, seconds: None, screenshot: None, frames: 30, play: false, demo: None, grid: false, no_mcp: false, midi_out: None, midi_all: false, scale: None };
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -881,6 +718,7 @@ fn parse_cli() -> Result<Cli> {
             "--grid" => cli.grid = true,
             "--no-mcp" => cli.no_mcp = true,
             "--midi-all" => cli.midi_all = true,
+            "--scale" => cli.scale = Some(args.next().context("--scale needs a number")?.parse()?),
             "--midi-out" => cli.midi_out = Some(args.next().context("--midi-out needs a port name substring")?),
             "--demo" => cli.demo = Some(args.next().context("--demo needs a chip: nes|gameboy|c64|atari|gm")?),
             "-h" | "--help" => {
@@ -953,13 +791,19 @@ fn main() -> Result<()> {
     device.resume();
     let handle = handle_slot.expect("audio callback not constructed");
 
-    let (mut painter, mut egui_state) = egui_sdl2_gl::with_sdl2(&window, ShaderVersion::Default, DpiScaling::Default);
+    let auto_scale = theme::detect_scale(&window);
+    let pre_scale = cli.scale.unwrap_or(if pre_settings.ui_scale > 0.0 { pre_settings.ui_scale } else { auto_scale });
+    let (mut painter, mut egui_state) = egui_sdl2_gl::with_sdl2(&window, ShaderVersion::Default, DpiScaling::Custom(pre_scale));
     let egui_ctx = egui::Context::default();
+    theme::apply(&egui_ctx);
+    eprintln!("ui scale {pre_scale} (auto {auto_scale})");
     let mut event_pump = sdl.event_pump().map_err(anyhow::Error::msg)?;
 
     let sf2_name = sf_path.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "no SoundFont".into());
     let mut app = App::new(handle, sf2_name);
     app.settings = settings::Settings::load();
+    app.ui_scale = pre_scale;
+    app.auto_scale = auto_scale;
     app.midi_ports = midi::list_ports();
     app.apply_settings();
     if let Some(p) = &cli.midi_out {
@@ -988,7 +832,7 @@ fn main() -> Result<()> {
             Ok(info) => {
                 eprintln!("MCP server at {}", info.url);
                 app.mcp_rx = Some(rx);
-                app.status_line = format!("{}  |  MCP: {}", app.status_line, info.url);
+                app.uist.mcp_url = info.url.clone();
             }
             Err(e) => eprintln!("MCP server not started: {e}"),
         }
@@ -998,9 +842,21 @@ fn main() -> Result<()> {
     let start = Instant::now();
     'running: loop {
         let wants_text = egui_ctx.wants_keyboard_input();
+        if app.rescale {
+            app.rescale = false;
+            let (p, st) = egui_sdl2_gl::with_sdl2(&window, ShaderVersion::Default, DpiScaling::Custom(app.ui_scale));
+            painter = p;
+            egui_state = st;
+        }
+        // SDL reports pointer positions in window units; egui wants physical pixels / ppp.
+        let (ww, _) = window.size();
+        let (dw, _) = window.drawable_size();
+        let pointer_mul = if ww > 0 { dw as f32 / ww as f32 } else { 1.0 };
         for event in event_pump.poll_iter() {
+            let event = if (pointer_mul - 1.0).abs() > 0.01 { scale_pointer(event, pointer_mul) } else { event };
             match &event {
                 Event::Quit { .. } => break 'running,
+                _ if app.quit => break 'running,
                 Event::KeyDown { scancode: Some(sc), keycode, keymod, repeat, .. } if !wants_text => {
                     app.key_down(*sc, *keycode, *keymod, *repeat);
                 }
@@ -1026,6 +882,9 @@ fn main() -> Result<()> {
         let jobs = egui_ctx.tessellate(shapes, pixels_per_point);
         painter.paint_jobs(None, textures_delta, jobs);
         frame_no += 1;
+        if app.quit {
+            break 'running;
+        }
         if let Some(shot) = &cli.screenshot {
             if frame_no == cli.frames {
                 let (w, h) = window.drawable_size();

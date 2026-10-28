@@ -25,6 +25,10 @@ pub struct Route {
     /// 128 marks a percussion bank.
     pub bank: u8,
     pub muted: bool,
+    /// Track volume 0..1 (from `vol=0..100`), applied to velocity.
+    pub gain: f32,
+    /// -1..1 (from `pan=-100..100`); GM only.
+    pub pan: f32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -76,23 +80,46 @@ fn is_muted(tr: &Track) -> bool {
     matches!(score::attr(&tr.attrs, "mute"), Some("1") | Some("true") | Some("yes"))
 }
 
+pub fn track_gain(tr: &Track) -> f32 {
+    score::attr(&tr.attrs, "vol").and_then(|v| v.parse::<f32>().ok()).map(|v| (v / 100.0).clamp(0.0, 1.5)).unwrap_or(1.0)
+}
+
+pub fn track_pan(tr: &Track) -> f32 {
+    score::attr(&tr.attrs, "pan").and_then(|v| v.parse::<f32>().ok()).map(|v| (v / 100.0).clamp(-1.0, 1.0)).unwrap_or(0.0)
+}
+
+/// Effective mute: muted, or some track is soloed and this one is not.
+pub fn effective_mutes(song: &Song) -> Vec<bool> {
+    let any_solo = song.tracks.iter().any(|t| matches!(score::attr(&t.attrs, "solo"), Some("1")));
+    song.tracks
+        .iter()
+        .map(|t| {
+            let solo = matches!(score::attr(&t.attrs, "solo"), Some("1"));
+            is_muted(t) || (any_solo && !solo)
+        })
+        .collect()
+}
+
 /// GM tracks get distinct MIDI channels so their programs do not clash; all
 /// percussion tracks share channel 9. More than 15 melodic tracks wrap around.
 fn allocate_routes(song: &Song) -> Vec<Route> {
     let melodic: [u8; 15] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12, 13, 14, 15];
     let mut next = 0usize;
+    let mutes = effective_mutes(song);
     song.tracks
         .iter()
-        .map(|tr| {
+        .zip(mutes)
+        .map(|(tr, muted)| {
             let inst = song.instrument_for_track(tr);
+            let (gain, pan) = (track_gain(tr), track_pan(tr));
             if let Some(i) = inst.filter(|i| i.chip().is_some()) {
-                return Route { kind: RouteKind::Inst(i.id), channel: 0, program: 0, bank: 0, muted: is_muted(tr) };
+                return Route { kind: RouteKind::Inst(i.id), channel: 0, program: 0, bank: 0, muted, gain, pan };
             }
             if let Some(i) = inst.filter(|i| i.get("midi").is_some()) {
                 let ch = i.get("channel").and_then(|c| c.parse::<u8>().ok()).unwrap_or(tr.channel) & 15;
                 let program = i.get("program").and_then(|p| p.parse::<u8>().ok()).unwrap_or(tr.program) & 127;
                 let bank = i.get("bank").and_then(|b| b.parse::<u8>().ok()).unwrap_or(0);
-                return Route { kind: RouteKind::Midi, channel: ch, program, bank, muted: is_muted(tr) };
+                return Route { kind: RouteKind::Midi, channel: ch, program, bank, muted, gain, pan };
             }
             let is_perc = tr.is_percussion()
                 || inst.map(|i| i.get("bank") == Some("128") || i.get("kit").is_some()).unwrap_or(false);
@@ -107,7 +134,7 @@ fn allocate_routes(song: &Song) -> Vec<Route> {
                 next += 1;
                 c
             };
-            Route { kind: RouteKind::Gm, channel, program: program & 127, bank: if is_perc { 128 } else { 0 }, muted: is_muted(tr) }
+            Route { kind: RouteKind::Gm, channel, program: program & 127, bank: if is_perc { 128 } else { 0 }, muted, gain, pan }
         })
         .collect()
 }

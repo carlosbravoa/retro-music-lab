@@ -216,7 +216,7 @@ impl Nes {
     }
 
     fn volume4(state: &VoiceState) -> u8 {
-        if !state.gate || !(state.volume > 0.0) {
+        if !state.gate || state.volume <= 0.0 {
             return 0;
         }
         (state.volume.min(1.0) * 15.0).round() as u8

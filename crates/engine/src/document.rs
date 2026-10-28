@@ -14,11 +14,12 @@ pub struct Document {
     redo: Vec<(String, Song)>,
     /// Bumped on every change so views can cheaply detect staleness.
     pub revision: u64,
+    last_edit: Option<(String, std::time::Instant)>,
 }
 
 impl Document {
     pub fn new(song: Song, path: Option<PathBuf>) -> Self {
-        Document { song, path, dirty: false, undo: Vec::new(), redo: Vec::new(), revision: 0 }
+        Document { song, path, dirty: false, undo: Vec::new(), redo: Vec::new(), revision: 0, last_edit: None }
     }
 
     pub fn song(&self) -> &Song {
@@ -27,7 +28,8 @@ impl Document {
 
     /// Apply an edit as one undo step.
     pub fn edit(&mut self, label: impl Into<String>, f: impl FnOnce(&mut Song)) {
-        self.undo.push((label.into(), self.song.clone()));
+        let label = label.into();
+        self.undo.push((label.clone(), self.song.clone()));
         if self.undo.len() > 200 {
             self.undo.remove(0);
         }
@@ -36,6 +38,22 @@ impl Document {
         self.song.sort_all();
         self.dirty = true;
         self.revision += 1;
+        self.last_edit = Some((label, std::time::Instant::now()));
+    }
+
+    /// Like `edit`, but consecutive edits with the same label within a second
+    /// share one undo step (sliders, typing).
+    pub fn edit_coalesced(&mut self, label: &str, f: impl FnOnce(&mut Song)) {
+        let fresh = self.last_edit.as_ref().map(|(l, t)| l == label && t.elapsed().as_secs_f32() < 1.0).unwrap_or(false);
+        if fresh && !self.undo.is_empty() {
+            f(&mut self.song);
+            self.song.sort_all();
+            self.dirty = true;
+            self.revision += 1;
+            self.last_edit = Some((label.to_string(), std::time::Instant::now()));
+        } else {
+            self.edit(label, f);
+        }
     }
 
     /// Replace the whole song (file open, agent `song.replace`).

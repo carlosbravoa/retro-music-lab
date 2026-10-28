@@ -53,20 +53,17 @@ pub enum RollAction {
     AddNote { start: Tick, pitch: u8 },
     MoveSelected { dt: i64, dp: i32 },
     ResizeSelected { ddur: i64 },
+    DeleteNote(usize),
+    /// (note index, new velocity) pairs from the velocity lane.
+    SetVelocity(Vec<(usize, u8)>),
 }
 
 fn is_black(p: u8) -> bool {
     matches!(p % 12, 1 | 3 | 6 | 8 | 10)
 }
 
-pub const PALETTE: [Color32; 6] = [
-    Color32::from_rgb(90, 160, 255),
-    Color32::from_rgb(255, 150, 70),
-    Color32::from_rgb(120, 220, 120),
-    Color32::from_rgb(230, 110, 230),
-    Color32::from_rgb(255, 220, 80),
-    Color32::from_rgb(90, 220, 220),
-];
+pub const PALETTE: [Color32; 8] = crate::theme::TRACK_COLORS;
+const VEL_H: f32 = 56.0;
 
 impl RollView {
     #[allow(clippy::too_many_arguments)]
@@ -74,9 +71,11 @@ impl RollView {
         let avail = ui.available_size();
         let (resp, painter) = ui.allocate_painter(avail, Sense::click_and_drag());
         let rect = resp.rect;
-        let grid = Rect::from_min_max(Pos2::new(rect.min.x + KEY_W, rect.min.y + HEADER_H), rect.max);
+        let lane = Rect::from_min_max(Pos2::new(rect.min.x + KEY_W, rect.max.y - VEL_H), rect.max);
+        let grid = Rect::from_min_max(Pos2::new(rect.min.x + KEY_W, rect.min.y + HEADER_H), Pos2::new(rect.max.x, rect.max.y - VEL_H));
         let mut action = RollAction::None;
         let quant = quant.max(1);
+        let perc = selected.and_then(|t| song.tracks.get(t)).map(|t| t.is_percussion()).unwrap_or(false);
 
         // input: scroll / zoom
         let (scroll, zoom, ctrl, shift) = ui.input(|i| (i.smooth_scroll_delta, i.zoom_delta(), i.modifiers.ctrl, i.modifiers.shift));
@@ -124,8 +123,27 @@ impl RollView {
             None
         };
 
+        // --- velocity lane: drag sets velocity of the note(s) under the pointer
+        let mut vel_drag = false;
+        if let (Some(pos), Some(tr)) = (resp.interact_pointer_pos(), track) {
+            if pos.y >= lane.min.y && (resp.dragged() || resp.clicked() || resp.drag_started()) && self.drag.is_none() {
+                vel_drag = true;
+                let v = (((lane.max.y - 4.0 - pos.y) / (lane.height() - 8.0)) * 127.0).round().clamp(1.0, 127.0) as u8;
+                let t = tick_at(pos.x) as Tick;
+                let mut changes: Vec<(usize, u8)> = Vec::new();
+                for (i, n) in tr.notes.iter().enumerate() {
+                    let near = t >= n.start.saturating_sub(quant / 4) && t < n.start + quant / 2;
+                    if near && (self.selection.is_empty() || self.selection.contains(&i)) {
+                        changes.push((i, v));
+                    }
+                }
+                if !changes.is_empty() {
+                    action = RollAction::SetVelocity(changes);
+                }
+            }
+        }
         // --- mouse: drag
-        if resp.drag_started() {
+        if resp.drag_started() && !vel_drag {
             if let Some(pos) = resp.interact_pointer_pos() {
                 if pos.x < grid.min.x || pos.y < grid.min.y {
                     self.drag = Some(Drag { kind: DragKind::Pan, origin: pos, dt: 0, dp: 0 });
@@ -140,7 +158,7 @@ impl RollView {
                 }
             }
         }
-        if resp.dragged() {
+        if resp.dragged() && !vel_drag {
             if let Some(d) = self.drag.as_mut() {
                 match d.kind {
                     DragKind::Pan => {
@@ -170,13 +188,22 @@ impl RollView {
                 }
             }
         }
+        if resp.secondary_clicked() {
+            if let Some(pos) = resp.interact_pointer_pos() {
+                if pos.x >= grid.min.x && pos.y < lane.min.y {
+                    if let Some((i, _)) = note_at(pos) {
+                        action = RollAction::DeleteNote(i);
+                    }
+                }
+            }
+        }
         // --- mouse: click
-        if resp.clicked() {
+        if resp.clicked() && !vel_drag {
             if let Some(pos) = resp.interact_pointer_pos() {
                 if pos.y < grid.min.y && pos.x >= grid.min.x {
                     let tick = tick_at(pos.x) as Tick;
                     action = RollAction::Seek((tick + PPQ as Tick / 2) / PPQ as Tick * PPQ as Tick);
-                } else if pos.x >= grid.min.x {
+                } else if pos.x >= grid.min.x && pos.y < lane.min.y {
                     if let Some((i, _)) = note_at(pos) {
                         if shift {
                             if !self.selection.remove(&i) {
@@ -218,10 +245,20 @@ impl RollView {
             let shade = if is_black(p as u8) { Color32::from_gray(30) } else { Color32::from_gray(38) };
             painter.rect_filled(row.intersect(grid), CornerRadius::ZERO, shade);
             let key = Rect::from_min_size(Pos2::new(rect.min.x, y), Vec2::new(KEY_W - 2.0, self.row_h - 1.0));
-            let kc = if is_black(p as u8) { Color32::from_gray(40) } else { Color32::from_gray(200) };
-            painter.rect_filled(key, CornerRadius::ZERO, kc);
-            if p % 12 == 0 && self.row_h >= 8.0 {
-                painter.text(Pos2::new(rect.min.x + 3.0, y + self.row_h * 0.5), Align2::LEFT_CENTER, score::notes::note_name(p as u8), FontId::monospace(9.0), Color32::from_gray(20));
+            if perc {
+                let name = score::notes::drum_name(p as u8);
+                painter.rect_filled(key, CornerRadius::ZERO, if name.is_some() { Color32::from_gray(60) } else { Color32::from_gray(34) });
+                if let Some(n) = name {
+                    if self.row_h >= 8.0 {
+                        painter.text(Pos2::new(rect.min.x + 2.0, y + self.row_h * 0.5), Align2::LEFT_CENTER, n, FontId::monospace(8.0), Color32::from_gray(220));
+                    }
+                }
+            } else {
+                let kc = if is_black(p as u8) { Color32::from_gray(40) } else { Color32::from_gray(200) };
+                painter.rect_filled(key, CornerRadius::ZERO, kc);
+                if p % 12 == 0 && self.row_h >= 8.0 {
+                    painter.text(Pos2::new(rect.min.x + 3.0, y + self.row_h * 0.5), Align2::LEFT_CENTER, score::notes::note_name(p as u8), FontId::monospace(9.0), Color32::from_gray(20));
+                }
             }
         }
 
@@ -337,10 +374,31 @@ impl RollView {
             draw_note(n, Color32::from_rgb(255, 230, 60), None);
         }
 
+        // velocity lane
+        painter.rect_filled(lane, CornerRadius::ZERO, Color32::from_gray(18));
+        painter.line_segment([Pos2::new(lane.min.x, lane.min.y), Pos2::new(lane.max.x, lane.min.y)], Stroke::new(1.0_f32, Color32::from_gray(70)));
+        painter.text(Pos2::new(rect.min.x + 3.0, lane.min.y + 3.0), Align2::LEFT_TOP, "vel", FontId::proportional(10.0), Color32::from_gray(120));
+        if let (Some(ti), Some(tr)) = (selected, track) {
+            let c = PALETTE[ti % PALETTE.len()];
+            for (i, n) in tr.notes.iter().enumerate() {
+                if (n.start as f32) < vis_lo || (n.start as f32) > vis_hi {
+                    continue;
+                }
+                let x = x_of(n.start as f32);
+                if x < lane.min.x || x > lane.max.x {
+                    continue;
+                }
+                let h = (lane.height() - 8.0) * n.vel as f32 / 127.0;
+                let sel = self.selection.contains(&i);
+                let r = Rect::from_min_max(Pos2::new(x, lane.max.y - 4.0 - h), Pos2::new(x + 3.0, lane.max.y - 4.0));
+                painter.rect_filled(r, CornerRadius::ZERO, if sel { Color32::WHITE } else { c });
+            }
+        }
+
         // playhead
         let px = x_of(playhead as f32);
         if px >= grid.min.x && px <= grid.max.x {
-            painter.line_segment([Pos2::new(px, rect.min.y), Pos2::new(px, grid.max.y)], Stroke::new(2.0_f32, Color32::from_rgb(255, 80, 80)));
+            painter.line_segment([Pos2::new(px, rect.min.y), Pos2::new(px, rect.max.y)], Stroke::new(2.0_f32, Color32::from_rgb(255, 80, 80)));
         }
         action
     }

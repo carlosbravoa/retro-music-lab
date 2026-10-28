@@ -1,0 +1,86 @@
+//! On-screen piano showing the PC key map, held keys and the scale.
+
+use crate::theme::{self, ACCENT, TEXT_DIM};
+use crate::App;
+use egui::{Align2, Color32, CornerRadius, FontId, Pos2, Rect, Sense, Stroke, Vec2};
+use egui_sdl2_gl::sdl2::keyboard::Scancode;
+
+const LOWER: [(Scancode, &str); 17] = [
+    (Scancode::Z, "Z"), (Scancode::S, "S"), (Scancode::X, "X"), (Scancode::D, "D"), (Scancode::C, "C"), (Scancode::V, "V"), (Scancode::G, "G"), (Scancode::B, "B"), (Scancode::H, "H"), (Scancode::N, "N"), (Scancode::J, "J"), (Scancode::M, "M"), (Scancode::Comma, ","), (Scancode::L, "L"), (Scancode::Period, "."), (Scancode::Semicolon, ";"), (Scancode::Slash, "/"),
+];
+const UPPER: [(Scancode, &str); 20] = [
+    (Scancode::Q, "Q"), (Scancode::Num2, "2"), (Scancode::W, "W"), (Scancode::Num3, "3"), (Scancode::E, "E"), (Scancode::R, "R"), (Scancode::Num5, "5"), (Scancode::T, "T"), (Scancode::Num6, "6"), (Scancode::Y, "Y"), (Scancode::Num7, "7"), (Scancode::U, "U"), (Scancode::I, "I"), (Scancode::Num9, "9"), (Scancode::O, "O"), (Scancode::Num0, "0"), (Scancode::P, "P"), (Scancode::LeftBracket, "["), (Scancode::Equals, "="), (Scancode::RightBracket, "]"),
+];
+
+fn is_black(p: u8) -> bool {
+    matches!(p % 12, 1 | 3 | 6 | 8 | 10)
+}
+
+pub fn keyboard_strip(ui: &mut egui::Ui, app: &mut App) {
+    let height = 58.0;
+    let (resp, p) = ui.allocate_painter(Vec2::new(ui.available_width(), height), Sense::click_and_drag());
+    let r = resp.rect;
+    p.rect_filled(r, CornerRadius::ZERO, theme::BG);
+    let base = 48 + app.keymap.octave * 12; // lowest note of the Z row
+    let lo = (base - 12).max(0) as u8;
+    let hi = (base + 36).min(127) as u8;
+    let whites: Vec<u8> = (lo..=hi).filter(|k| !is_black(*k)).collect();
+    let ww = (r.width() / whites.len() as f32).max(8.0);
+    let key = app.key();
+    let held: Vec<u8> = app.held.values().flatten().copied().collect();
+    let labels: std::collections::HashMap<u8, &str> = LOWER.iter().enumerate().map(|(i, (_, l))| ((base + i as i32) as u8, *l)).chain(UPPER.iter().enumerate().map(|(i, (_, l))| ((base + 12 + i as i32) as u8, *l))).collect();
+    let x_of = |k: u8| r.min.x + whites.iter().position(|w| *w >= k).unwrap_or(whites.len()) as f32 * ww;
+
+    // white keys
+    for (i, k) in whites.iter().enumerate() {
+        let x0 = r.min.x + i as f32 * ww;
+        let rect = Rect::from_min_max(Pos2::new(x0 + 1.0, r.min.y + 2.0), Pos2::new(x0 + ww - 1.0, r.max.y - 2.0));
+        let in_scale = key.map(|kk| kk.in_scale(*k)).unwrap_or(true);
+        let fill = if held.contains(k) { ACCENT } else if in_scale { Color32::from_gray(225) } else { Color32::from_gray(150) };
+        p.rect_filled(rect, CornerRadius::same(3), fill);
+        if let Some(l) = labels.get(k) {
+            p.text(Pos2::new(rect.center().x, rect.max.y - 10.0), Align2::CENTER_CENTER, *l, FontId::monospace(10.0), Color32::from_gray(40));
+        }
+        if k % 12 == 0 {
+            p.text(Pos2::new(rect.center().x, rect.min.y + 8.0), Align2::CENTER_CENTER, score::notes::note_name(*k), FontId::proportional(9.0), Color32::from_gray(90));
+        }
+    }
+    // black keys
+    for k in lo..=hi {
+        if !is_black(k) {
+            continue;
+        }
+        let x = x_of(k) - ww * 0.3;
+        let rect = Rect::from_min_max(Pos2::new(x, r.min.y + 2.0), Pos2::new(x + ww * 0.6, r.min.y + height * 0.58));
+        let in_scale = key.map(|kk| kk.in_scale(k)).unwrap_or(true);
+        let fill = if held.contains(&k) { ACCENT } else if in_scale { Color32::from_gray(30) } else { Color32::from_gray(70) };
+        p.rect_filled(rect, CornerRadius::same(2), fill);
+        p.rect_stroke(rect, CornerRadius::same(2), Stroke::new(1.0_f32, Color32::from_gray(15)), egui::StrokeKind::Inside);
+        if let Some(l) = labels.get(&k) {
+            p.text(Pos2::new(rect.center().x, rect.max.y - 7.0), Align2::CENTER_CENTER, *l, FontId::monospace(9.0), Color32::from_gray(200));
+        }
+    }
+    // mouse play
+    if resp.clicked() || resp.drag_started() {
+        if let Some(pos) = resp.interact_pointer_pos() {
+            let mut hit: Option<u8> = None;
+            for k in lo..=hi {
+                if is_black(k) {
+                    let x = x_of(k) - ww * 0.3;
+                    if pos.x >= x && pos.x <= x + ww * 0.6 && pos.y <= r.min.y + height * 0.58 {
+                        hit = Some(k);
+                    }
+                }
+            }
+            if hit.is_none() {
+                let i = ((pos.x - r.min.x) / ww).floor() as usize;
+                hit = whites.get(i).copied();
+            }
+            if let Some(k) = hit {
+                let track = app.selected.unwrap_or(0) as u16;
+                app.audition(track, k);
+            }
+        }
+    }
+    let _ = TEXT_DIM;
+}

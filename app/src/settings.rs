@@ -13,6 +13,9 @@ pub struct Settings {
     pub octave: i32,
     pub soundfont: String,
     pub last_file: String,
+    /// 0 = auto-detect; otherwise a multiplier such as 1.0, 1.5, 2.0.
+    pub ui_scale: f32,
+    pub recent: Vec<String>,
 }
 
 fn path() -> Option<PathBuf> {
@@ -47,7 +50,19 @@ impl Settings {
         if let Some(v) = get("last_file") {
             s.last_file = v.to_string();
         }
+        if let Some(v) = get("ui_scale").and_then(|v| v.parse().ok()) {
+            s.ui_scale = v;
+        }
+        if let Some(v) = get("recent") {
+            s.recent = v.split('|').filter(|x| !x.is_empty()).map(str::to_string).collect();
+        }
         s
+    }
+
+    pub fn push_recent(&mut self, path: &str) {
+        self.recent.retain(|r| r != path);
+        self.recent.insert(0, path.to_string());
+        self.recent.truncate(8);
     }
 
     pub fn save(&self) {
@@ -56,7 +71,7 @@ impl Settings {
             let _ = std::fs::create_dir_all(dir);
         }
         let text = format!(
-            "midi_port={}\nquant_div={}\nquant_triplet={}\nmetronome={}\nvelocity={}\noctave={}\nsoundfont={}\nlast_file={}\n",
+            "midi_port={}\nquant_div={}\nquant_triplet={}\nmetronome={}\nvelocity={}\noctave={}\nsoundfont={}\nlast_file={}\nui_scale={}\nrecent={}\n",
             self.midi_port,
             self.quant_div,
             self.quant_triplet as u8,
@@ -64,7 +79,9 @@ impl Settings {
             self.velocity,
             self.octave,
             self.soundfont,
-            self.last_file
+            self.last_file,
+            self.ui_scale,
+            self.recent.join("|")
         );
         let _ = std::fs::write(p, text);
     }

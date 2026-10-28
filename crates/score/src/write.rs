@@ -124,9 +124,7 @@ mod tests {
 
     #[test]
     fn roundtrip_text() {
-        let mut s = Song::default();
-        s.title = "T".into();
-        s.key = Some("C major".into());
+        let mut s = Song { title: "T".into(), key: Some("C major".into()), ..Default::default() };
         s.instruments.push(Instrument { id: 0, name: "lead".into(), params: vec![("chip".into(), "nes".into()), ("voice".into(), "pulse".into())] });
         s.sections.push(Section { name: "A".into(), start_bar: 1, end_bar: 4, repeat: 2 });
         s.tempos.push(TempoChange { tick: s.tick_at(3, 1.0), bpm: 90.0 });

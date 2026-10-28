@@ -46,6 +46,10 @@ pub struct Status {
     pub countin: AtomicU64,
     /// Incremented every time the loop wraps, so recording can commit a pass.
     pub loop_wraps: AtomicU32,
+    /// Last rendered mono samples for the oscilloscope (try-locked by both sides).
+    pub scope: std::sync::Mutex<Vec<f32>>,
+    /// Output peak of the last block, 0..1.
+    pub peak: AtomicU32,
 }
 
 impl Status {
@@ -136,15 +140,14 @@ impl Sequencer {
             _ => 4,
         };
         synths.rack.configure(defs);
-        if self.mutes.len() != p.routes.len() {
-            self.mutes = p.routes.iter().map(|r| r.muted).collect();
-        }
+        self.mutes = p.routes.iter().map(|r| r.muted).collect();
         for r in &p.routes {
             match r.kind {
                 RouteKind::Gm => {
                     if let Some(gm) = synths.gm.as_mut() {
                         gm.bank_select(r.channel, r.bank);
                         gm.program_change(r.channel, r.program);
+                        gm.control_change(r.channel, 10, ((r.pan + 1.0) * 63.5).round().clamp(0.0, 127.0) as u8);
                     }
                     if synths.gm_to_midi {
                         synths.midi_send([0xB0 | r.channel, 0, r.bank]);
@@ -192,6 +195,7 @@ impl Sequencer {
                     return;
                 }
                 let effects: &[(String, String)] = p.song.tracks.get(e.track as usize).and_then(|t| t.notes.get(e.note as usize)).map(|n| n.effects.as_slice()).unwrap_or(&[]);
+                let vel = ((vel as f32 * r.gain).round() as i32).clamp(1, 127) as u8;
                 synths.note_on(r.kind, r.channel, key, vel, effects);
                 if self.active.len() < self.active.capacity() {
                     self.active.push((e.track, key));
@@ -489,6 +493,7 @@ impl AudioEngine {
             Command::NoteOn { track, key, vel } => {
                 if let Some(p) = &self.seq.playable {
                     if let Some(r) = p.routes.get(track as usize) {
+                        let vel = ((vel as f32 * r.gain).round() as i32).clamp(1, 127) as u8;
                         self.synths.note_on(r.kind, r.channel, key, vel, &[]);
                     }
                 } else {
@@ -528,6 +533,23 @@ impl AudioEngine {
         self.status.countin.store(self.seq.countin.max(0.0) as u64, Ordering::Relaxed);
         self.status.loop_wraps.store(self.seq.loop_wraps, Ordering::Relaxed);
         let frames = out.len() / 2;
+        let mut peak = 0f32;
+        for f in out.chunks_exact(2) {
+            peak = peak.max(f[0].abs()).max(f[1].abs());
+        }
+        self.status.peak.store((peak * 1000.0) as u32, Ordering::Relaxed);
+        if let Ok(mut sc) = self.status.scope.try_lock() {
+            if sc.capacity() == 0 {
+                sc.reserve(2048);
+            }
+            for f in out.chunks_exact(2) {
+                sc.push((f[0] + f[1]) * 0.5);
+            }
+            let len = sc.len();
+            if len > 2048 {
+                sc.drain(..len - 2048);
+            }
+        }
         let budget = frames as f64 / self.seq.sample_rate;
         let pct = (t0.elapsed().as_secs_f64() / budget * 100.0) as u32;
         self.status.load_pct.store(pct, std::sync::atomic::Ordering::Relaxed);

@@ -653,6 +653,9 @@ pub struct Sid {
     filter: Filter,
     /// 4-bit master volume as 0..1.
     master_vol: f32,
+    /// DC blocker state (the real chip's output is AC-coupled).
+    dc_x: f32,
+    dc_y: f32,
 }
 
 impl Sid {
@@ -664,6 +667,8 @@ impl Sid {
             voices: [Voice::new(); 3],
             filter: Filter::new(sub_rate as f32),
             master_vol: 1.0,
+            dc_x: 0.0,
+            dc_y: 0.0,
         }
     }
 
@@ -829,6 +834,8 @@ impl ChipCore for Sid {
             v.reset();
         }
         self.filter.reset();
+        self.dc_x = 0.0;
+        self.dc_y = 0.0;
     }
 
     fn render_add(&mut self, out: &mut [f32]) {
@@ -839,9 +846,14 @@ impl ChipCore for Sid {
                 let n = self.dec.cycles_for_next_sample() as u64;
                 sum += self.step(n);
             }
-            let s = sum * scale;
-            frame[0] += s;
-            frame[1] += s;
+            let x = sum * scale;
+            // one-pole high-pass at ~8 Hz removes the DC of narrow pulses
+            // and combined waveforms
+            let v = x - self.dc_x + 0.999 * self.dc_y;
+            self.dc_x = x;
+            self.dc_y = v;
+            frame[0] += v;
+            frame[1] += v;
         }
         self.filter.sanitize();
     }
@@ -1232,7 +1244,13 @@ mod tests {
             open_env(&mut s, 0);
             let sig = render(&mut s, &[(0, vs(330.0, timbre, true, 0.5))], ms(200));
             assert_finite(&sig);
-            assert!(peak(&sig) <= 0.26, "timbre {timbre:#x} peak {}", peak(&sig));
+            // One voice spans at most 0.5 peak to peak; combined waveforms
+            // are mostly low, so the AC coupling re-centres them (skip the
+            // coupling transient; noisy mixes drift a little past 0.5).
+            let sig = &sig[ms(50)..];
+            let hi = sig.iter().cloned().fold(f32::MIN, f32::max);
+            let lo = sig.iter().cloned().fold(f32::MAX, f32::min);
+            assert!(hi - lo <= 0.55, "timbre {timbre:#x} peak-to-peak {}", hi - lo);
         }
         // Waveform 0 is silent although the envelope runs.
         let mut s = Sid::new(RATE);
@@ -1360,6 +1378,20 @@ mod tests {
             s.render_add(&mut buf);
             assert_finite(&buf);
             assert!(peak(&buf) < 1.0, "{rate} Hz resonant peak {}", peak(&buf));
+        }
+    }
+
+    #[test]
+    fn output_is_dc_free() {
+        // A 25 % pulse is unipolar before the coupling; one second at full
+        // volume must still average to (nearly) zero.
+        for (timbre, pw) in [(0x4u8, 0.25f32), (0x2, 0.5)] {
+            let mut sid = Sid::new(RATE);
+            open_env(&mut sid, 0);
+            let sig = render(&mut sid, &[(0, vs(440.0, timbre, true, pw))], ms(1000));
+            assert_finite(&sig);
+            assert!(rms(&sig[ms(50)..]) > 0.1);
+            assert!(mean(&sig).abs() < 0.005, "timbre {timbre:#x} pw {pw}: mean {}", mean(&sig));
         }
     }
 }

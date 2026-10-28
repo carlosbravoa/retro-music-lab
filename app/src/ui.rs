@@ -1,0 +1,932 @@
+//! Window layout: menu bar, transport, arrangement strip, track list, tabbed
+//! side panel (Sound / Assist / Song), roll or grid, keyboard strip, status.
+
+use crate::grid::GridAction;
+use crate::roll::RollAction;
+use crate::theme::{self, ACCENT, REC, TEXT_DIM};
+use crate::{App, Quant, View};
+use egui::{Color32, CornerRadius, Pos2, Rect, RichText, Sense, Stroke, Vec2};
+use engine::Command;
+use score::{Instrument, Note, Tick};
+use std::path::PathBuf;
+use std::sync::atomic::Ordering;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum RightTab {
+    Sound,
+    Assist,
+    Song,
+}
+
+#[derive(Default)]
+pub struct UiState {
+    pub tab: Option<RightTab>,
+    pub show_help: bool,
+    pub show_keys: bool,
+    pub show_scope: bool,
+    pub template_dialog: Option<(String, bool)>,
+    pub templates: Vec<(String, PathBuf)>,
+    pub mcp_url: String,
+    pub about: bool,
+}
+
+fn song_filter() -> rfd::FileDialog {
+    rfd::FileDialog::new().add_filter("Chipsmith song / MIDI", &["score", "mid", "midi"]).add_filter("All files", &["*"])
+}
+
+impl App {
+    pub fn tab(&self) -> RightTab {
+        self.uist.tab.unwrap_or(RightTab::Sound)
+    }
+
+    pub fn add_track(&mut self) {
+        let n = self.doc.song().tracks.len();
+        let inst = self.selected.and_then(|i| self.doc.song().tracks.get(i)).and_then(|t| t.instrument).or_else(|| self.doc.song().instruments.first().map(|i| i.id));
+        self.doc.edit("add track", |s| {
+            let mut t = score::Track::new(format!("Track {}", n + 1), (n % 15) as u8 + if n % 15 >= 9 { 1 } else { 0 }, 80);
+            t.instrument = inst;
+            s.tracks.push(t);
+        });
+        self.selected = Some(n);
+    }
+
+    /// Push effective mute/solo state without resetting the audio snapshot.
+    pub fn sync_mutes(&mut self) {
+        let mutes = engine::effective_mutes(self.doc.song());
+        for (i, m) in mutes.into_iter().enumerate() {
+            self.handle.send(Command::SetMute(i as u16, m));
+        }
+        self.last_sent_revision = self.doc.revision;
+    }
+
+    pub fn open_dialog(&mut self) {
+        let mut d = song_filter();
+        if let Some(p) = self.doc.path.as_ref().and_then(|p| p.parent()) {
+            d = d.set_directory(p);
+        }
+        if let Some(p) = d.pick_file() {
+            self.open(p);
+        }
+    }
+
+    pub fn save_as_dialog(&mut self) {
+        let mut d = rfd::FileDialog::new().add_filter("Chipsmith song", &["score"]).set_file_name(self.doc.path.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "song.score".into()));
+        if let Some(p) = self.doc.path.as_ref().and_then(|p| p.parent()) {
+            d = d.set_directory(p);
+        }
+        if let Some(p) = d.save_file() {
+            let p = if p.extension().is_none() { p.with_extension("score") } else { p };
+            match self.doc.save_as(&p) {
+                Ok(()) => {
+                    self.status_line = format!("Saved {}", p.display());
+                    self.settings.push_recent(&p.display().to_string());
+                }
+                Err(e) => self.status_line = format!("Save failed: {e}"),
+            }
+        }
+    }
+
+    pub fn export_midi_dialog(&mut self) {
+        let name = self.doc.path.as_ref().and_then(|p| p.file_stem()).map(|n| format!("{}.mid", n.to_string_lossy())).unwrap_or_else(|| "song.mid".into());
+        if let Some(p) = rfd::FileDialog::new().add_filter("Standard MIDI file", &["mid"]).set_file_name(name).save_file() {
+            match score::midi::export_midi(self.doc.song()).map_err(|e| e.to_string()).and_then(|b| std::fs::write(&p, b).map_err(|e| e.to_string())) {
+                Ok(()) => self.status_line = format!("Exported {}", p.display()),
+                Err(e) => self.status_line = format!("MIDI export failed: {e}"),
+            }
+        }
+    }
+
+    pub fn export_wav_dialog(&mut self) {
+        let name = self.doc.path.as_ref().and_then(|p| p.file_stem()).map(|n| format!("{}.wav", n.to_string_lossy())).unwrap_or_else(|| "song.wav".into());
+        if let Some(p) = rfd::FileDialog::new().add_filter("WAV audio", &["wav"]).set_file_name(name).save_file() {
+            match crate::render::render_song(self.doc.song(), None).and_then(|buf| crate::render::write_wav(&p, &buf, crate::render::SAMPLE_RATE)) {
+                Ok(()) => self.status_line = format!("Rendered {}", p.display()),
+                Err(e) => self.status_line = format!("WAV export failed: {e}"),
+            }
+        }
+    }
+
+    pub fn load_soundfont_dialog(&mut self) {
+        if let Some(p) = rfd::FileDialog::new().add_filter("SoundFont", &["sf2"]).pick_file() {
+            self.settings.soundfont = p.display().to_string();
+            self.settings.save();
+            self.status_line = format!("SoundFont set to {} (restart Chipsmith to load it)", p.display());
+        }
+    }
+
+    pub fn ui(&mut self, ctx: &egui::Context) {
+        self.poll_audition();
+        let playing = self.handle.status.is_playing();
+        let pos = self.handle.status.position();
+
+        // ---------------------------------------------------------- menu bar
+        egui::TopBottomPanel::top("menu").show(ctx, |ui| {
+            egui::MenuBar::new().ui(ui, |ui| {
+                ui.menu_button("File", |ui| {
+                    ui.menu_button("New", |ui| {
+                        for chip in ["gm", "nes", "gameboy", "c64", "atari"] {
+                            if ui.button(chips::presets::chip_display_name(chip)).clicked() {
+                                let song = engine::presets::new_song(chip);
+                                self.load_song(song, None, format!("New {} song", chips::presets::chip_display_name(chip)));
+                                ui.close();
+                            }
+                        }
+                        ui.separator();
+                        ui.label(RichText::new("Demos").small().color(TEXT_DIM));
+                        for chip in ["gm", "nes", "gameboy", "c64", "atari"] {
+                            if ui.button(format!("Demo: {}", chips::presets::chip_display_name(chip))).clicked() {
+                                self.load_song(engine::presets::demo_song(chip), None, format!("Demo song for {}", chips::presets::chip_display_name(chip)));
+                                ui.close();
+                            }
+                        }
+                    });
+                    ui.menu_button("New from template", |ui| {
+                        if self.uist.templates.is_empty() {
+                            self.uist.templates = crate::library::list_templates();
+                        }
+                        if self.uist.templates.is_empty() {
+                            ui.label(RichText::new("no templates yet (File > Save as template)").small().color(TEXT_DIM));
+                        }
+                        let list = self.uist.templates.clone();
+                        for (name, path) in list {
+                            if ui.button(&name).clicked() {
+                                match crate::library::load_template(&path) {
+                                    Ok(song) => self.load_song(song, None, format!("New song from template {name}")),
+                                    Err(e) => self.status_line = format!("Template failed: {e}"),
+                                }
+                                ui.close();
+                            }
+                        }
+                    });
+                    ui.separator();
+                    if ui.button("Open…").clicked() {
+                        ui.close();
+                        self.open_dialog();
+                    }
+                    ui.menu_button("Open recent", |ui| {
+                        let recent = self.settings.recent.clone();
+                        if recent.is_empty() {
+                            ui.label(RichText::new("empty").small().color(TEXT_DIM));
+                        }
+                        for r in recent {
+                            if ui.button(&r).clicked() {
+                                self.open(PathBuf::from(&r));
+                                ui.close();
+                            }
+                        }
+                    });
+                    if ui.button("Save        Ctrl+S").clicked() {
+                        ui.close();
+                        if self.doc.path.is_some() {
+                            self.save();
+                        } else {
+                            self.save_as_dialog();
+                        }
+                    }
+                    if ui.button("Save as…").clicked() {
+                        ui.close();
+                        self.save_as_dialog();
+                    }
+                    if ui.button("Save as template…").on_hover_text("Keep the instruments and track layout for new songs").clicked() {
+                        ui.close();
+                        self.uist.template_dialog = Some((self.doc.song().title.clone(), false));
+                    }
+                    ui.separator();
+                    ui.menu_button("Export", |ui| {
+                        if ui.button("MIDI file…").clicked() {
+                            ui.close();
+                            self.export_midi_dialog();
+                        }
+                        if ui.button("WAV audio…").clicked() {
+                            ui.close();
+                            self.export_wav_dialog();
+                        }
+                    });
+                    if ui.button("Load SoundFont…").clicked() {
+                        ui.close();
+                        self.load_soundfont_dialog();
+                    }
+                    ui.separator();
+                    if ui.button("Quit").clicked() {
+                        self.quit = true;
+                    }
+                });
+                ui.menu_button("Edit", |ui| {
+                    let undo_label = self.doc.undo_labels().next().map(|l| format!("Undo {l}      Ctrl+Z")).unwrap_or_else(|| "Undo".into());
+                    if ui.add_enabled(self.doc.can_undo(), egui::Button::new(undo_label)).clicked() {
+                        self.doc.undo();
+                        ui.close();
+                    }
+                    if ui.add_enabled(self.doc.can_redo(), egui::Button::new("Redo      Ctrl+Y")).clicked() {
+                        self.doc.redo();
+                        ui.close();
+                    }
+                    ui.separator();
+                    if ui.button("Select all notes     Ctrl+A").clicked() {
+                        self.select_all();
+                        ui.close();
+                    }
+                    if ui.button("Delete selection     Del").clicked() {
+                        self.delete_selection();
+                        ui.close();
+                    }
+                    ui.separator();
+                    if ui.button("Quantize selection").clicked() {
+                        self.quantize_target();
+                        ui.close();
+                    }
+                    if ui.button("Humanize selection").clicked() {
+                        self.humanize_target();
+                        ui.close();
+                    }
+                    if ui.button("Strict chiptune").clicked() {
+                        self.strict_target();
+                        ui.close();
+                    }
+                });
+                ui.menu_button("View", |ui| {
+                    if ui.radio(self.view == View::Roll, "Piano roll      Tab").clicked() {
+                        self.view = View::Roll;
+                    }
+                    if ui.radio(self.view == View::Grid, "Pattern grid    Tab").clicked() {
+                        self.view = View::Grid;
+                        self.grid.scroll_to_cursor = true;
+                    }
+                    ui.separator();
+                    ui.checkbox(&mut self.uist.show_keys, "Keyboard strip");
+                    ui.checkbox(&mut self.uist.show_scope, "Oscilloscope");
+                    ui.checkbox(&mut self.roll.follow, "Follow playhead");
+                    ui.separator();
+                    if ui.button("Zoom in         Ctrl+wheel").clicked() {
+                        self.roll.px_per_beat = (self.roll.px_per_beat * 1.25).min(400.0);
+                    }
+                    if ui.button("Zoom out").clicked() {
+                        self.roll.px_per_beat = (self.roll.px_per_beat / 1.25).max(8.0);
+                    }
+                    if ui.button("Fit song").clicked() {
+                        self.roll.scroll_x = 0.0;
+                        self.roll.px_per_beat = 48.0;
+                    }
+                    ui.separator();
+                    if ui.button(format!("UI scale +      Ctrl+=   ({}x)", self.ui_scale)).clicked() {
+                        self.set_scale(self.ui_scale + 0.25);
+                    }
+                    if ui.button("UI scale -      Ctrl+-").clicked() {
+                        self.set_scale(self.ui_scale - 0.25);
+                    }
+                    if ui.button("UI scale auto   Ctrl+0").clicked() {
+                        self.set_scale(self.auto_scale);
+                    }
+                });
+                ui.menu_button("Help", |ui| {
+                    if ui.button("Keyboard shortcuts    F1").clicked() {
+                        self.uist.show_help = !self.uist.show_help;
+                        ui.close();
+                    }
+                    if ui.button("About Chipsmith").clicked() {
+                        self.uist.about = true;
+                        ui.close();
+                    }
+                });
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let title = if self.doc.song().title.is_empty() { "untitled".to_string() } else { self.doc.song().title.clone() };
+                    let dirty = if self.doc.dirty { " •" } else { "" };
+                    ui.label(RichText::new(format!("{title}{dirty}")).color(TEXT_DIM));
+                });
+            });
+        });
+
+        // ---------------------------------------------------------- transport
+        egui::TopBottomPanel::top("transport").show(ctx, |ui| {
+            ui.add_space(2.0);
+            ui.horizontal_wrapped(|ui| {
+                let big = |t: &str| RichText::new(t).size(17.0);
+                if ui.add(egui::Button::new(big("◀◀")).min_size(Vec2::new(34.0, 30.0))).on_hover_text("To start (Home)").clicked() {
+                    self.handle.send(Command::Seek(0));
+                }
+                let play = ui.add(egui::Button::new(big(if playing { "■" } else { "▶" })).min_size(Vec2::new(44.0, 30.0)).fill(if playing { theme::faint(ACCENT, 90) } else { theme::PANEL_2 }));
+                if play.on_hover_text("Play / stop (Space)").clicked() {
+                    self.toggle_play();
+                }
+                let rec = ui.add(egui::Button::new(RichText::new("●").size(17.0).color(if self.recording { Color32::WHITE } else { REC })).min_size(Vec2::new(34.0, 30.0)).fill(if self.recording { REC } else { theme::PANEL_2 }));
+                if rec.on_hover_text("Record over the loop with a 1-bar count-in (Ctrl+R)").clicked() {
+                    self.toggle_record();
+                }
+                let mut lp = self.looping;
+                if ui.add(egui::Button::selectable(lp, RichText::new("⟲ Loop")).min_size(Vec2::new(0.0, 30.0))).on_hover_text("Ctrl+L").clicked() {
+                    lp = !lp;
+                    self.looping = lp;
+                    self.apply_loop();
+                }
+                let mut met = self.metronome;
+                if ui.add(egui::Button::selectable(met, "Click").min_size(Vec2::new(0.0, 30.0))).on_hover_text("Metronome (Ctrl+M)").clicked() {
+                    met = !met;
+                    self.metronome = met;
+                    self.handle.send(Command::SetMetronome(met));
+                }
+                ui.separator();
+                // time display
+                let (bar, beat) = self.doc.song().bar_beat(pos);
+                let countin = self.handle.status.countin.load(Ordering::Relaxed);
+                let time = if countin > 0 { format!("count {}", (countin as f64 / score::PPQ as f64).ceil() as u32) } else { format!("{bar:03}:{beat:05.2}") };
+                let (r, p) = ui.allocate_painter(Vec2::new(118.0, 30.0), Sense::hover());
+                p.rect_filled(r.rect, CornerRadius::same(5), theme::BG);
+                p.text(r.rect.center(), egui::Align2::CENTER_CENTER, time, egui::FontId::monospace(18.0), if countin > 0 { ACCENT } else { theme::TEXT });
+                // tempo
+                let mut bpm = self.doc.song().initial_bpm();
+                let r = ui.add(egui::DragValue::new(&mut bpm).range(20.0..=400.0).speed(0.5).suffix(" bpm").max_decimals(1));
+                if r.changed() {
+                    self.doc.edit_coalesced("tempo", |s| s.tempos[0].bpm = bpm);
+                }
+                // time signature
+                let ts = self.doc.song().time_sig;
+                let mut pick: Option<(u8, u8)> = None;
+                egui::ComboBox::from_id_salt("tsig").selected_text(format!("{}/{}", ts.num, ts.den)).width(60.0).show_ui(ui, |ui| {
+                    for (n, d) in [(4, 4), (3, 4), (2, 4), (6, 8), (5, 4), (7, 8), (12, 8)] {
+                        if ui.selectable_label(ts.num == n && ts.den == d, format!("{n}/{d}")).clicked() {
+                            pick = Some((n, d));
+                        }
+                    }
+                });
+                if let Some((n, d)) = pick {
+                    self.doc.edit("time signature", |s| s.time_sig = score::TimeSig { num: n, den: d });
+                }
+                // key
+                let song_key = self.doc.song().key.clone().unwrap_or_default();
+                let mut key_text = song_key.clone();
+                let r = ui.add(egui::TextEdit::singleline(&mut key_text).desired_width(78.0).hint_text("key: A minor"));
+                if r.lost_focus() && key_text != song_key {
+                    let k = key_text.trim().to_string();
+                    self.doc.edit("set key", |s| s.key = if k.is_empty() { None } else { Some(k) });
+                }
+                ui.separator();
+                egui::ComboBox::from_id_salt("quant").selected_text(format!("Grid {}", self.quant.label())).show_ui(ui, |ui| {
+                    for (q, l) in Quant::CHOICES {
+                        ui.selectable_value(&mut self.quant, q, l);
+                    }
+                });
+                ui.toggle_value(&mut self.scale_lock, "Scale").on_hover_text("Ctrl+K: keys snap to the song key");
+                ui.toggle_value(&mut self.chord_mode, "Chord").on_hover_text("Ctrl+H: one key plays a diatonic triad");
+                ui.separator();
+                let roll = self.view == View::Roll;
+                if ui.add(egui::Button::selectable(roll, "Roll")).clicked() {
+                    self.view = View::Roll;
+                }
+                if ui.add(egui::Button::selectable(!roll, "Grid")).on_hover_text("Tab").clicked() {
+                    self.view = View::Grid;
+                    self.grid.scroll_to_cursor = true;
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    // peak meter
+                    let peak = self.handle.status.peak.load(Ordering::Relaxed) as f32 / 1000.0;
+                    let (r, p) = ui.allocate_painter(Vec2::new(90.0, 10.0), Sense::hover());
+                    p.rect_filled(r.rect, CornerRadius::same(3), theme::BG);
+                    let w = r.rect.width() * peak.min(1.0);
+                    let c = if peak > 0.95 { REC } else if peak > 0.7 { ACCENT } else { theme::OK };
+                    p.rect_filled(Rect::from_min_size(r.rect.min, Vec2::new(w, r.rect.height())), CornerRadius::same(3), c);
+                    if self.recording {
+                        ui.label(RichText::new("REC").color(REC).strong());
+                    }
+                });
+            });
+            ui.add_space(2.0);
+        });
+
+        egui::TopBottomPanel::top("arrangement").show(ctx, |ui| {
+            crate::arrange_ui::arrangement_strip(ui, self);
+        });
+
+        // ---------------------------------------------------------- bottom
+        egui::TopBottomPanel::bottom("status").show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(&self.status_line).color(TEXT_DIM));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let st = &self.handle.status;
+                    let mut chips_txt = Vec::new();
+                    for (i, chip) in chips::presets::CHIPS.iter().enumerate() {
+                        let u = st.chip_units[i].load(Ordering::Relaxed);
+                        if u > 0 {
+                            chips_txt.push(format!("{} {}v{}", chips::presets::chip_display_name(chip).split(' ').next().unwrap_or(chip), st.chip_voices[i].load(Ordering::Relaxed), if u > 1 { format!(" x{u}!") } else { String::new() }));
+                        }
+                    }
+                    ui.label(RichText::new(format!("oct {:+}  vel {}  ·  load {}%  {}", self.keymap.octave, self.keymap.velocity, st.load_pct.load(Ordering::Relaxed), chips_txt.join("  "))).small().color(TEXT_DIM));
+                    if self.uist.show_scope {
+                        let (r, p) = ui.allocate_painter(Vec2::new(160.0, 18.0), Sense::hover());
+                        p.rect_filled(r.rect, CornerRadius::same(3), theme::BG);
+                        if let Ok(sc) = self.handle.status.scope.try_lock() {
+                            let n = sc.len();
+                            if n > 2 {
+                                let step = (n / 160).max(1);
+                                let mut last: Option<Pos2> = None;
+                                for (i, v) in sc.iter().step_by(step).enumerate() {
+                                    let x = r.rect.min.x + i as f32 * (r.rect.width() / (n / step) as f32);
+                                    let y = r.rect.center().y - v.clamp(-1.0, 1.0) * r.rect.height() * 0.48;
+                                    let pt = Pos2::new(x, y);
+                                    if let Some(l) = last {
+                                        p.line_segment([l, pt], Stroke::new(1.0_f32, theme::OK));
+                                    }
+                                    last = Some(pt);
+                                }
+                            }
+                        }
+                    }
+                });
+            });
+        });
+        if self.uist.show_keys {
+            egui::TopBottomPanel::bottom("keys").frame(egui::Frame::NONE).show(ctx, |ui| {
+                crate::keyboard_strip::keyboard_strip(ui, self);
+            });
+        }
+
+        // ---------------------------------------------------------- side panels
+        egui::SidePanel::left("tracks").default_width(250.0).min_width(200.0).show(ctx, |ui| {
+            theme::section(ui, "Tracks");
+            crate::tracks_ui::track_list(ui, self);
+        });
+
+        egui::SidePanel::right("side").default_width(340.0).min_width(280.0).show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                for (t, l) in [(RightTab::Sound, "Sound"), (RightTab::Assist, "Assist"), (RightTab::Song, "Song")] {
+                    if ui.add(egui::Button::selectable(self.tab() == t, l).min_size(Vec2::new(70.0, 24.0))).clicked() {
+                        self.uist.tab = Some(t);
+                    }
+                }
+            });
+            ui.separator();
+            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| match self.tab() {
+                RightTab::Sound => self.sound_tab(ui),
+                RightTab::Assist => crate::assist_ui::assist_panel(ui, self),
+                RightTab::Song => self.song_tab(ui),
+            });
+        });
+
+        // ---------------------------------------------------------- centre
+        if self.doc.song().tracks.is_empty() {
+            egui::CentralPanel::default().show(ctx, |ui| self.welcome(ui));
+        } else {
+        egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| match self.view {
+            View::Roll => {
+                let mut extra: Vec<Note> = self.take.clone();
+                for (p, (start, vel)) in &self.pending {
+                    if pos > *start {
+                        extra.push(Note::new(*start, pos - *start, *p, *vel));
+                    }
+                }
+                let ann = if self.assist.show_harmony {
+                    self.assist.harmony.as_ref().map(|h| crate::roll::Annotations {
+                        chords: h.chords.iter().map(|c| (c.bar, format!("{} {}", c.chord.name, c.roman))).collect(),
+                        out_of_key: self.selected.and_then(|t| h.out_of_key.get(t)).cloned().unwrap_or_default(),
+                    })
+                } else {
+                    None
+                };
+                match self.roll.show(ui, self.doc.song(), self.selected, pos, playing, self.quant.ticks(), &extra, ann.as_ref()) {
+                    RollAction::Seek(t) => self.handle.send(Command::Seek(t)),
+                    RollAction::AddNote { start, pitch } => {
+                        if let Some(ti) = self.selected {
+                            let dur = self.quant.ticks();
+                            let vel = self.keymap.velocity;
+                            self.doc.edit("add note", |s| s.tracks[ti].notes.push(Note::new(start, dur, pitch, vel)));
+                            let t = &self.doc.song().tracks[ti];
+                            if let Some(i) = t.notes.iter().position(|n| n.start == start && n.pitch == pitch) {
+                                self.roll.selection.insert(i);
+                            }
+                            self.audition(ti as u16, pitch);
+                        }
+                    }
+                    RollAction::MoveSelected { dt, dp } => self.move_selected(dt, dp),
+                    RollAction::ResizeSelected { ddur } => {
+                        if let Some(ti) = self.selected {
+                            let sel = self.roll.selection.clone();
+                            let q = self.quant.ticks() as i64;
+                            self.doc.edit("resize notes", |s| {
+                                for (i, n) in s.tracks[ti].notes.iter_mut().enumerate() {
+                                    if sel.contains(&i) {
+                                        n.dur = (n.dur as i64 + ddur).max(q) as Tick;
+                                    }
+                                }
+                            });
+                        }
+                    }
+                    RollAction::DeleteNote(i) => {
+                        if let Some(ti) = self.selected {
+                            self.roll.selection.remove(&i);
+                            self.doc.edit("delete note", |s| {
+                                if i < s.tracks[ti].notes.len() {
+                                    s.tracks[ti].notes.remove(i);
+                                }
+                            });
+                            self.roll.selection.clear();
+                        }
+                    }
+                    RollAction::SetVelocity(changes) => {
+                        if let Some(ti) = self.selected {
+                            self.doc.edit_coalesced("velocity", |s| {
+                                for (i, v) in changes {
+                                    if let Some(n) = s.tracks[ti].notes.get_mut(i) {
+                                        n.vel = v;
+                                    }
+                                }
+                            });
+                        }
+                    }
+                    RollAction::None => {}
+                }
+            }
+            View::Grid => match self.grid.show(ui, self.doc.song(), pos, self.quant.ticks(), self.selected) {
+                GridAction::SetCursor(r, c) => {
+                    self.grid.row = r;
+                    self.grid.col = c;
+                    self.selected = Some(c);
+                }
+                GridAction::None => {}
+            },
+        });
+        }
+
+        self.help_window(ctx);
+        self.template_dialog(ctx);
+        self.poll_recording();
+        self.poll_mcp();
+        if self.doc.revision != self.last_sent_revision {
+            self.push_song();
+        }
+    }
+
+    fn welcome(&mut self, ui: &mut egui::Ui) {
+        ui.add_space(ui.available_height() * 0.18);
+        ui.vertical_centered(|ui| {
+            ui.label(RichText::new("Chipsmith").size(30.0).strong());
+            ui.label(RichText::new("Retro music, made easy. Pick a chip to start, or open a song.").color(TEXT_DIM));
+            ui.add_space(18.0);
+            ui.horizontal(|ui| {
+                ui.add_space((ui.available_width() - 5.0 * 128.0).max(0.0) / 2.0);
+                for chip in ["nes", "gameboy", "c64", "atari", "gm"] {
+                    let b = egui::Button::new(RichText::new(chips::presets::chip_display_name(chip)).size(15.0)).min_size(Vec2::new(120.0, 56.0));
+                    if ui.add(b).clicked() {
+                        self.load_song(engine::presets::new_song(chip), None, format!("New {} song. Pick a track and play on the keyboard; Ctrl+R records.", chips::presets::chip_display_name(chip)));
+                    }
+                }
+            });
+            ui.add_space(14.0);
+            ui.horizontal(|ui| {
+                ui.add_space((ui.available_width() - 3.0 * 128.0).max(0.0) / 2.0);
+                if ui.add(egui::Button::new("Hear a demo").min_size(Vec2::new(120.0, 34.0))).clicked() {
+                    self.load_song(engine::presets::demo_song("nes"), None, "Demo song for NES (2A03)".into());
+                    self.handle.send(Command::Play);
+                }
+                if ui.add(egui::Button::new("Open…").min_size(Vec2::new(120.0, 34.0))).clicked() {
+                    self.open_dialog();
+                }
+                if ui.add(egui::Button::new("Shortcuts (F1)").min_size(Vec2::new(120.0, 34.0))).clicked() {
+                    self.uist.show_help = true;
+                }
+            });
+            if !self.settings.recent.is_empty() {
+                ui.add_space(18.0);
+                ui.label(RichText::new("Recent").small().color(TEXT_DIM));
+                let recent = self.settings.recent.clone();
+                for r in recent.iter().take(5) {
+                    if ui.link(r).clicked() {
+                        self.open(PathBuf::from(r));
+                    }
+                }
+            }
+        });
+    }
+
+    fn sound_tab(&mut self, ui: &mut egui::Ui) {
+        let Some(ti) = self.selected.filter(|i| *i < self.doc.song().tracks.len()) else {
+            ui.label(RichText::new("Select a track to edit its sound.").color(TEXT_DIM));
+            return;
+        };
+        let song = self.doc.song();
+        let tr = &song.tracks[ti];
+        let current = tr.instrument;
+        theme::section(ui, &format!("Track {}: {}", ti + 1, tr.name));
+        let label = match current.and_then(|id| song.instrument(id)) {
+            Some(i) => format!("{}  ·  {}", i.name, i.chip().map(chips::presets::chip_display_name).unwrap_or(if i.get("midi").is_some() { "MIDI out" } else { "SoundFont" })),
+            None if tr.is_percussion() => "GM drum kit".to_string(),
+            None => format!("GM {}", score::notes::gm_name(tr.program)),
+        };
+        let mut pick: Option<Option<u32>> = None;
+        let mut add: Option<(String, Vec<(String, String)>)> = None;
+        ui.horizontal(|ui| {
+            egui::ComboBox::from_id_salt("track_sound").selected_text(label).width(200.0).show_ui(ui, |ui| {
+                if ui.selectable_label(current.is_none(), "General MIDI (track program)").clicked() {
+                    pick = Some(None);
+                }
+                for i in &song.instruments {
+                    if ui.selectable_label(current == Some(i.id), format!("{}  ·  {}", i.name, i.chip().map(chips::presets::chip_display_name).unwrap_or("SoundFont / MIDI"))).clicked() {
+                        pick = Some(Some(i.id));
+                    }
+                }
+            });
+            ui.menu_button("+ New sound", |ui| {
+                for chip in chips::presets::CHIPS {
+                    ui.menu_button(chips::presets::chip_display_name(chip), |ui| {
+                        for (name, params) in chips::presets::templates(chip) {
+                            if ui.button(name).clicked() {
+                                add = Some((name.to_lowercase(), params.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()));
+                                ui.close();
+                            }
+                        }
+                    });
+                }
+                ui.menu_button("General MIDI (SoundFont)", |ui| {
+                    for (name, program) in [("Square lead", 80), ("Saw lead", 81), ("Synth bass", 38), ("Strings", 48), ("Piano", 0), ("Organ", 16), ("Brass", 61), ("Drum kit", 255)] {
+                        if ui.button(name).clicked() {
+                            let params: Vec<(String, String)> = if program == 255 { vec![("sf2".into(), "gm".into()), ("bank".into(), "128".into()), ("program".into(), "0".into())] } else { vec![("sf2".into(), "gm".into()), ("program".into(), program.to_string())] };
+                            add = Some((name.to_lowercase(), params));
+                            ui.close();
+                        }
+                    }
+                });
+                if ui.button("MIDI out (hardware synth)").clicked() {
+                    add = Some(("midi out".into(), vec![("midi".into(), "out".into()), ("channel".into(), tr.channel.to_string()), ("program".into(), tr.program.to_string())]));
+                    ui.close();
+                }
+                ui.separator();
+                ui.menu_button("My presets", |ui| {
+                    if !self.editor.presets_loaded {
+                        self.editor.presets = crate::library::list_presets();
+                        self.editor.presets_loaded = true;
+                    }
+                    if self.editor.presets.is_empty() {
+                        ui.label(RichText::new("none saved yet (Save preset in the editor)").small().color(TEXT_DIM));
+                    }
+                    let mut del: Option<String> = None;
+                    for (name, params) in self.editor.presets.clone() {
+                        ui.horizontal(|ui| {
+                            if ui.button(&name).clicked() {
+                                add = Some((name.clone(), params.clone()));
+                                ui.close();
+                            }
+                            if ui.small_button("x").on_hover_text("Delete preset").clicked() {
+                                del = Some(name.clone());
+                            }
+                        });
+                    }
+                    if let Some(n) = del {
+                        let _ = crate::library::delete_preset(&n);
+                        self.editor.presets_loaded = false;
+                    }
+                });
+            });
+        });
+        if current.is_none() && !tr.is_percussion() {
+            let mut prog = tr.program;
+            ui.horizontal(|ui| {
+                ui.label("Program");
+                egui::ComboBox::from_id_salt("gm_prog").selected_text(score::notes::gm_name(prog)).width(200.0).show_ui(ui, |ui| {
+                    for p in 0..128u8 {
+                        ui.selectable_value(&mut prog, p, format!("{p:3} {}", score::notes::gm_name(p)));
+                    }
+                });
+            });
+            if prog != tr.program {
+                self.doc.edit("set program", |s| s.tracks[ti].program = prog);
+            }
+        }
+        if let Some(p) = pick {
+            self.doc.edit("set track sound", |s| s.tracks[ti].instrument = p);
+        }
+        if let Some((name, params)) = add {
+            let id = self.doc.song().next_instrument_id();
+            let inst = Instrument { id, name: name.clone(), params };
+            self.doc.edit(format!("add sound {name}"), |s| {
+                s.instruments.push(inst);
+                s.tracks[ti].instrument = Some(id);
+            });
+        }
+        ui.add_space(6.0);
+        if let Some(id) = self.doc.song().tracks[ti].instrument {
+            theme::section(ui, "Instrument");
+            crate::inst_editor::instrument_editor(ui, self, id);
+            ui.add_space(8.0);
+            let used_by: Vec<String> = self.doc.song().tracks.iter().filter(|t| t.instrument == Some(id)).map(|t| t.name.clone()).collect();
+            ui.label(RichText::new(format!("Used by: {}", used_by.join(", "))).small().color(TEXT_DIM));
+            ui.horizontal(|ui| {
+                if ui.button("Duplicate sound").on_hover_text("Copy so this track can be tweaked independently").clicked() {
+                    let src = self.doc.song().instrument(id).cloned().unwrap();
+                    let nid = self.doc.song().next_instrument_id();
+                    self.doc.edit("duplicate sound", |s| {
+                        s.instruments.push(Instrument { id: nid, name: format!("{} copy", src.name), params: src.params.clone() });
+                        s.tracks[ti].instrument = Some(nid);
+                    });
+                }
+                if used_by.len() <= 1 && ui.button(RichText::new("Remove sound").color(REC)).clicked() {
+                    self.doc.edit("remove sound", |s| {
+                        s.instruments.retain(|i| i.id != id);
+                        s.tracks[ti].instrument = None;
+                    });
+                }
+            });
+        }
+        ui.add_space(8.0);
+        ui.collapsing("All sounds in this song", |ui| {
+            let list: Vec<(u32, String, String)> = self.doc.song().instruments.iter().map(|i| (i.id, i.name.clone(), i.chip().map(chips::presets::chip_display_name).unwrap_or("SoundFont / MIDI").to_string())).collect();
+            for (id, name, kind) in list {
+                ui.horizontal(|ui| {
+                    ui.label(format!("{id}  {name}  ·  {kind}"));
+                    if ui.small_button("use").clicked() {
+                        self.doc.edit("set track sound", |s| s.tracks[ti].instrument = Some(id));
+                    }
+                });
+            }
+        });
+    }
+
+    fn song_tab(&mut self, ui: &mut egui::Ui) {
+        theme::section(ui, "Song");
+        let mut title = self.doc.song().title.clone();
+        ui.horizontal(|ui| {
+            ui.label("Title");
+            if ui.add(egui::TextEdit::singleline(&mut title).desired_width(200.0)).changed() {
+                self.doc.edit_coalesced("title", |s| s.title = title.clone());
+            }
+        });
+        let mut swing = self.doc.song().swing;
+        if ui.add(egui::Slider::new(&mut swing, 0.0..=100.0).text("swing % (file)")).changed() {
+            self.doc.edit_coalesced("swing", |s| s.swing = swing);
+        }
+        let preset = self.doc.song().preset.clone();
+        ui.horizontal(|ui| {
+            ui.label("Default chip for new sounds");
+            let mut p = preset.clone();
+            egui::ComboBox::from_id_salt("preset").selected_text(chips::presets::chip_display_name(&p)).show_ui(ui, |ui| {
+                for c in ["gm", "nes", "gameboy", "c64", "atari"] {
+                    ui.selectable_value(&mut p, c.to_string(), chips::presets::chip_display_name(c));
+                }
+            });
+            if p != preset {
+                self.doc.edit("preset", |s| s.preset = p);
+            }
+        });
+        let mut strict = matches!(score::attr(&self.doc.song().extra_header, "strict"), Some("1"));
+        if ui.checkbox(&mut strict, "Strict chip limits (never spawn extra chip units)").changed() {
+            self.doc.edit("strict", |s| {
+                if strict {
+                    score::set_attr(&mut s.extra_header, "strict", "1");
+                } else {
+                    s.extra_header.retain(|(k, _)| k != "strict");
+                }
+            });
+        }
+        if let Some(p) = &self.doc.path {
+            ui.label(RichText::new(p.display().to_string()).small().color(TEXT_DIM));
+        }
+
+        theme::section(ui, "Output");
+        ui.horizontal(|ui| {
+            ui.label("MIDI out");
+            let open = self.midi_out.as_ref().map(|m| m.name.clone());
+            let ports = self.midi_ports.clone();
+            let mut action: Option<Option<String>> = None;
+            egui::ComboBox::from_id_salt("midi_port").selected_text(open.clone().unwrap_or_else(|| "none".into())).width(200.0).show_ui(ui, |ui| {
+                if ui.selectable_label(open.is_none(), "none").clicked() {
+                    action = Some(None);
+                }
+                for p in &ports {
+                    if ui.selectable_label(open.as_deref() == Some(p.as_str()), p).clicked() {
+                        action = Some(Some(p.clone()));
+                    }
+                }
+            });
+            if ui.small_button("⟳").on_hover_text("Rescan ports").clicked() {
+                self.midi_ports = crate::midi::list_ports();
+            }
+            match action {
+                Some(Some(p)) => self.open_midi_port(&p),
+                Some(None) => self.close_midi_port(),
+                None => {}
+            }
+        });
+        if self.midi_out.is_some() {
+            let mut all = self.gm_to_midi;
+            if ui.checkbox(&mut all, "Play General MIDI tracks on the MIDI output").changed() {
+                self.gm_to_midi = all;
+                self.handle.send(Command::SetGmToMidi(all));
+            }
+        }
+        ui.label(RichText::new(format!("SoundFont: {}", self.sf2_name)).small().color(TEXT_DIM));
+        let st = &self.handle.status;
+        ui.label(RichText::new(format!("Audio: {} Hz, {} frames, load {}%", st.sample_rate.load(Ordering::Relaxed), st.buffer_frames.load(Ordering::Relaxed), st.load_pct.load(Ordering::Relaxed))).small().color(TEXT_DIM));
+
+        theme::section(ui, "Chips in use");
+        let mut any = false;
+        for (i, chip) in chips::presets::CHIPS.iter().enumerate() {
+            let units = st.chip_units[i].load(Ordering::Relaxed);
+            if units == 0 {
+                continue;
+            }
+            any = true;
+            let voices = st.chip_voices[i].load(Ordering::Relaxed);
+            let text = format!("{}: {voices} voices · {units} unit{}", chips::presets::chip_display_name(chip), if units == 1 { "" } else { "s" });
+            if units > 1 {
+                ui.label(RichText::new(format!("{text}  (exceeds one real chip)")).color(theme::WARN));
+            } else {
+                ui.label(text);
+            }
+        }
+        if !any {
+            ui.label(RichText::new("no chip voices in use").small().color(TEXT_DIM));
+        }
+
+        theme::section(ui, "Agent (MCP)");
+        if self.uist.mcp_url.is_empty() {
+            ui.label(RichText::new("server not running (started without --no-mcp)").small().color(TEXT_DIM));
+        } else {
+            ui.label(RichText::new(&self.uist.mcp_url).monospace().small());
+            ui.label(RichText::new("claude mcp add --transport http chipsmith <url>").small().color(TEXT_DIM));
+        }
+
+        theme::section(ui, "History");
+        let labels: Vec<String> = self.doc.undo_labels().take(12).map(str::to_string).collect();
+        if labels.is_empty() {
+            ui.label(RichText::new("no edits yet").small().color(TEXT_DIM));
+        }
+        for l in labels {
+            ui.label(RichText::new(l).small());
+        }
+    }
+
+    fn help_window(&mut self, ctx: &egui::Context) {
+        if self.uist.show_help {
+            let mut open = true;
+            egui::Window::new("Keyboard shortcuts").open(&mut open).collapsible(false).resizable(false).show(ctx, |ui| {
+                egui::Grid::new("help").num_columns(2).spacing([24.0, 4.0]).show(ui, |ui| {
+                    for (k, d) in [
+                        ("Space", "play / stop"),
+                        ("Ctrl+R", "record over the loop (1-bar count-in)"),
+                        ("Home", "to start"),
+                        ("Ctrl+L", "loop on/off"),
+                        ("Ctrl+M", "metronome"),
+                        ("Z … /  and  Q … ]", "play notes (two rows, from C3 and C4)"),
+                        ("PageUp / PageDown", "octave up / down"),
+                        ("F2 / F3", "key velocity down / up"),
+                        ("Ctrl+K", "scale lock (keys snap to the song key)"),
+                        ("Ctrl+H", "chord mode (one key = diatonic triad)"),
+                        ("Tab", "piano roll / pattern grid"),
+                        ("Click", "roll: add a note on the selected track"),
+                        ("Drag / edge drag", "roll: move / resize selected notes"),
+                        ("Right-click", "roll: delete a note"),
+                        ("Shift+click", "roll: add to selection"),
+                        ("Arrows", "roll: nudge selection · grid: move cursor"),
+                        ("Delete", "delete selection / clear grid cell"),
+                        ("Ctrl+A", "select all notes of the track"),
+                        ("Ctrl+Z / Ctrl+Y", "undo / redo"),
+                        ("Ctrl+S", "save"),
+                        ("Wheel / Shift+wheel / Ctrl+wheel", "roll: scroll pitch / scroll time / zoom"),
+                        ("Ctrl+= / Ctrl+- / Ctrl+0", "UI scale"),
+                        ("Esc", "all notes off"),
+                        ("F1", "this window"),
+                    ] {
+                        ui.label(RichText::new(k).monospace().color(ACCENT));
+                        ui.label(d);
+                        ui.end_row();
+                    }
+                });
+            });
+            self.uist.show_help = open;
+        }
+        if self.uist.about {
+            let mut open = true;
+            egui::Window::new("About").open(&mut open).collapsible(false).resizable(false).show(ctx, |ui| {
+                ui.heading("Chipsmith");
+                ui.label("Retro music maker: NES, Game Boy, C64 SID and Atari POKEY chips, SoundFont instruments, smart assist, MCP for coding agents.");
+                ui.label(RichText::new(format!("version {}", env!("CARGO_PKG_VERSION"))).small().color(TEXT_DIM));
+                ui.hyperlink("https://github.com/carlosbravoa/chipsmith");
+            });
+            self.uist.about = open;
+        }
+    }
+
+    fn template_dialog(&mut self, ctx: &egui::Context) {
+        let Some((mut name, mut notes)) = self.uist.template_dialog.clone() else { return };
+        let mut close = false;
+        egui::Window::new("Save as template").collapsible(false).resizable(false).show(ctx, |ui| {
+            ui.label("Keeps the instruments and the track layout for File > New from template.");
+            ui.horizontal(|ui| {
+                ui.label("Name");
+                ui.text_edit_singleline(&mut name);
+            });
+            ui.checkbox(&mut notes, "Include notes and sections");
+            ui.horizontal(|ui| {
+                if ui.button("Save").clicked() && !name.trim().is_empty() {
+                    match crate::library::save_template(name.trim(), self.doc.song(), notes) {
+                        Ok(p) => self.status_line = format!("Template saved: {}", p.display()),
+                        Err(e) => self.status_line = format!("Template failed: {e}"),
+                    }
+                    self.uist.templates.clear();
+                    close = true;
+                }
+                if ui.button("Cancel").clicked() {
+                    close = true;
+                }
+            });
+        });
+        self.uist.template_dialog = if close { None } else { Some((name, notes)) };
+    }
+}
