@@ -405,6 +405,7 @@ impl App {
                         ui.selectable_value(&mut self.quant, q, l);
                     }
                 });
+                ui.toggle_value(&mut self.step_record, "Step").on_hover_text("Ctrl+E: while stopped, keys write notes at the playhead and advance by the grid");
                 ui.toggle_value(&mut self.scale_lock, "Scale").on_hover_text("Ctrl+K: keys snap to the song key");
                 ui.toggle_value(&mut self.chord_mode, "Chord").on_hover_text("Ctrl+H: one key plays a diatonic triad");
                 ui.separator();
@@ -569,6 +570,28 @@ impl App {
                                 for (i, v) in changes {
                                     if let Some(n) = s.tracks[ti].notes.get_mut(i) {
                                         n.vel = v;
+                                    }
+                                }
+                            });
+                        }
+                    }
+                    RollAction::SetEffect { key, value } => {
+                        if let Some(ti) = self.selected {
+                            let sel = self.roll.selection.clone();
+                            let label = match &value {
+                                Some(v) => format!("set {key}={v}"),
+                                None if key == "*" => "clear effects".to_string(),
+                                None => format!("clear {key}"),
+                            };
+                            self.doc.edit(label, |s| {
+                                for (i, n) in s.tracks[ti].notes.iter_mut().enumerate() {
+                                    if !sel.contains(&i) {
+                                        continue;
+                                    }
+                                    match (&key[..], &value) {
+                                        ("*", _) => n.effects.clear(),
+                                        (k, Some(v)) => score::set_attr(&mut n.effects, k, v.clone()),
+                                        (k, None) => n.effects.retain(|(ek, _)| ek != k),
                                     }
                                 }
                             });
@@ -927,7 +950,10 @@ impl App {
                         ("Tab", "piano roll / pattern grid"),
                         ("Click", "roll: add a note on the selected track"),
                         ("Drag / edge drag", "roll: move / resize selected notes"),
-                        ("Right-click", "roll: delete a note"),
+                        ("Right-click", "roll: note menu (delete, arpeggio, slide, duty, vibrato)"),
+                        ("Ctrl+E", "step record: keys write at the playhead and advance"),
+                        ("Ctrl+Shift+L", "loop the bars of the selection"),
+                        ("Ctrl+D", "duplicate the selection one phrase later"),
                         ("Shift+click", "roll: add to selection"),
                         ("Arrows", "roll: nudge selection · grid: move cursor"),
                         ("Delete", "delete selection / clear grid cell"),

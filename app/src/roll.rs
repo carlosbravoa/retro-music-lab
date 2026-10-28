@@ -17,6 +17,8 @@ pub struct RollView {
     /// Active loop range, drawn in the header.
     pub loop_range: Option<(Tick, Tick)>,
     drag: Option<Drag>,
+    /// Note under the last right-click (for the context menu).
+    ctx_note: Option<usize>,
 }
 
 #[derive(Clone, Copy)]
@@ -36,7 +38,7 @@ struct Drag {
 
 impl Default for RollView {
     fn default() -> Self {
-        RollView { px_per_beat: 48.0, row_h: 10.0, scroll_x: 0.0, scroll_pitch: 84.0, follow: true, selection: HashSet::new(), loop_range: None, drag: None }
+        RollView { px_per_beat: 48.0, row_h: 10.0, scroll_x: 0.0, scroll_pitch: 84.0, follow: true, selection: HashSet::new(), loop_range: None, drag: None, ctx_note: None }
     }
 }
 
@@ -58,6 +60,8 @@ pub enum RollAction {
     DeleteNote(usize),
     /// (note index, new velocity) pairs from the velocity lane.
     SetVelocity(Vec<(usize, u8)>),
+    /// Set (Some) or clear (None) an effect on the selection.
+    SetEffect { key: String, value: Option<String> },
 }
 
 fn is_black(p: u8) -> bool {
@@ -191,12 +195,96 @@ impl RollView {
             }
         }
         if resp.secondary_clicked() {
+            self.ctx_note = None;
             if let Some(pos) = resp.interact_pointer_pos() {
                 if pos.x >= grid.min.x && pos.y < lane.min.y {
                     if let Some((i, _)) = note_at(pos) {
-                        action = RollAction::DeleteNote(i);
+                        self.ctx_note = Some(i);
+                        if !self.selection.contains(&i) {
+                            self.selection.clear();
+                            self.selection.insert(i);
+                        }
                     }
                 }
+            }
+        }
+        if self.ctx_note.is_some() {
+            let mut close = false;
+            resp.context_menu(|ui| {
+                ui.label(egui::RichText::new(format!("{} note{}", self.selection.len(), if self.selection.len() == 1 { "" } else { "s" })).small().weak());
+                if ui.button("Delete").clicked() {
+                    if let Some(i) = self.ctx_note {
+                        action = RollAction::DeleteNote(i);
+                    }
+                    close = true;
+                    ui.close();
+                }
+                ui.separator();
+                ui.label(egui::RichText::new("Chip effects").small().weak());
+                ui.menu_button("Arpeggio", |ui| {
+                    for (l, v) in [("major 0,4,7", "0,4,7"), ("minor 0,3,7", "0,3,7"), ("octave 0,12", "0,12"), ("sus4 0,5,7", "0,5,7"), ("power 0,7", "0,7")] {
+                        if ui.button(l).clicked() {
+                            action = RollAction::SetEffect { key: "arp".into(), value: Some(v.into()) };
+                            close = true;
+                            ui.close();
+                        }
+                    }
+                    if ui.button("off").clicked() {
+                        action = RollAction::SetEffect { key: "arp".into(), value: None };
+                        close = true;
+                        ui.close();
+                    }
+                });
+                ui.menu_button("Slide", |ui| {
+                    for v in ["+2", "+5", "+12", "-2", "-5", "-12"] {
+                        if ui.button(format!("{v} semitones")).clicked() {
+                            action = RollAction::SetEffect { key: "slide".into(), value: Some(v.into()) };
+                            close = true;
+                            ui.close();
+                        }
+                    }
+                    if ui.button("off").clicked() {
+                        action = RollAction::SetEffect { key: "slide".into(), value: None };
+                        close = true;
+                        ui.close();
+                    }
+                });
+                ui.menu_button("Duty", |ui| {
+                    for v in ["12", "25", "50", "75"] {
+                        if ui.button(format!("{v} %")).clicked() {
+                            action = RollAction::SetEffect { key: "duty".into(), value: Some(v.into()) };
+                            close = true;
+                            ui.close();
+                        }
+                    }
+                    if ui.button("instrument default").clicked() {
+                        action = RollAction::SetEffect { key: "duty".into(), value: None };
+                        close = true;
+                        ui.close();
+                    }
+                });
+                ui.menu_button("Vibrato", |ui| {
+                    for (l, v) in [("light 5/0.15", "5/0.15"), ("medium 6/0.3", "6/0.3"), ("wide 5/0.6", "5/0.6"), ("delayed 5/0.3/0.3", "5/0.3/0.3")] {
+                        if ui.button(l).clicked() {
+                            action = RollAction::SetEffect { key: "vib".into(), value: Some(v.into()) };
+                            close = true;
+                            ui.close();
+                        }
+                    }
+                    if ui.button("off").clicked() {
+                        action = RollAction::SetEffect { key: "vib".into(), value: None };
+                        close = true;
+                        ui.close();
+                    }
+                });
+                if ui.button("Clear all effects").clicked() {
+                    action = RollAction::SetEffect { key: "*".into(), value: None };
+                    close = true;
+                    ui.close();
+                }
+            });
+            if close {
+                self.ctx_note = None;
             }
         }
         // --- mouse: click
@@ -333,6 +421,7 @@ impl RollView {
         let vis_hi = self.scroll_x + visible_ticks;
         let drag = self.drag;
         let draw_note = |n: &Note, color: Color32, offset: Option<(i64, i32, bool)>| {
+            let has_fx = !n.effects.is_empty();
             let (mut s, mut e, mut p) = (n.start as i64, n.end() as i64, n.pitch as i32);
             if let Some((dt, dp, resize)) = offset {
                 if resize {
@@ -352,6 +441,9 @@ impl RollView {
             let r = Rect::from_min_max(Pos2::new(x0, y + 1.0), Pos2::new(x1 - 1.0, y + row_h - 1.0)).intersect(grid);
             if r.is_positive() {
                 painter.rect_filled(r, CornerRadius::same(1), color);
+                if has_fx && r.width() > 6.0 {
+                    painter.circle_filled(Pos2::new(r.max.x - 3.0, r.center().y), 1.6, Color32::from_gray(20));
+                }
             }
         };
         for (ti, tr) in song.tracks.iter().enumerate() {

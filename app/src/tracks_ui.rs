@@ -16,6 +16,7 @@ pub fn track_list(ui: &mut egui::Ui, app: &mut App) {
     let mut toggle_mute: Option<usize> = None;
     let mut toggle_solo: Option<usize> = None;
     let mut set_vol: Option<(usize, f32)> = None;
+    let mut set_pan: Option<(usize, f32)> = None;
     let mut rename_commit: Option<(usize, String)> = None;
     let mut remove: Option<usize> = None;
     let mut move_track: Option<(usize, i32)> = None;
@@ -28,6 +29,8 @@ pub fn track_list(ui: &mut egui::Ui, app: &mut App) {
             let muted = matches!(score::attr(&tr.attrs, "mute"), Some("1"));
             let solo = matches!(score::attr(&tr.attrs, "solo"), Some("1"));
             let vol = engine::track_gain(tr) * 100.0;
+            let pan = engine::track_pan(tr) * 100.0;
+            let pannable = song.instrument_for_track(tr).map(|i| i.chip().is_none()).unwrap_or(true);
             let inst = match song.instrument_for_track(tr) {
                 Some(ins) => format!("{} · {}", ins.name, ins.chip().map(chips::presets::chip_display_name).unwrap_or(if ins.get("midi").is_some() { "MIDI out" } else { "SoundFont" })),
                 None if tr.is_percussion() => "GM drums".to_string(),
@@ -76,12 +79,24 @@ pub fn track_list(ui: &mut egui::Ui, app: &mut App) {
                         ui.horizontal(|ui| {
                             ui.label(RichText::new(format!("{inst} · {notes}")).small().color(TEXT_DIM));
                         });
-                        let mut v = vol;
-                        let slider = ui.add(egui::Slider::new(&mut v, 0.0..=150.0).show_value(false).trailing_fill(true));
-                        if slider.changed() {
-                            set_vol = Some((i, v));
-                        }
-                        slider.on_hover_text(format!("Volume {vol:.0} %"));
+                        ui.horizontal(|ui| {
+                            let mut v = vol;
+                            ui.spacing_mut().slider_width = if pannable { 90.0 } else { 150.0 };
+                            let slider = ui.add(egui::Slider::new(&mut v, 0.0..=150.0).show_value(false).trailing_fill(true));
+                            if slider.changed() {
+                                set_vol = Some((i, v));
+                            }
+                            slider.on_hover_text(format!("Volume {vol:.0} %"));
+                            if pannable {
+                                let mut p = pan;
+                                ui.spacing_mut().slider_width = 50.0;
+                                let ps = ui.add(egui::Slider::new(&mut p, -100.0..=100.0).show_value(false));
+                                if ps.changed() {
+                                    set_pan = Some((i, p));
+                                }
+                                ps.on_hover_text(format!("Pan {pan:+.0} (GM / MIDI tracks)"));
+                            }
+                        });
                     });
                 });
             });
@@ -160,6 +175,15 @@ pub fn track_list(ui: &mut egui::Ui, app: &mut App) {
                 s.tracks[i].attrs.retain(|(k, _)| k != "vol");
             } else {
                 score::set_attr(&mut s.tracks[i].attrs, "vol", format!("{v:.0}"));
+            }
+        });
+    }
+    if let Some((i, v)) = set_pan {
+        app.doc.edit_coalesced("track pan", |s| {
+            if v.abs() < 1.0 {
+                s.tracks[i].attrs.retain(|(k, _)| k != "pan");
+            } else {
+                score::set_attr(&mut s.tracks[i].attrs, "pan", format!("{v:.0}"));
             }
         });
     }

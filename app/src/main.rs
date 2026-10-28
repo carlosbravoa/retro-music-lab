@@ -102,6 +102,7 @@ pub struct App {
     pub metronome: bool,
     pub scale_lock: bool,
     pub chord_mode: bool,
+    pub step_record: bool,
     pub quant: Quant,
     pub recording: bool,
     /// Notes recorded in the current pass, not yet committed.
@@ -148,6 +149,7 @@ impl App {
             metronome: false,
             scale_lock: false,
             chord_mode: false,
+            step_record: false,
             quant: Quant { div: 4, triplet: false },
             recording: false,
             take: Vec::new(),
@@ -377,6 +379,22 @@ impl App {
                 self.pending.insert(p, (pos, vel));
             }
         }
+        if self.view == View::Roll && self.step_record && !self.handle.status.is_playing() {
+            if let Some(ti) = self.selected {
+                let step = self.quant.ticks();
+                let tick = pos / step * step;
+                let dur = step;
+                self.doc.edit("step note", |s| {
+                    let t = &mut s.tracks[ti];
+                    t.notes.retain(|n| !(n.start == tick && pitches.contains(&n.pitch)));
+                    for &p in &pitches {
+                        t.notes.push(Note::new(tick, dur, p, vel));
+                    }
+                });
+                self.handle.send(Command::Seek(tick + step));
+                self.roll.follow = true;
+            }
+        }
         if self.view == View::Grid {
             let step = self.quant.ticks();
             let row = self.grid.row;
@@ -564,6 +582,10 @@ impl App {
             }
             Some(Keycode::K) if ctrl => {
                 self.scale_lock = !self.scale_lock;
+                return;
+            }
+            Some(Keycode::E) if ctrl => {
+                self.step_record = !self.step_record;
                 return;
             }
             Some(Keycode::H) if ctrl => {
@@ -1031,6 +1053,26 @@ mod tests {
         assert!(app.doc.song().tracks[3].name.contains("counter"));
         assert!(!app.doc.song().tracks[3].notes.is_empty());
         assert_eq!(app.doc.song().tracks[3].instrument, Some(0));
+    }
+
+    #[test]
+    fn step_record_writes_at_playhead() {
+        let (_eng, handle) = engine::create(48000, 256, None);
+        let mut app = App::new(handle, "none".into());
+        app.load_song(engine::presets::new_song("gm"), None, String::new());
+        app.selected = Some(0);
+        app.step_record = true;
+        app.note_down(Scancode::Q);
+        app.note_up(Scancode::Q);
+        app.note_down(Scancode::W);
+        app.note_up(Scancode::W);
+        let t = &app.doc.song().tracks[0];
+        assert_eq!(t.notes.len(), 2);
+        assert_eq!(t.notes[0].start, 0);
+        assert_eq!(t.notes[0].pitch, 60);
+        // the second note lands one grid step later only once the engine has processed the seek;
+        // without an audio thread the playhead stays at 0, so both share the start but differ in pitch
+        assert_eq!(t.notes[1].pitch, 62);
     }
 
     #[test]
