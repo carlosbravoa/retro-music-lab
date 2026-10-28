@@ -21,6 +21,8 @@ pub enum Command {
     SetMetronome(bool),
     Seek(Tick),
     SetLoop(Option<(Tick, Tick)>),
+    /// Keep playing past the end of the song (linear recording).
+    FreeRun(bool),
     SetSong(Arc<Playable>),
     SetMute(u16, bool),
     /// Live note from the keyboard, routed like notes of `track`.
@@ -93,6 +95,7 @@ pub struct Sequencer {
     last_click_beat: i64,
     click: Click,
     loop_wraps: u32,
+    free_run: bool,
 }
 
 /// A tiny synthesized metronome click (decaying sine).
@@ -131,7 +134,7 @@ impl Click {
 
 impl Sequencer {
     fn new(sample_rate: u32) -> Self {
-        Sequencer { playable: None, playing: false, pos: 0.0, next_event: 0, looping: None, mutes: Vec::new(), active: Vec::with_capacity(256), sample_rate: sample_rate as f64, metronome: false, countin: 0.0, countin_total: 0.0, last_click_beat: i64::MIN, click: Click::default(), loop_wraps: 0 }
+        Sequencer { playable: None, playing: false, pos: 0.0, next_event: 0, looping: None, mutes: Vec::new(), active: Vec::with_capacity(256), sample_rate: sample_rate as f64, metronome: false, countin: 0.0, countin_total: 0.0, last_click_beat: i64::MIN, click: Click::default(), loop_wraps: 0, free_run: false }
     }
 
     fn set_song(&mut self, p: Arc<Playable>, synths: &mut Synths) {
@@ -319,7 +322,7 @@ impl Sequencer {
                     self.pos = boundary.max(self.pos + 1e-9);
                 }
             }
-            if self.looping.is_none() && self.next_event >= p.events.len() && self.active.is_empty() {
+            if self.looping.is_none() && !self.free_run && self.next_event >= p.events.len() && self.active.is_empty() {
                 let tail = p.end_tick as f64 + p.song.ticks_per_bar() as f64;
                 if self.pos > tail {
                     self.playing = false;
@@ -469,6 +472,7 @@ impl AudioEngine {
             }
             Command::Seek(t) => self.seq.seek(t, &mut self.synths),
             Command::SetLoop(l) => self.seq.looping = l,
+            Command::FreeRun(on) => self.seq.free_run = on,
             Command::SetSong(p) => self.seq.set_song(p, &mut self.synths),
             Command::SetMute(t, m) => {
                 if let Some(slot) = self.seq.mutes.get_mut(t as usize) {

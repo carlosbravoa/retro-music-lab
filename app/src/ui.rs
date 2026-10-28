@@ -358,7 +358,7 @@ impl App {
                     self.toggle_play();
                 }
                 let rec = ui.add(egui::Button::new(RichText::new("●").size(17.0).color(if self.recording { Color32::WHITE } else { REC })).min_size(Vec2::new(34.0, 30.0)).fill(if self.recording { REC } else { theme::PANEL_2 }));
-                if rec.on_hover_text("Record over the loop with a 1-bar count-in (Ctrl+R)").clicked() {
+                if rec.on_hover_text("Record the keyboard into the selected track after a 1-bar count-in (Ctrl+R). With Loop on, every pass adds notes").clicked() {
                     self.toggle_record();
                 }
                 let mut lp = self.looping;
@@ -681,7 +681,7 @@ impl App {
             }
             let _ = grid_w;
             if let Some(chip) = picked {
-                self.load_song(engine::presets::new_song(chip), None, format!("New {} song. Pick a track and play on the keyboard; Ctrl+R records.", chips::presets::chip_display_name(chip)));
+                self.load_song(engine::presets::new_song(chip), None, format!("New {} song: track 1 is selected. Play the keys (Z-M, Q-P), press ● or Ctrl+R to record.", chips::presets::chip_display_name(chip)));
             }
 
             ui.add_space(14.0);
@@ -1007,7 +1007,7 @@ impl App {
                 egui::Grid::new("help").num_columns(2).spacing([24.0, 4.0]).show(ui, |ui| {
                     for (k, d) in [
                         ("Space", "play / stop"),
-                        ("Ctrl+R", "record over the loop (1-bar count-in)"),
+                        ("Ctrl+R", "record into the selected track (1-bar count-in); with Loop on, every pass adds notes"),
                         ("Home", "to start"),
                         ("Ctrl+L", "loop on/off"),
                         ("Ctrl+M", "metronome"),

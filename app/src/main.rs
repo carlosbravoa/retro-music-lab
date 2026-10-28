@@ -274,7 +274,7 @@ impl App {
         }
         self.path_field = path.as_ref().map(|p| p.display().to_string()).unwrap_or_default();
         self.doc = Document::new(song, path);
-        self.selected = None;
+        self.selected = (!self.doc.song().tracks.is_empty()).then_some(0);
         self.roll.selection.clear();
         self.recording = false;
         self.take.clear();
@@ -313,36 +313,55 @@ impl App {
     pub fn stop(&mut self) {
         self.handle.send(Command::Stop);
         if self.recording {
-            self.finish_pending(self.handle.status.position());
-            self.commit_take("record");
-            self.recording = false;
+            self.end_recording();
         }
     }
 
+    /// Close held notes, commit the take, leave recording mode and report.
+    fn end_recording(&mut self) {
+        self.finish_pending(self.handle.status.position());
+        let n = self.commit_take("record");
+        self.recording = false;
+        self.handle.send(Command::FreeRun(false));
+        self.status_line = if n == 0 {
+            "Nothing recorded: play the keys (Z-M, Q-P rows) while the playhead runs, then press ● again".into()
+        } else {
+            format!("Recorded {n} notes into track {} (Ctrl+Z undoes)", self.selected.map(|i| i + 1).unwrap_or(1))
+        };
+    }
+
+    /// Record button / Ctrl+R. With the loop on, every pass over the loop is
+    /// added (overdub). Otherwise it records linearly from the playhead until
+    /// stopped, so an empty song just grows.
     pub fn toggle_record(&mut self) {
         if self.recording {
-            self.finish_pending(self.handle.status.position());
-            self.commit_take("record");
-            self.recording = false;
-            self.status_line = "Recording stopped".into();
+            self.end_recording();
+            return;
+        }
+        if self.doc.song().tracks.is_empty() {
+            self.status_line = "Add a track first (+ Add track)".into();
             return;
         }
         if self.selected.is_none() {
-            self.status_line = "Select a track to record into".into();
-            return;
+            self.selected = Some(0);
         }
         self.recording = true;
+        self.roll.follow = true;
         self.last_wraps = self.handle.status.loop_wraps.load(Ordering::Relaxed);
+        let track = self.selected.unwrap_or(0) + 1;
         if !self.handle.status.is_playing() {
-            if !self.looping {
-                self.looping = true;
-                self.apply_loop();
-            }
             let bar = self.doc.song().ticks_per_bar();
-            self.handle.send(Command::PlayCountIn(bar));
-            self.status_line = "Count-in... play on the keyboard, the loop records every pass (Ctrl+R stops)".into();
+            if self.looping {
+                self.handle.send(Command::PlayCountIn(bar));
+                self.status_line = format!("Count-in, then recording track {track} over the loop; every pass adds notes. ● or Space stops");
+            } else {
+                self.handle.send(Command::FreeRun(true));
+                self.handle.send(Command::PlayCountIn(bar));
+                self.status_line = format!("Count-in, then recording track {track} from the playhead. Play the keys; ● or Space stops");
+            }
         } else {
-            self.status_line = "Recording".into();
+            self.handle.send(Command::FreeRun(true));
+            self.status_line = format!("Recording track {track}");
         }
     }
 
@@ -453,11 +472,11 @@ impl App {
         }
     }
 
-    fn commit_take(&mut self, label: &str) {
+    fn commit_take(&mut self, label: &str) -> usize {
         if self.take.is_empty() {
-            return;
+            return 0;
         }
-        let Some(ti) = self.selected else { return };
+        let Some(ti) = self.selected else { return 0 };
         let notes = std::mem::take(&mut self.take);
         let n = notes.len();
         self.doc.edit(format!("{label} ({n} notes)"), |s| {
@@ -465,6 +484,7 @@ impl App {
                 t.notes.extend(notes);
             }
         });
+        n
     }
 
     /// Called every frame: commit a recording pass when the loop wraps.
@@ -480,9 +500,7 @@ impl App {
             self.commit_take("record pass");
         }
         if !self.handle.status.is_playing() {
-            self.finish_pending(self.handle.status.position());
-            self.commit_take("record");
-            self.recording = false;
+            self.end_recording();
         }
     }
 
@@ -874,8 +892,8 @@ fn main() -> Result<()> {
         let ratio = if ww > 0 { dw as f32 / ww as f32 } else { 1.0 };
         let mut want = ((cli.size.0 as f32 * pre_scale / ratio).round() as u32, (cli.size.1 as f32 * pre_scale / ratio).round() as u32);
         if let Ok(b) = video.display_usable_bounds(window.display_index().unwrap_or(0)) {
-            want.0 = want.0.min((b.width() as u32).saturating_sub(24).max(640));
-            want.1 = want.1.min((b.height() as u32).saturating_sub(72).max(400));
+            want.0 = want.0.min(b.width().saturating_sub(24).max(640));
+            want.1 = want.1.min(b.height().saturating_sub(72).max(400));
         }
         if want != (ww, wh) {
             let _ = window.set_size(want.0, want.1);
@@ -1021,6 +1039,8 @@ mod tests {
                 eng.render(&mut buf);
             }
         };
+        app.looping = true;
+        app.apply_loop();
         app.toggle_record();
         assert!(app.recording && app.looping);
         run(&mut eng, 48000 * 2); // 1 bar count-in at 120 bpm = 2 s
@@ -1055,6 +1075,44 @@ mod tests {
         assert_eq!(pitches, vec![50, 53, 57]);
         app.toggle_record();
         assert!(!app.recording);
+    }
+
+    /// Fresh song, no loop: recording runs past the (empty) end and commits on stop.
+    #[test]
+    fn records_linearly_without_a_loop() {
+        let (mut eng, handle) = engine::create(48000, 256, None);
+        let mut app = App::new(handle, "none".into());
+        app.load_song(engine::presets::new_song("gameboy"), None, String::new());
+        assert_eq!(app.selected, Some(0), "first track is selected after loading");
+        let mut buf = vec![0f32; 512];
+        let mut run = |eng: &mut engine::AudioEngine, frames: usize| {
+            for _ in 0..frames / 256 {
+                eng.render(&mut buf);
+            }
+        };
+        app.toggle_record();
+        assert!(app.recording && !app.looping);
+        run(&mut eng, 48000 * 2); // count-in
+        assert_eq!(app.handle.status.countin.load(Ordering::Relaxed), 0);
+        run(&mut eng, 48000 * 12); // 6 bars at 120 bpm, far past the empty song's end
+        assert!(app.handle.status.is_playing(), "free run keeps the transport going");
+        app.poll_recording();
+        assert!(app.recording);
+        app.note_down(Scancode::Q);
+        run(&mut eng, 24000);
+        app.note_up(Scancode::Q);
+        assert_eq!(app.take.len(), 1);
+        assert!(app.take[0].start >= 5 * 4 * PPQ as Tick, "note lands where it was played, bar 6+");
+        app.toggle_record();
+        assert!(!app.recording);
+        assert_eq!(app.doc.song().tracks[0].notes.len(), 1);
+        assert!(app.status_line.starts_with("Recorded 1 notes"));
+        // a second start and stop with nothing played says so
+        app.handle.send(Command::Stop);
+        run(&mut eng, 512);
+        app.toggle_record();
+        app.toggle_record();
+        assert!(app.status_line.starts_with("Nothing recorded"));
     }
 
     #[test]
