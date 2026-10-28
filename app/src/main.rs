@@ -1,6 +1,7 @@
 //! Chipsmith: retro music maker. SDL2 window, egui UI, audio callback into the
 //! engine. See SCOPE.md for the milestones.
 
+mod arrange_ui;
 mod assist_ui;
 mod bridge;
 mod grid;
@@ -83,6 +84,7 @@ pub struct App {
     /// Scancode -> sounding pitches (several in chord mode).
     held: HashMap<Scancode, Vec<u8>>,
     assist: assist_ui::AssistState,
+    arr: arrange_ui::ArrangeState,
     looping: bool,
     /// Loop range set by an agent or a section; None = whole song.
     loop_custom: Option<(Tick, Tick)>,
@@ -116,6 +118,7 @@ impl App {
             keymap: KeyMap::default(),
             held: HashMap::new(),
             assist: assist_ui::AssistState::default(),
+            arr: arrange_ui::ArrangeState::default(),
             looping: false,
             loop_custom: None,
             mcp_rx: None,
@@ -613,6 +616,10 @@ impl App {
             });
         });
 
+        egui::TopBottomPanel::top("arrangement").show(ctx, |ui| {
+            arrange_ui::arrangement_strip(ui, self);
+        });
+
         egui::TopBottomPanel::bottom("status").show(ctx, |ui| {
             ui.horizontal(|ui| {
                 ui.label(&self.status_line);
@@ -1039,6 +1046,26 @@ mod tests {
         assert!(app.doc.song().tracks[t].notes.iter().all(|n| n.start % (PPQ as Tick / 4) == 0));
         app.refresh_harmony();
         assert_eq!(app.assist.harmony.as_ref().unwrap().chords[0].roman, "i");
+    }
+
+    #[test]
+    fn arrangement_actions() {
+        let (_eng, handle) = engine::create(48000, 256, None);
+        let mut app = App::new(handle, "none".into());
+        app.load_song(engine::presets::demo_song("nes"), None, String::new());
+        app.select_section(1);
+        assert_eq!(app.assist.bars, (5, 8));
+        assert!(app.looping);
+        app.selected = Some(0);
+        let before = app.doc.song().tracks[0].notes.iter().filter(|n| n.start >= app.doc.song().tick_of_bar(5)).map(|n| n.pitch).collect::<Vec<_>>();
+        app.apply_variation(engine::arrange::Variation::Octave(1), "Octave up");
+        let after = app.doc.song().tracks[0].notes.iter().filter(|n| n.start >= app.doc.song().tick_of_bar(5)).map(|n| n.pitch).collect::<Vec<_>>();
+        assert_eq!(after.iter().map(|p| *p as i32).sum::<i32>(), before.iter().map(|p| *p as i32 + 12).sum::<i32>());
+        app.add_counter_line();
+        assert_eq!(app.doc.song().tracks.len(), 4);
+        assert!(app.doc.song().tracks[3].name.contains("counter"));
+        assert!(!app.doc.song().tracks[3].notes.is_empty());
+        assert_eq!(app.doc.song().tracks[3].instrument, Some(0));
     }
 
     #[test]
