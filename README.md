@@ -47,7 +47,7 @@ to standard MIDI. Full scope and milestones: `SCOPE.md`.
 Snap (strict confinement, bundles the FluidR3 GM SoundFont and fonts):
 
 ```sh
-snapcraft                      # builds chipsmith_<version>_amd64.snap with LXD
+snapcraft                      # builds chipsmith_<version>_amd64.snap with LXD (needs ~15 GB free)
 sudo snap install --dangerous chipsmith_*.snap
 sudo snap connect chipsmith:alsa          # for hardware MIDI out
 chipsmith
