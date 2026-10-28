@@ -336,6 +336,15 @@ impl App {
             });
         });
 
+        // ---------------------------------------------------------- welcome
+        if self.doc.song().tracks.is_empty() {
+            egui::TopBottomPanel::bottom("status").show(ctx, |ui| {
+                ui.label(RichText::new(&self.status_line).color(TEXT_DIM));
+            });
+            egui::CentralPanel::default().show(ctx, |ui| self.welcome(ui));
+            return;
+        }
+
         // ---------------------------------------------------------- transport
         egui::TopBottomPanel::top("transport").show(ctx, |ui| {
             ui.add_space(2.0);
@@ -506,9 +515,7 @@ impl App {
         });
 
         // ---------------------------------------------------------- centre
-        if self.doc.song().tracks.is_empty() {
-            egui::CentralPanel::default().show(ctx, |ui| self.welcome(ui));
-        } else {
+        {
         egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| match self.view {
             View::Roll => {
                 let mut extra: Vec<Note> = self.take.clone();
@@ -621,38 +628,86 @@ impl App {
     }
 
     fn welcome(&mut self, ui: &mut egui::Ui) {
-        ui.add_space(ui.available_height() * 0.18);
+        const CARD: Vec2 = Vec2::new(162.0, 86.0);
+        const GAP: f32 = 12.0;
+        let chips: [(&str, &str, Color32); 5] = [
+            ("nes", "2 pulse · triangle · noise", theme::TRACK_COLORS[0]),
+            ("gameboy", "2 pulse · wave · noise", theme::TRACK_COLORS[2]),
+            ("c64", "3 voices · filter", theme::TRACK_COLORS[3]),
+            ("atari", "4 channels · distortion", theme::TRACK_COLORS[1]),
+            ("gm", "SoundFont · 128 programs", theme::TRACK_COLORS[4]),
+        ];
+        let avail = ui.available_width();
+        let cols = (((avail - 32.0 + GAP) / (CARD.x + GAP)).floor() as usize).clamp(1, chips.len());
+        let rows = chips.len().div_ceil(cols);
+        let autosave = crate::library::autosave_path().filter(|p| p.is_file());
+        let recent: Vec<String> = self.settings.recent.iter().take(5).cloned().collect();
+        // rough content height so the block sits a little above centre
+        let content_h = 120.0 + rows as f32 * (CARD.y + GAP) + 60.0 + if autosave.is_some() { 30.0 } else { 0.0 } + if recent.is_empty() { 0.0 } else { 30.0 + 22.0 * recent.len() as f32 } + 40.0;
+        let top = ((ui.available_height() - content_h) * 0.4).max(16.0);
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+        ui.add_space(top);
         ui.vertical_centered(|ui| {
-            ui.label(RichText::new("Chipsmith").size(30.0).strong());
-            ui.label(RichText::new("Retro music, made easy. Pick a chip to start, or open a song.").color(TEXT_DIM));
-            ui.add_space(18.0);
-            ui.horizontal(|ui| {
-                ui.add_space((ui.available_width() - 5.0 * 128.0).max(0.0) / 2.0);
-                for chip in ["nes", "gameboy", "c64", "atari", "gm"] {
-                    let b = egui::Button::new(RichText::new(chips::presets::chip_display_name(chip)).size(15.0)).min_size(Vec2::new(120.0, 56.0));
-                    if ui.add(b).clicked() {
-                        self.load_song(engine::presets::new_song(chip), None, format!("New {} song. Pick a track and play on the keyboard; Ctrl+R records.", chips::presets::chip_display_name(chip)));
+            ui.label(RichText::new("Chipsmith").size(34.0).strong());
+            ui.add_space(2.0);
+            ui.label(RichText::new("Retro music, made easy.").size(15.0).color(TEXT_DIM));
+            ui.add_space(22.0);
+            ui.label(RichText::new("START A NEW SONG WITH").small().color(TEXT_DIM));
+            ui.add_space(8.0);
+
+            let grid_w = cols as f32 * CARD.x + (cols - 1) as f32 * GAP;
+            let mut picked: Option<&str> = None;
+            for row in chips.chunks(cols) {
+                let row_w = row.len() as f32 * CARD.x + (row.len() - 1) as f32 * GAP;
+                ui.horizontal(|ui| {
+                    ui.add_space((ui.available_width() - row_w).max(0.0) / 2.0);
+                    for (chip, sub, color) in row {
+                        let (rect, resp) = ui.allocate_exact_size(CARD, Sense::click());
+                        let p = ui.painter();
+                        let fill = if resp.hovered() { theme::PANEL_2 } else { theme::PANEL };
+                        p.rect_filled(rect, CornerRadius::same(8), fill);
+                        p.rect_stroke(rect, CornerRadius::same(8), Stroke::new(1.0_f32, if resp.hovered() { *color } else { theme::BORDER }), egui::StrokeKind::Inside);
+                        let bar = egui::Rect::from_min_size(rect.min + Vec2::new(14.0, 12.0), Vec2::new(26.0, 4.0));
+                        p.rect_filled(bar, CornerRadius::same(2), *color);
+                        p.text(rect.min + Vec2::new(14.0, 30.0), egui::Align2::LEFT_TOP, chips::presets::chip_display_name(chip), egui::FontId::proportional(16.0), theme::TEXT);
+                        p.text(rect.min + Vec2::new(14.0, 56.0), egui::Align2::LEFT_TOP, *sub, egui::FontId::proportional(11.5), TEXT_DIM);
+                        if resp.clicked() {
+                            picked = Some(chip);
+                        }
+                        ui.add_space(GAP - ui.spacing().item_spacing.x);
                     }
-                }
-            });
+                });
+                ui.add_space(GAP - ui.spacing().item_spacing.y);
+            }
+            let _ = grid_w;
+            if let Some(chip) = picked {
+                self.load_song(engine::presets::new_song(chip), None, format!("New {} song. Pick a track and play on the keyboard; Ctrl+R records.", chips::presets::chip_display_name(chip)));
+            }
+
             ui.add_space(14.0);
+            let btn = |t: &str| egui::Button::new(RichText::new(t).size(14.0)).min_size(Vec2::new(132.0, 34.0));
+            let row_w = 3.0 * 132.0 + 2.0 * GAP;
             ui.horizontal(|ui| {
-                ui.add_space((ui.available_width() - 3.0 * 128.0).max(0.0) / 2.0);
-                if ui.add(egui::Button::new("Hear a demo").min_size(Vec2::new(120.0, 34.0))).clicked() {
+                ui.add_space((ui.available_width() - row_w).max(0.0) / 2.0);
+                if ui.add(btn("▶ Hear a demo")).on_hover_text("Plays the NES demo song").clicked() {
                     self.load_song(engine::presets::demo_song("nes"), None, "Demo song for NES (2A03)".into());
                     self.handle.send(Command::Play);
                 }
-                if ui.add(egui::Button::new("Open…").min_size(Vec2::new(120.0, 34.0))).clicked() {
+                ui.add_space(GAP - ui.spacing().item_spacing.x);
+                if ui.add(btn("Open…")).on_hover_text("Open a .score or .mid file (Ctrl+O)").clicked() {
                     self.open_dialog();
                 }
-                if ui.add(egui::Button::new("Shortcuts (F1)").min_size(Vec2::new(120.0, 34.0))).clicked() {
+                ui.add_space(GAP - ui.spacing().item_spacing.x);
+                if ui.add(btn("Shortcuts (F1)")).clicked() {
                     self.uist.show_help = true;
                 }
             });
-            if let Some(p) = crate::library::autosave_path().filter(|p| p.is_file()) {
-                ui.add_space(14.0);
+
+            if let Some(p) = autosave {
+                ui.add_space(16.0);
                 let age = std::fs::metadata(&p).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).map(|d| d.as_secs() / 60).unwrap_or(0);
-                if ui.link(format!("Recover autosave ({age} min ago)")).clicked() {
+                let when = if age < 1 { "just now".to_string() } else if age < 60 { format!("{age} min ago") } else if age < 48 * 60 { format!("{} h ago", age / 60) } else { format!("{} days ago", age / 1440) };
+                if ui.link(RichText::new(format!("Recover unsaved work from {when}")).color(ACCENT)).clicked() {
                     match score::load_path(&p) {
                         Ok(song) => {
                             self.load_song(song, None, "Recovered the autosave; use Save as… to keep it".into());
@@ -662,16 +717,30 @@ impl App {
                     }
                 }
             }
-            if !self.settings.recent.is_empty() {
-                ui.add_space(18.0);
-                ui.label(RichText::new("Recent").small().color(TEXT_DIM));
-                let recent = self.settings.recent.clone();
-                for r in recent.iter().take(5) {
-                    if ui.link(r).clicked() {
-                        self.open(PathBuf::from(r));
-                    }
+
+            if !recent.is_empty() {
+                ui.add_space(22.0);
+                ui.label(RichText::new("RECENT").small().color(TEXT_DIM));
+                ui.add_space(4.0);
+                for r in &recent {
+                    let path = std::path::Path::new(r);
+                    let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| r.clone());
+                    let dir = path.parent().map(|d| d.to_string_lossy().to_string()).unwrap_or_default();
+                    ui.horizontal(|ui| {
+                        let w = 420.0_f32.min(ui.available_width());
+                        ui.add_space((ui.available_width() - w).max(0.0) / 2.0);
+                        if ui.link(RichText::new(&name).size(14.0)).on_hover_text(r).clicked() {
+                            self.open(PathBuf::from(r));
+                        }
+                        ui.label(RichText::new(dir).small().color(TEXT_DIM));
+                    });
                 }
             }
+
+            ui.add_space(28.0);
+            ui.label(RichText::new("Play with the computer keyboard (Z–M and Q–P rows), Space plays, Ctrl+R records, F1 lists every shortcut.").small().color(TEXT_DIM));
+            ui.add_space(16.0);
+        });
         });
     }
 
