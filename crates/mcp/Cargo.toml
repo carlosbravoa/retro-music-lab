@@ -1,0 +1,12 @@
+[package]
+name = "mcp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Chipsmith MCP server: lets a coding agent edit the open song"
+
+[dependencies]
+score = { workspace = true }
+anyhow = { workspace = true }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
