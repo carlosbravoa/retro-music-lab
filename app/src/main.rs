@@ -1,6 +1,7 @@
 //! Chipsmith: retro music maker. SDL2 window, egui UI, audio callback into the
 //! engine. See SCOPE.md for the milestones.
 
+mod bridge;
 mod grid;
 mod keys;
 mod panel;
@@ -38,7 +39,7 @@ impl AudioCallback for Callback {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum View {
+pub enum View {
     Roll,
     Grid,
 }
@@ -69,7 +70,7 @@ impl Quant {
     }
 }
 
-struct App {
+pub struct App {
     doc: Document,
     handle: EngineHandle,
     roll: RollView,
@@ -81,6 +82,9 @@ struct App {
     /// Scancode -> sounding pitches (several in chord mode).
     held: HashMap<Scancode, Vec<u8>>,
     looping: bool,
+    /// Loop range set by an agent or a section; None = whole song.
+    loop_custom: Option<(Tick, Tick)>,
+    mcp_rx: Option<std::sync::mpsc::Receiver<mcp::Call>>,
     metronome: bool,
     scale_lock: bool,
     chord_mode: bool,
@@ -110,6 +114,8 @@ impl App {
             keymap: KeyMap::default(),
             held: HashMap::new(),
             looping: false,
+            loop_custom: None,
+            mcp_rx: None,
             metronome: false,
             scale_lock: false,
             chord_mode: false,
@@ -135,6 +141,9 @@ impl App {
     }
 
     fn loop_range(&self) -> (Tick, Tick) {
+        if let Some(r) = self.loop_custom {
+            return r;
+        }
         let song = self.doc.song();
         let end = song.tick_of_bar(song.length_bars() + 1);
         (0, end.max(song.ticks_per_bar()))
@@ -747,6 +756,7 @@ impl App {
         });
 
         self.poll_recording();
+        self.poll_mcp();
         if self.doc.revision != self.last_sent_revision {
             self.push_song();
         }
@@ -762,10 +772,11 @@ struct Cli {
     play: bool,
     demo: Option<String>,
     grid: bool,
+    no_mcp: bool,
 }
 
 fn parse_cli() -> Result<Cli> {
-    let mut cli = Cli { path: None, render: None, seconds: None, screenshot: None, frames: 30, play: false, demo: None, grid: false };
+    let mut cli = Cli { path: None, render: None, seconds: None, screenshot: None, frames: 30, play: false, demo: None, grid: false, no_mcp: false };
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -775,6 +786,7 @@ fn parse_cli() -> Result<Cli> {
             "--frames" => cli.frames = args.next().context("--frames needs a number")?.parse()?,
             "--play" => cli.play = true,
             "--grid" => cli.grid = true,
+            "--no-mcp" => cli.no_mcp = true,
             "--demo" => cli.demo = Some(args.next().context("--demo needs a chip: nes|gameboy|c64|atari|gm")?),
             "-h" | "--help" => {
                 println!("chipsmith [song.score|song.mid] [--demo nes|gameboy|c64|atari|gm] [--play] [--render out.wav [--seconds N]] [--screenshot out.ppm [--frames N]]");
@@ -859,6 +871,17 @@ fn main() -> Result<()> {
     }
     if cli.grid {
         app.view = View::Grid;
+    }
+    if !cli.no_mcp {
+        let (tx, rx) = std::sync::mpsc::channel();
+        match mcp::start(tx) {
+            Ok(info) => {
+                eprintln!("MCP server at {}", info.url);
+                app.mcp_rx = Some(rx);
+                app.status_line = format!("{}  |  MCP: {}", app.status_line, info.url);
+            }
+            Err(e) => eprintln!("MCP server not started: {e}"),
+        }
     }
     let mut frame_no: u32 = 0;
 

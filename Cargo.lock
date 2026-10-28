@@ -83,8 +83,10 @@ dependencies = [
  "egui",
  "egui_sdl2_gl",
  "engine",
+ "mcp",
  "score",
  "sdl2",
+ "serde_json",
  "sf2",
 ]
 
