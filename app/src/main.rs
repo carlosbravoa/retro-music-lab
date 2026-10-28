@@ -768,7 +768,7 @@ fn parse_cli() -> Result<Cli> {
             "--midi-out" => cli.midi_out = Some(args.next().context("--midi-out needs a port name substring")?),
             "--demo" => cli.demo = Some(args.next().context("--demo needs a chip: nes|gameboy|c64|atari|gm")?),
             "-h" | "--help" => {
-                println!("chipsmith [song.score|song.mid] [--demo nes|gameboy|c64|atari|gm] [--play] [--check] [--save out.score] [--render out.wav [--seconds N]] [--grid] [--no-mcp] [--midi-out name] [--scale N] [--size WxH] [--screenshot out.ppm [--frames N]]");
+                println!("chipsmith [song.score|song.mid] [--demo nes|gameboy|c64|atari|gm] [--play] [--check] [--save out.score] [--render out.wav [--seconds N]] [--grid] [--no-mcp] [--midi-out name] [--scale N] [--size WxH (UI points)] [--screenshot out.ppm [--frames N]]");
                 std::process::exit(0);
             }
             other if !other.starts_with('-') => cli.path = Some(PathBuf::from(other)),
@@ -825,7 +825,7 @@ fn main() -> Result<()> {
     let gl_attr = video.gl_attr();
     gl_attr.set_context_profile(GLProfile::Core);
     gl_attr.set_double_buffer(true);
-    let window = video.window("Chipsmith", cli.size.0, cli.size.1).opengl().resizable().build().context("create window")?;
+    let mut window = video.window("Chipsmith", cli.size.0, cli.size.1).opengl().resizable().allow_highdpi().position_centered().build().context("create window")?;
     let _gl_ctx = window.gl_create_context().map_err(anyhow::Error::msg)?;
     let _ = window.subsystem().gl_set_swap_interval(SwapInterval::VSync);
 
@@ -864,6 +864,24 @@ fn main() -> Result<()> {
 
     let auto_scale = theme::detect_scale(&window);
     let pre_scale = cli.scale.unwrap_or(if pre_settings.ui_scale > 0.0 { pre_settings.ui_scale } else { auto_scale });
+    // `--size` (default 1280x760) is in UI points. Window units are points on
+    // Wayland/macOS (drawable > window) but pixels on X11, where the DPI path
+    // picked the scale; size the window so the UI gets the points it asked for,
+    // capped to the usable display area.
+    {
+        let (ww, wh) = window.size();
+        let (dw, _) = window.drawable_size();
+        let ratio = if ww > 0 { dw as f32 / ww as f32 } else { 1.0 };
+        let mut want = ((cli.size.0 as f32 * pre_scale / ratio).round() as u32, (cli.size.1 as f32 * pre_scale / ratio).round() as u32);
+        if let Ok(b) = video.display_usable_bounds(window.display_index().unwrap_or(0)) {
+            want.0 = want.0.min((b.width() as u32).saturating_sub(24).max(640));
+            want.1 = want.1.min((b.height() as u32).saturating_sub(72).max(400));
+        }
+        if want != (ww, wh) {
+            let _ = window.set_size(want.0, want.1);
+            window.set_position(sdl2::video::WindowPos::Centered, sdl2::video::WindowPos::Centered);
+        }
+    }
     let (mut painter, mut egui_state) = egui_sdl2_gl::with_sdl2(&window, ShaderVersion::Default, DpiScaling::Custom(pre_scale));
     let egui_ctx = egui::Context::default();
     theme::apply(&egui_ctx);
