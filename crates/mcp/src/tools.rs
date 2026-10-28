@@ -183,6 +183,12 @@ pub struct SongReplaceParams {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct SongCheckParams {
+    /// Optional complete `.score` v2 text to check instead of the open song. Nothing is loaded.
+    pub text: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct TrackReplaceParams {
     /// Track index (0-based, as in `## TRACK n`).
     pub track: usize,
@@ -462,6 +468,19 @@ impl ChipsmithServer {
         Parameters(p): Parameters<SongReplaceParams>,
     ) -> Result<CallToolResult, ErrorData> {
         self.run(Request::SongReplace { text: p.text }).await
+    }
+
+    /// Static checks on the open song, or on `.score` text passed in `text` (parse errors
+    /// with line numbers, unknown instrument parameters, undefined instruments, notes outside
+    /// the key, chip voice budget, overlapping notes on mono voices, bad drum names). Returns
+    /// a plain-text report ending in `OK`, `OK with N warning(s)` or `FAIL`. Call it after
+    /// writing a song and fix what it reports before playing it to the user.
+    #[tool(name = "song_check")]
+    async fn song_check(
+        &self,
+        Parameters(p): Parameters<SongCheckParams>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.run(Request::SongCheck { text: p.text }).await
     }
 
     /// Replace all notes of one track (0-based index) with `.score` note lines

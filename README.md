@@ -64,6 +64,24 @@ cargo build --release
 ./target/release/chipsmith --no-mcp                                   # without the MCP server
 ```
 
+Headless, no window or audio device:
+
+```sh
+chipsmith song.score --check                        # validate; exit 1 on errors
+chipsmith song.mid --save song.score                # convert
+chipsmith --demo c64 --save demo.score              # write a demo to study
+cargo install --path app --locked                   # puts chipsmith in ~/.cargo/bin
+```
+
+## For coding agents
+
+`skills/chipsmith-score/` is a Claude Code skill that teaches an agent the
+`.score` v2 format, each chip's parameters and kits, the `--check` validator
+and the MCP workflow. Install it for every session with
+`scripts/install-skill.sh` (copies it to `~/.claude/skills/`). With the app
+running, `claude mcp add --transport http chipsmith http://127.0.0.1:7878/mcp`
+lets the agent edit the open song (see `docs/mcp-tools.md`).
+
 Needs SDL2 and OpenGL development libraries and a GM SoundFont. The app looks
 for `$CHIPSMITH_SF2`, then `assets/*.sf2`, then the usual system locations
 (`/usr/share/sounds/sf2/`).

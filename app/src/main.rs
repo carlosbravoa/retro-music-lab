@@ -740,10 +740,12 @@ struct Cli {
     midi_all: bool,
     scale: Option<f32>,
     size: (u32, u32),
+    check: bool,
+    save: Option<PathBuf>,
 }
 
 fn parse_cli() -> Result<Cli> {
-    let mut cli = Cli { path: None, render: None, seconds: None, screenshot: None, frames: 30, play: false, demo: None, grid: false, no_mcp: false, midi_out: None, midi_all: false, scale: None, size: (1280, 760) };
+    let mut cli = Cli { path: None, render: None, seconds: None, screenshot: None, frames: 30, play: false, demo: None, grid: false, no_mcp: false, midi_out: None, midi_all: false, scale: None, size: (1280, 760), check: false, save: None };
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -752,6 +754,8 @@ fn parse_cli() -> Result<Cli> {
             "--screenshot" => cli.screenshot = Some(PathBuf::from(args.next().context("--screenshot needs a .ppm path")?)),
             "--frames" => cli.frames = args.next().context("--frames needs a number")?.parse()?,
             "--play" => cli.play = true,
+            "--check" => cli.check = true,
+            "--save" => cli.save = Some(PathBuf::from(args.next().context("--save needs a .score path")?)),
             "--grid" => cli.grid = true,
             "--no-mcp" => cli.no_mcp = true,
             "--midi-all" => cli.midi_all = true,
@@ -764,7 +768,7 @@ fn parse_cli() -> Result<Cli> {
             "--midi-out" => cli.midi_out = Some(args.next().context("--midi-out needs a port name substring")?),
             "--demo" => cli.demo = Some(args.next().context("--demo needs a chip: nes|gameboy|c64|atari|gm")?),
             "-h" | "--help" => {
-                println!("chipsmith [song.score|song.mid] [--demo nes|gameboy|c64|atari|gm] [--play] [--render out.wav [--seconds N]] [--grid] [--no-mcp] [--midi-out name] [--scale N] [--size WxH] [--screenshot out.ppm [--frames N]]");
+                println!("chipsmith [song.score|song.mid] [--demo nes|gameboy|c64|atari|gm] [--play] [--check] [--save out.score] [--render out.wav [--seconds N]] [--grid] [--no-mcp] [--midi-out name] [--scale N] [--size WxH] [--screenshot out.ppm [--frames N]]");
                 std::process::exit(0);
             }
             other if !other.starts_with('-') => cli.path = Some(PathBuf::from(other)),
@@ -776,6 +780,31 @@ fn parse_cli() -> Result<Cli> {
 
 fn main() -> Result<()> {
     let cli = parse_cli()?;
+    if cli.check || cli.save.is_some() {
+        // Headless: validate and/or write a song, no window, no audio.
+        let song = match (&cli.demo, &cli.path) {
+            (Some(chip), _) => engine::presets::demo_song(chip),
+            (None, Some(path)) => match score::load_path(path) {
+                Ok(s) => s,
+                Err(e) => {
+                    println!("{}: {e}\nFAIL: 1 error(s)", path.display());
+                    std::process::exit(1);
+                }
+            },
+            (None, None) => anyhow::bail!("--check/--save need a song file or --demo"),
+        };
+        let mut failed = false;
+        if cli.check {
+            let report = engine::check::check(&song);
+            println!("{}", report.to_text());
+            failed = report.errors() > 0;
+        }
+        if let Some(out) = &cli.save {
+            std::fs::write(out, score::write_score(&song)).with_context(|| format!("write {}", out.display()))?;
+            println!("saved {}", out.display());
+        }
+        std::process::exit(if failed { 1 } else { 0 });
+    }
     if let Some(out) = &cli.render {
         let song = match (&cli.demo, &cli.path) {
             (Some(chip), _) => engine::presets::demo_song(chip),

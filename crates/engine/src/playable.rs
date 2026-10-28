@@ -61,7 +61,10 @@ impl Playable {
         for (ti, tr) in song.tracks.iter().enumerate() {
             for (ni, n) in tr.notes.iter().enumerate() {
                 events.push(Event { tick: n.start, track: ti as u16, note: ni as u32, kind: EventKind::NoteOn { key: n.pitch, vel: n.vel } });
-                events.push(Event { tick: n.end(), track: ti as u16, note: ni as u32, kind: EventKind::NoteOff { key: n.pitch } });
+                // `cut=<beats>` shortens the sounding length (staccato) without changing the written one
+                let cut = score::attr(&n.effects, "cut").and_then(|v| v.parse::<f64>().ok()).filter(|b| *b > 0.0).map(|b| (b * score::PPQ as f64).round() as score::Tick);
+                let off = cut.map(|c| (n.start + c).min(n.end()).max(n.start + 1)).unwrap_or_else(|| n.end());
+                events.push(Event { tick: off, track: ti as u16, note: ni as u32, kind: EventKind::NoteOff { key: n.pitch } });
             }
         }
         // offs before ons at the same tick so retriggers work
@@ -137,4 +140,18 @@ fn allocate_routes(song: &Song) -> Vec<Route> {
             Route { kind: RouteKind::Gm, channel, program: program & 127, bank: if is_perc { 128 } else { 0 }, muted, gain, pan }
         })
         .collect()
+}
+
+#[cfg(test)]
+mod cut_tests {
+    use super::*;
+    #[test]
+    fn cut_shortens_note_off() {
+        let text = "# SCORE v2\ntempo: 120 bpm\n## TRACK 0 \"L\" channel=0 program=1\n001:01.00 C4 2 v100 cut=0.5\n001:03.00 D4 1 v100\n";
+        let song = score::parse_score(text).unwrap();
+        let p = Playable::new(Arc::new(song));
+        let offs: Vec<Tick> = p.events.iter().filter(|e| matches!(e.kind, EventKind::NoteOff { .. })).map(|e| e.tick).collect();
+        assert_eq!(offs[0], (score::PPQ / 2) as Tick);
+        assert_eq!(offs[1], (score::PPQ * 3) as Tick);
+    }
 }

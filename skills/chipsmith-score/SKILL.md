@@ -1,0 +1,147 @@
+---
+name: chipsmith-score
+description: Write, edit and validate music for Chipsmith, the Linux chiptune/GM music maker, in its plain-text `.score` v2 format (NES, Game Boy, C64 SID, Atari POKEY and General MIDI instruments, sections, per-note chip effects). Use when the user asks for a song, theme, jingle, loop, bass line, drum part or arrangement for Chipsmith or for one of those chips, wants a `.score` file written or fixed, or wants an agent to edit the song open in the running app through its MCP server. Covers the format, chip constraints, the headless validator (`chipsmith --check`) and the MCP workflow.
+---
+
+# chipsmith-score — compose for Chipsmith
+
+Chipsmith plays `.score` v2 files: one note per line, instruments defined in the
+same file, four emulated chips plus a SoundFont. An agent can write a complete
+song as text, validate it without a window or audio, and hand it to the app or
+push it into the running app over MCP.
+
+## When to use
+
+- "Write an NES boss theme / a Game Boy title loop / a SID bass line."
+- "Add drums / a counter melody / a B section to this .score."
+- "Fix this score, it sounds wrong" (run the checker first).
+- Editing the song a user has open in Chipsmith (use the MCP tools).
+
+For plain MIDI ⇆ text conversion with no instruments, the `midi-score` skill is
+enough. For generating in the style of an existing MIDI corpus, `game-music`
+produces v1 scores that Chipsmith opens directly; add `## INSTRUMENT` blocks to
+give them chip sounds.
+
+## Workflow
+
+1. **Read the references once per session.** `score-format-v2.md` (syntax) and
+   `chips.md` (what each chip can do, instrument parameters, kits, presets).
+   `examples/demo-<chip>.score` are short, correct songs to copy from.
+2. **Decide the palette first.** Pick the chip, then write the `## INSTRUMENT`
+   lines from the templates in `chips.md` before any notes. One instrument per
+   role: lead, bass, drums (kit=basic), optionally a chord/arp part.
+3. **Write the song.** Header, instruments, `## SECTION`s, then one `## TRACK`
+   per part. Keep it 8–32 bars; use sections with `repeat=` instead of pasting
+   bars. Write notes in bar order.
+4. **Validate.** `scripts/chipsmith.sh --check song.score` (finds the binary;
+   see below). Fix every `error`, read every `warning`; `OK` or `OK with N
+   warning(s)` means it will play. Exit code 1 on errors. Then, if useful,
+   `scripts/chipsmith.sh song.score --render out.wav --seconds 20` to listen
+   or inspect the WAV.
+5. **Deliver.** Save the `.score` next to the user's files, or if the app is
+   running push it with the MCP `song_replace` tool, then `song_check` and
+   `transport_play`. The app keeps every MCP edit as an undo step.
+
+## Finding the binary
+
+`scripts/chipsmith.sh` tries, in order: `chipsmith` on PATH, the snap,
+`~/.cargo/bin/chipsmith`, then a `target/release` or `target/debug` build in
+`$CHIPSMITH_REPO` (default `~/extended/devel/retro-music-maker`). If none exists:
+`cd <repo> && cargo install --path app --locked`.
+
+Headless flags, no window or audio device needed:
+
+```
+chipsmith song.score --check                       # validate, exit 1 on errors
+chipsmith song.score --render out.wav --seconds 20 # offline render
+chipsmith --demo nes --save nes.score              # write a demo to study
+chipsmith song.mid --save song.score               # MIDI -> .score (GM tracks)
+```
+
+## Composition rules that matter on these chips
+
+- **One voice per note.** Chip instruments are mono unless `poly=` is set.
+  Overlapping notes on a mono track steal each other. Chords on a chip are
+  `arp=0,4,7` on one note (classic chiptune arpeggio), or separate tracks.
+- **Voice budget.** NES: 2 pulse + 1 triangle + 1 noise. Game Boy: 2 pulse +
+  1 wave + 1 noise. C64: 3 voices of any waveform. POKEY: 4 channels (a 16-bit
+  `pair=1` instrument takes 2). If the song needs more at once, Chipsmith spawns
+  a second chip (the checker says so). `strict: 1` in the header forbids that.
+- **Drums share the noise channel** on NES and Game Boy, so a hat and a kick on
+  the same tick cut each other: that is the real hardware sound. Write the kick
+  slightly louder and let hats fill the gaps. A kit never needs more than one
+  voice per kind.
+- **Bass on NES is the triangle** (no volume envelope, one octave lower than it
+  looks is fine). On Game Boy use `voice=wave wave=bass`. On C64 a filtered saw.
+- **Key.** Always set `key:`; the app's Scale lock, the harmony tools and the
+  checker use it. Stay diatonic except deliberate passing tones.
+- **Velocity** is 1..127 and shapes software envelopes; `v100` normal, `v80`
+  for off-beats, `v120` accents. NES triangle ignores it.
+- **Durations** are in beats (quarters) regardless of time signature; a 16th at
+  4/4 is `0.25`. Leave small gaps (`0.375` instead of `0.5`) so repeated notes
+  retrigger on chips with no release.
+- **Tempo** 120–180 for action, 80–110 for calm. 4/4 unless asked.
+- **Effects per note** when the chip supports them: `arp=0,3,7`, `slide=+2`
+  (portamento into the note), `duty=25` (NES/GB), `vib=5/0.3`, `cut=0.5`
+  (staccato). Lead lines gain life from `vib` on held notes and `duty` changes
+  between phrases.
+
+## Minimal complete file
+
+```
+# SCORE v2
+title: Cave loop
+tempo: 140 bpm
+time_signature: 4/4
+key: A minor
+preset: nes
+
+## INSTRUMENT 0  "lead"   chip=nes  voice=pulse  duty=25  env=lead  vib=5/0.15/0.25
+## INSTRUMENT 1  "bass"   chip=nes  voice=tri    env=bass
+## INSTRUMENT 2  "drums"  chip=nes  voice=noise  kit=basic
+
+## SECTION "A"  bars=1-2  repeat=4
+
+## TRACK 0  "Lead"   channel=0  program=80  instrument=0
+001:01.00  A4   0.75  v100
+001:02.00  C5   0.75  v96
+001:03.00  E5   1.50  v100  vib=5/0.3
+001:04.50  D5   0.375 v90
+002:01.00  C5   0.75  v100  slide=+2
+## TRACK 1  "Bass"   channel=1  program=38  instrument=1
+001:01.00  A2   0.75  v110
+001:02.00  A2   0.375 v100
+001:03.00  E2   0.75  v110
+001:04.00  G2   0.75  v100
+## TRACK 2  "Drums"  channel=9  program=0  instrument=2  Percussion
+001:01.00  Kick    0.25  v120
+001:01.50  HiHatC  0.25  v70
+001:02.00  Snare   0.25  v110
+001:02.50  HiHatC  0.25  v70
+```
+
+## Editing the open song over MCP
+
+When Chipsmith is running it serves MCP at `http://127.0.0.1:7878/mcp`
+(register once: `claude mcp add --transport http chipsmith http://127.0.0.1:7878/mcp`).
+The tools are listed in `mcp.md`. Typical loop: `song_info` → `song_get` →
+`instrument_list` / `instrument_add` → `track_add` / `track_replace` /
+`notes_add` → `song_check` → `transport_loop` + `transport_play` → `file_save`.
+Prefer `track_replace` and `notes_add` over `song_replace` for changes to an
+existing song, so the user's other tracks and undo history stay intact. The
+Assist tools (`assist_drums`, `assist_accompany`, `assist_fill`,
+`arrange_vary`, `arrange_counter_line`) do in one call what would take many
+note lines; use them for scaffolding, then refine by hand.
+
+## Files in this skill
+
+| File | Content |
+|---|---|
+| `score-format-v2.md` | the format, verbatim from the Chipsmith repo (`docs/score-format-v2.md`) |
+| `chips.md` | per-chip voices, instrument parameters, templates, kits, drum names, GM programs, assist style names |
+| `mcp.md` | MCP endpoint and tool table (`docs/mcp-tools.md`) |
+| `scripts/chipsmith.sh` | locates the binary and runs it |
+| `examples/demo-*.score` | one 8-bar demo per chip and one GM, generated by `chipsmith --demo <chip> --save` |
+
+The repo copy lives at `skills/chipsmith-score/` in the Chipsmith repo;
+`scripts/install-skill.sh` there copies it to `~/.claude/skills/`.

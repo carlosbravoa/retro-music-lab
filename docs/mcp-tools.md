@@ -71,6 +71,7 @@ with line numbers for `.score` parse errors.
 | `song_info` | none | JSON summary: title, key, tempo, time signature, length, tracks, instruments, sections |
 | `song_get` | `track?: int`, `bars?: [first, last]` | `.score` text of the song, one track, or a bar range |
 | `song_replace` | `text: string` (full `.score`) | validation diagnostics / ok |
+| `song_check` | `text?: string` (full `.score`; omit to check the open song) | plain-text report: parse errors with line numbers, unknown params, out-of-key notes, chip voice budget, overlaps; ends `OK` / `OK with N warning(s)` / `FAIL` |
 | `track_replace` | `track: int`, `text: string` (note lines; `## TRACK` header optional) | ok, note count |
 | `notes_add` | `track: int`, `notes: [{pos, note, dur, vel?, effects?}]` | ok, note count |
 | `notes_remove` | `track: int`, `bars: [first, last]`, `pitches?: [string]` | removed count |

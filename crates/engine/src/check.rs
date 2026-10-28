@@ -1,0 +1,474 @@
+//! Static checks on a song: things the parser accepts but that will not sound
+//! the way the author expects. Used by `chipsmith --check` and the `song_check`
+//! MCP tool so an agent writing `.score` files gets a fast feedback loop
+//! without rendering audio.
+
+use crate::assist;
+use crate::theory::Key;
+use chips::core::VoiceKind;
+use chips::instrument::{Envelope, InstrumentDef, Vibrato};
+use score::model::{attr, Song, Track};
+use score::notes::{drum_name, note_name};
+
+fn pitch_name(p: u8) -> String {
+    note_name(p)
+}
+
+fn drum_or_note(p: u8) -> String {
+    drum_name(p).map(str::to_string).unwrap_or_else(|| note_name(p))
+}
+use std::collections::BTreeMap;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Level {
+    Error,
+    Warning,
+    Info,
+}
+
+#[derive(Debug, Clone)]
+pub struct Finding {
+    pub level: Level,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Report {
+    pub summary: String,
+    pub findings: Vec<Finding>,
+}
+
+impl Report {
+    pub fn errors(&self) -> usize {
+        self.findings.iter().filter(|f| f.level == Level::Error).count()
+    }
+    pub fn warnings(&self) -> usize {
+        self.findings.iter().filter(|f| f.level == Level::Warning).count()
+    }
+    fn push(&mut self, level: Level, text: impl Into<String>) {
+        self.findings.push(Finding { level, text: text.into() });
+    }
+    /// Plain-text rendering, one finding per line, ending with a verdict line.
+    pub fn to_text(&self) -> String {
+        let mut out = String::new();
+        out.push_str(&self.summary);
+        out.push('\n');
+        for f in &self.findings {
+            let tag = match f.level {
+                Level::Error => "error",
+                Level::Warning => "warning",
+                Level::Info => "info",
+            };
+            out.push_str(&format!("{tag}: {}\n", f.text));
+        }
+        let (e, w) = (self.errors(), self.warnings());
+        out.push_str(&if e > 0 {
+            format!("FAIL: {e} error(s), {w} warning(s)")
+        } else if w > 0 {
+            format!("OK with {w} warning(s)")
+        } else {
+            "OK".to_string()
+        });
+        out
+    }
+}
+
+/// Chip voice layouts as the rack sees them (one unit).
+fn chip_voices(chip: &str) -> &'static [VoiceKind] {
+    use VoiceKind::*;
+    match chip {
+        "nes" => &[Pulse, Pulse, Triangle, Noise],
+        "gameboy" => &[Pulse, Pulse, Wave, Noise],
+        "c64" => &[Sid, Sid, Sid],
+        "atari" => &[Pokey, Pokey, Pokey, Pokey],
+        _ => &[],
+    }
+}
+
+fn canonical_chip(chip: &str) -> &str {
+    match chip {
+        "gb" => "gameboy",
+        "sid" => "c64",
+        "pokey" => "atari",
+        c => c,
+    }
+}
+
+const KNOWN_CHIPS: [&str; 4] = ["nes", "gameboy", "c64", "atari"];
+
+/// Instrument keys the engine understands, per chip. Anything else is passed to
+/// the core, which ignores unknown keys silently, so we warn here.
+fn known_keys(chip: &str) -> &'static [&'static str] {
+    const COMMON: &[&str] = &["chip", "voice", "poly", "env", "vib", "arp", "arpspeed", "dutyseq", "dutyspeed", "transpose", "detune", "hz", "pitch", "gain", "kit", "timbre", "pan"];
+    match chip {
+        "nes" => &["chip", "voice", "poly", "env", "vib", "arp", "arpspeed", "dutyseq", "dutyspeed", "transpose", "detune", "hz", "pitch", "gain", "kit", "timbre", "pan", "duty"],
+        "gameboy" => &["chip", "voice", "poly", "env", "vib", "arp", "arpspeed", "dutyseq", "dutyspeed", "transpose", "detune", "hz", "pitch", "gain", "kit", "timbre", "pan", "duty", "wave"],
+        "c64" => &["chip", "voice", "poly", "env", "vib", "arp", "arpspeed", "dutyseq", "dutyspeed", "transpose", "detune", "hz", "pitch", "gain", "kit", "timbre", "pan", "wave", "pw", "pulse_width", "adsr", "filter", "fmode", "cutoff", "res", "sync", "ring", "vol"],
+        "atari" => &["chip", "voice", "poly", "env", "vib", "arp", "arpspeed", "dutyseq", "dutyspeed", "transpose", "detune", "hz", "pitch", "gain", "kit", "timbre", "pan", "dist", "clock", "pair", "poly9"],
+        _ => COMMON,
+    }
+}
+
+const NOTE_EFFECTS: [&str; 10] = ["arp", "slide", "duty", "wave", "dist", "timbre", "vib", "vol", "cut", "arpspeed"];
+
+fn pos(song: &Song, tick: score::model::Tick) -> String {
+    let (bar, beat) = song.bar_beat(tick);
+    format!("{bar:03}:{beat:05.2}")
+}
+
+/// Lowest MIDI pitch each chip voice can reach (hardware period limits).
+fn lowest_pitch(chip: &str, kind: VoiceKind) -> Option<u8> {
+    match (chip, kind) {
+        ("nes", VoiceKind::Pulse) => Some(33),    // A1 (period 0x7FF)
+        ("nes", VoiceKind::Triangle) => Some(21), // A0
+        ("gameboy", VoiceKind::Pulse) | ("gameboy", VoiceKind::Wave) => Some(36), // C2 (64 Hz)
+        _ => None,
+    }
+}
+
+/// Run every check. Parse errors are reported by the caller (they carry line
+/// numbers); this takes a song that already parsed.
+pub fn check(song: &Song) -> Report {
+    let mut r = Report::default();
+    let bars = song.length_bars();
+    let notes: usize = song.tracks.iter().map(|t| t.notes.len()).sum();
+    r.summary = format!(
+        "{}: {} track(s), {} note(s), {} bar(s), {:.0} bpm, {}/{}, key {}",
+        if song.title.is_empty() { "untitled" } else { &song.title },
+        song.tracks.len(),
+        notes,
+        bars,
+        song.initial_bpm(),
+        song.time_sig.num,
+        song.time_sig.den,
+        song.key.as_deref().unwrap_or("(none)")
+    );
+
+    if song.tracks.is_empty() {
+        r.push(Level::Error, "no ## TRACK blocks");
+    }
+    if song.initial_bpm() < 20.0 || song.initial_bpm() > 400.0 {
+        r.push(Level::Warning, format!("tempo {:.0} bpm is outside 20..400", song.initial_bpm()));
+    }
+
+    // ---- instruments ---------------------------------------------------
+    let mut defs: BTreeMap<u32, InstrumentDef> = BTreeMap::new();
+    let mut seen_ids = Vec::new();
+    for inst in &song.instruments {
+        if seen_ids.contains(&inst.id) {
+            r.push(Level::Error, format!("instrument {} \"{}\": duplicate id", inst.id, inst.name));
+        }
+        seen_ids.push(inst.id);
+        let label = format!("instrument {} \"{}\"", inst.id, inst.name);
+        match (inst.chip(), inst.is_sf2()) {
+            (None, false) => {
+                r.push(Level::Error, format!("{label}: needs chip=nes|gameboy|c64|atari or sf2=gm"));
+                continue;
+            }
+            (Some(_), true) => r.push(Level::Warning, format!("{label}: has both chip= and sf2=; chip wins")),
+            _ => {}
+        }
+        if let Some(chip_raw) = inst.chip() {
+            let chip = canonical_chip(chip_raw);
+            if !KNOWN_CHIPS.contains(&chip) {
+                r.push(Level::Error, format!("{label}: unknown chip '{chip_raw}' (nes, gameboy, c64, atari)"));
+                continue;
+            }
+            let keys = known_keys(chip);
+            for (k, v) in &inst.params {
+                if !keys.contains(&k.as_str()) {
+                    r.push(Level::Warning, format!("{label}: '{k}' is not a {chip} parameter and will be ignored"));
+                }
+                match k.as_str() {
+                    "voice" => {
+                        let ok = match chip {
+                            "nes" => matches!(v.as_str(), "pulse" | "square" | "tri" | "triangle" | "noise"),
+                            "gameboy" => matches!(v.as_str(), "pulse" | "square" | "wave" | "noise"),
+                            _ => true,
+                        };
+                        if !ok {
+                            r.push(Level::Error, format!("{label}: voice '{v}' does not exist on {chip}"));
+                        }
+                    }
+                    "duty" if chip == "nes" || chip == "gameboy" => {
+                        if chips::instrument::parse_duty(chip, v).is_none() {
+                            r.push(Level::Error, format!("{label}: duty '{v}' must be 12, 25, 50 or 75"));
+                        }
+                    }
+                    "env" => {
+                        if Envelope::parse(v).is_none() {
+                            r.push(Level::Error, format!("{label}: env '{v}' is neither a named envelope (lead, pluck, bass, pad, organ, short, hit, hw) nor a,d,s,r seconds"));
+                        }
+                    }
+                    "vib" => {
+                        if Vibrato::parse(v).is_none() {
+                            r.push(Level::Error, format!("{label}: vib '{v}' must be rateHz/depthSemis[/delaySeconds], e.g. 5/0.2/0.3"));
+                        }
+                    }
+                    "adsr" => {
+                        let parts: Vec<Option<u8>> = v.split(',').map(|x| x.trim().parse::<u8>().ok().filter(|n| *n <= 15)).collect();
+                        if parts.len() != 4 || parts.iter().any(|p| p.is_none()) {
+                            r.push(Level::Error, format!("{label}: adsr '{v}' must be four values 0..15, e.g. 0,8,10,8"));
+                        }
+                    }
+                    "wave" if chip == "gameboy" => {
+                        let named = matches!(v.as_str(), "saw" | "tri" | "sine" | "square" | "organ" | "pulse25" | "bass" | "custom");
+                        let hex32 = v.len() == 32 && v.chars().all(|c| c.is_ascii_hexdigit());
+                        if !named && !hex32 && v.parse::<u8>().is_err() {
+                            r.push(Level::Error, format!("{label}: wave '{v}' must be saw|tri|sine|square|organ|pulse25|bass or 32 hex digits"));
+                        }
+                    }
+                    "wave" if chip == "c64" => {
+                        if chips::instrument::parse_timbre("c64", VoiceKind::Sid, v).is_none() {
+                            r.push(Level::Error, format!("{label}: wave '{v}' must be tri|saw|pulse|noise (combine with +, e.g. tri+pulse)"));
+                        }
+                    }
+                    "dist" if chip == "atari" => {
+                        if chips::instrument::parse_timbre("atari", VoiceKind::Pokey, v).is_none() {
+                            r.push(Level::Error, format!("{label}: dist '{v}' must be pure|poly4|poly5|poly17|poly5+4|poly5+17"));
+                        }
+                    }
+                    "kit" => {
+                        if chips::presets::kit(chip, v).is_none() {
+                            r.push(Level::Error, format!("{label}: kit '{v}' unknown; use kit=basic"));
+                        }
+                    }
+                    "arp" if v.split(',').any(|x| x.trim().parse::<i8>().is_err()) => {
+                        r.push(Level::Error, format!("{label}: arp '{v}' must be comma-separated semitone offsets, e.g. 0,4,7"));
+                    }
+                    _ => {}
+                }
+            }
+            if let Some(def) = InstrumentDef::from_params(inst.id, &inst.name, &inst.params) {
+                defs.insert(inst.id, def);
+            }
+        } else {
+            // SoundFont instrument
+            if let Some(p) = inst.get("program") {
+                if p.parse::<u8>().map(|n| n > 127).unwrap_or(true) {
+                    r.push(Level::Error, format!("{label}: program '{p}' must be 0..127"));
+                }
+            }
+        }
+    }
+
+    // ---- tracks --------------------------------------------------------
+    let key = song.key.as_deref().and_then(Key::parse);
+    if let Some(k) = &song.key {
+        if key.is_none() {
+            r.push(Level::Warning, format!("key '{k}' not understood (use e.g. 'A minor', 'F# major', 'D dorian'); harmony checks skipped"));
+        }
+    } else if notes > 0 {
+        if let Some((k, _)) = assist::detect_key(song) {
+            r.push(Level::Info, format!("no key: header; detected {} (add 'key: {}' so Scale lock and the harmony tools work)", k.name(), k.name()));
+        }
+    }
+
+    // peak simultaneous voices per chip and voice kind
+    #[derive(Default)]
+    struct Usage {
+        events: Vec<(score::model::Tick, i32, VoiceKind, String)>, // (tick, +1/-1, kind, source)
+    }
+    let mut usage: BTreeMap<String, Usage> = BTreeMap::new();
+
+    for (ti, tr) in song.tracks.iter().enumerate() {
+        let label = format!("track {ti} \"{}\"", tr.name);
+        if tr.notes.is_empty() {
+            r.push(Level::Info, format!("{label}: no notes"));
+        }
+        let inst = song.instrument_for_track(tr);
+        if let Some(id) = tr.instrument {
+            if inst.is_none() {
+                r.push(Level::Error, format!("{label}: instrument={id} is not defined; the track will fall back to GM program {}", tr.program));
+            }
+        }
+        let def = tr.instrument.and_then(|id| defs.get(&id));
+        let is_kit = def.map(|d| d.kit.is_some()).unwrap_or(false);
+        if tr.is_percussion() && inst.map(|i| i.chip().is_some()).unwrap_or(false) && !is_kit {
+            r.push(Level::Warning, format!("{label}: channel=9 (percussion) with a chip instrument that has no kit=; drum names will play as pitches"));
+        }
+        if !tr.is_percussion() && is_kit {
+            r.push(Level::Warning, format!("{label}: uses a drum kit but is not channel=9; add channel=9 Percussion so drum names and the drum tools apply"));
+        }
+
+        // out-of-key notes (melodic tracks only)
+        if let (Some(k), false) = (&key, tr.is_percussion()) {
+            let bad = assist::out_of_key(tr, k);
+            if !bad.is_empty() {
+                let ex: Vec<String> = bad.iter().take(4).map(|&i| format!("{} {}", pos(song, tr.notes[i].start), pitch_name(tr.notes[i].pitch))).collect();
+                r.push(Level::Warning, format!("{label}: {} note(s) outside {}: {}{}", bad.len(), k.name(), ex.join(", "), if bad.len() > 4 { ", ..." } else { "" }));
+            }
+        }
+
+        // note-level checks
+        let mut bad_effects = Vec::new();
+        let mut spans: Vec<(score::model::Tick, score::model::Tick, VoiceKind)> = Vec::new();
+        for n in &tr.notes {
+            if n.dur == 0 {
+                r.push(Level::Error, format!("{label}: zero-length note at {}", pos(song, n.start)));
+            }
+            for (k, _) in &n.effects {
+                if !NOTE_EFFECTS.contains(&k.as_str()) && !bad_effects.contains(k) {
+                    bad_effects.push(k.clone());
+                }
+            }
+            if let Some(d) = def {
+                let kind = if let Some(kit) = &d.kit { kit.sound(n.pitch).map(|s| s.kind).unwrap_or(d.kind) } else { d.kind };
+                if is_kit && d.kit.as_ref().unwrap().sound(n.pitch).is_none() {
+                    r.push(Level::Warning, format!("{label}: {} at {} has no sound in the {} kit (use Kick Snare Snare2 Clap Stick HiHatC HiHatP HiHatO TomLo..TomHi Crash Ride Cowbell)", drum_or_note(n.pitch), pos(song, n.start), d.kit.as_ref().unwrap().name));
+                }
+                if let Some(lo) = lowest_pitch(&d.chip, kind) {
+                    if !is_kit && n.pitch < lo {
+                        r.push(Level::Warning, format!("{label}: {} at {} is below the {} {:?} range (lowest {})", pitch_name(n.pitch), pos(song, n.start), d.chip, kind, pitch_name(lo)));
+                    }
+                }
+                spans.push((n.start, n.end().max(n.start + 1), kind));
+            }
+        }
+        if let Some(d) = def {
+            if is_kit {
+                // a kit hit cuts the previous hit of the same voice kind on the same
+                // instrument, so a kit never needs more than one voice per kind
+                spans.sort_by_key(|s| s.0);
+                let mut last: BTreeMap<String, usize> = BTreeMap::new();
+                for i in 0..spans.len() {
+                    let k = format!("{:?}", spans[i].2);
+                    if let Some(&prev) = last.get(&k) {
+                        spans[prev].1 = spans[prev].1.min(spans[i].0);
+                    }
+                    last.insert(k, i);
+                }
+            }
+            let u = usage.entry(d.chip.clone()).or_default();
+            for (start, end, kind) in spans.iter().filter(|s| s.1 > s.0) {
+                u.events.push((*start, 1, *kind, label.clone()));
+                u.events.push((*end, -1, *kind, label.clone()));
+            }
+        }
+        if !bad_effects.is_empty() {
+            r.push(Level::Warning, format!("{label}: unknown note effect(s) {}; known: {}", bad_effects.join(", "), NOTE_EFFECTS.join(" ")));
+        }
+
+        // overlapping notes on a mono chip voice
+        if let Some(d) = def {
+            if d.poly <= 1 && !is_kit {
+                let mut sorted: Vec<&score::model::Note> = tr.notes.iter().collect();
+                sorted.sort_by_key(|n| n.start);
+                let mut overlaps = 0;
+                let mut first = None;
+                for w in sorted.windows(2) {
+                    if w[1].start < w[0].end() {
+                        overlaps += 1;
+                        first.get_or_insert(w[1].start);
+                    }
+                }
+                if overlaps > 0 {
+                    r.push(Level::Warning, format!("{label}: {overlaps} overlapping note(s) on a mono instrument (first at {}); they steal each other, use arp= for chords or poly=3", pos(song, first.unwrap())));
+                }
+            }
+        }
+    }
+
+    // ---- chip voice budget ----------------------------------------------
+    let strict = matches!(attr(&song.extra_header, "strict"), Some("1") | Some("true") | Some("yes"));
+    for (chip, u) in &usage {
+        let layout = chip_voices(chip);
+        let mut ev = u.events.clone();
+        ev.sort_by_key(|e| (e.0, e.1)); // releases (-1) before attacks at the same tick
+        let mut live: BTreeMap<String, i32> = BTreeMap::new();
+        let mut worst: (usize, score::model::Tick) = (1, 0);
+        for (tick, delta, kind, _) in &ev {
+            let k = format!("{kind:?}");
+            *live.entry(k).or_insert(0) += delta;
+            // units needed = max over kinds of ceil(live / voices of that kind per unit)
+            let mut need = 1usize;
+            for (kname, cnt) in &live {
+                if *cnt <= 0 {
+                    continue;
+                }
+                let per_unit = layout.iter().filter(|v| format!("{v:?}") == *kname).count().max(1);
+                need = need.max((*cnt as usize).div_ceil(per_unit));
+            }
+            if need > worst.0 {
+                worst = (need, *tick);
+            }
+        }
+        if worst.0 > 1 {
+            let level = if strict { Level::Error } else { Level::Warning };
+            r.push(level, format!("chip {chip}: needs {} chips at {} (one {chip} has {} voices: {}); {}", worst.0, pos(song, worst.1), layout.len(), describe_layout(layout), if strict { "strict: 1 forbids extra chips" } else { "extra chips are spawned automatically (max 4); add 'strict: 1' to the header to forbid" }));
+        }
+        if worst.0 > 4 {
+            r.push(Level::Error, format!("chip {chip}: more than 4 chips needed; notes will be stolen"));
+        }
+    }
+
+    // ---- sections --------------------------------------------------------
+    for s in &song.sections {
+        if s.start_bar < 1 || s.end_bar < s.start_bar {
+            r.push(Level::Error, format!("section \"{}\": bad range {}-{}", s.name, s.start_bar, s.end_bar));
+        } else if s.end_bar > bars.max(1) {
+            r.push(Level::Warning, format!("section \"{}\": ends at bar {} but the song has {} bar(s)", s.name, s.end_bar, bars));
+        }
+    }
+    r
+}
+
+fn describe_layout(layout: &[VoiceKind]) -> String {
+    let mut counts: Vec<(String, usize)> = Vec::new();
+    for v in layout {
+        let name = format!("{v:?}").to_lowercase();
+        if let Some(c) = counts.iter_mut().find(|(n, _)| *n == name) {
+            c.1 += 1;
+        } else {
+            counts.push((name, 1));
+        }
+    }
+    counts.iter().map(|(n, c)| format!("{c} {n}")).collect::<Vec<_>>().join(", ")
+}
+
+/// Check a track in isolation (used by `track_replace` previews).
+pub fn check_track(song: &Song, track: &Track) -> Report {
+    let mut s = song.clone();
+    s.tracks = vec![track.clone()];
+    check(&s)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::presets::demo_song;
+
+    #[test]
+    fn demos_are_clean() {
+        for chip in chips::presets::CHIPS.iter().chain(["gm"].iter()) {
+            let r = check(&demo_song(chip));
+            assert_eq!(r.errors(), 0, "{chip}: {}", r.to_text());
+            assert_eq!(r.warnings(), 0, "{chip}: {}", r.to_text());
+        }
+    }
+
+    #[test]
+    fn catches_common_mistakes() {
+        let text = "# SCORE v2\ntempo: 120 bpm\nkey: C major\n\n## INSTRUMENT 0 \"lead\" chip=nes voice=pulse duty=33 env=weird cutoff=0.5\n## INSTRUMENT 1 \"bass\" chip=nes voice=tri\n\n## TRACK 0 \"Lead\" channel=0 program=80 instrument=0\n001:01.00 C4 1 v100\n001:01.00 E4 1 v100\n001:01.00 G4 1 v100\n001:02.00 F#4 1 v100 wobble=3\n## TRACK 1 \"Bass\" channel=1 program=33 instrument=7\n001:01.00 C2 1 v100\n";
+        let song = score::parse_score(text).unwrap();
+        let r = check(&song);
+        let t = r.to_text();
+        assert!(t.contains("duty '33'"), "{t}");
+        assert!(t.contains("env 'weird'"), "{t}");
+        assert!(t.contains("'cutoff' is not a nes parameter"), "{t}");
+        assert!(t.contains("instrument=7 is not defined"), "{t}");
+        assert!(t.contains("outside C major"), "{t}");
+        assert!(t.contains("unknown note effect(s) wobble"), "{t}");
+        assert!(t.contains("needs 2 chips"), "{t}");
+        assert!(t.contains("overlapping"), "{t}");
+        assert!(r.errors() >= 3, "{t}");
+    }
+
+    #[test]
+    fn strict_makes_overflow_an_error() {
+        let text = "# SCORE v2\ntempo: 120 bpm\nstrict: 1\n\n## INSTRUMENT 0 \"lead\" chip=gameboy voice=pulse poly=3\n\n## TRACK 0 \"Lead\" channel=0 program=80 instrument=0\n001:01.00 C4 1 v100\n001:01.00 E4 1 v100\n001:01.00 G4 1 v100\n";
+        let song = score::parse_score(text).unwrap();
+        let r = check(&song);
+        assert_eq!(r.errors(), 1, "{}", r.to_text());
+    }
+}

@@ -119,6 +119,16 @@ impl App {
                 self.selected = self.selected.filter(|s| *s < self.doc.song().tracks.len()).or(Some(0));
                 Ok(song_info(self))
             }
+            Request::SongCheck { text } => {
+                let report = match text {
+                    Some(t) => match score::parse_score(&t) {
+                        Ok(song) => engine::check::check(&song).to_text(),
+                        Err(e) => format!("{e}\nFAIL: 1 error(s)"),
+                    },
+                    None => engine::check::check(self.doc.song()).to_text(),
+                };
+                Ok(Value::String(report))
+            }
             Request::TrackReplace { track, text } => {
                 let i = self.track_index(track)?;
                 let notes = parse_notes(self.doc.song(), &self.doc.song().tracks[i], &text)?;

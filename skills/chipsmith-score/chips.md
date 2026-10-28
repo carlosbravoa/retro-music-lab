@@ -1,0 +1,191 @@
+# Chipsmith chips, instruments and kits
+
+Everything here is read from the Chipsmith source (`crates/chips`,
+`crates/engine`). Parameter names are exactly what goes on an `## INSTRUMENT`
+line. `chipsmith --check` flags unknown keys and bad values.
+
+## Chips at a glance
+
+| `chip=` | voices per chip | voice kinds | pitch limits | notes |
+|---|---|---|---|---|
+| `nes` | 4 | 2 × pulse, 1 triangle, 1 noise | pulse ≥ A1, triangle ≥ A0 | triangle has no volume envelope; noise is the drum channel |
+| `gameboy` (alias `gb`) | 4 | 2 × pulse, 1 wave, 1 noise | pulse/wave ≥ C2 | wave channel plays 8 preset tables or a custom one |
+| `c64` (alias `sid`) | 3 | any waveform per voice | full range | hardware ADSR, one multimode filter per chip, sync and ring between voices |
+| `atari` (alias `pokey`) | 4 | any distortion per channel | 8-bit dividers; `pair=1` for 16-bit precision | distortions are the sound; `clock` changes pitch resolution |
+
+A song may use several chips and SoundFont tracks at once. When one chip's
+voices are all busy, Chipsmith starts another copy of that chip (up to 4). Put
+`strict: 1` in the header to forbid that and keep the song hardware-accurate.
+
+## Common instrument parameters (all chips)
+
+| key | value | meaning |
+|---|---|---|
+| `voice` | `pulse` `tri` `noise` (nes), `pulse` `wave` `noise` (gameboy); not used on c64/atari | which channel kind the instrument takes |
+| `env` | `lead` `pluck` `bass` `pad` `organ` `short` `hit` `hw`, or `a,d,s,r` (seconds, seconds, 0..1, seconds) | software volume envelope (`hw` = hardware envelope, C64 default) |
+| `vib` | `rate/depth[/delay]`, e.g. `5/0.2/0.3` | vibrato in Hz / semitones / seconds before it starts |
+| `arp` | `0,4,7` | fast arpeggio over these semitone offsets, one note sounds like a chord |
+| `arpspeed` | 1.. | frames per arp step (60 Hz frames) |
+| `dutyseq` | `50,25,12` (nes/gb) | cycles the duty per frame; `dutyspeed` frames per step |
+| `transpose` | semitones | shifts every note |
+| `detune` | cents | slight detune (two pulses detuned = fat lead) |
+| `poly` | 1.. | allow this many simultaneous notes (default 1) |
+| `gain` | 0..2 | output level |
+| `hz` | Hz | fixed pitch regardless of the note (sound effects) |
+| `kit` | `basic` | turns the instrument into a drum kit (see Kits) |
+
+## NES (`chip=nes`)
+
+| key | values |
+|---|---|
+| `voice` | `pulse` (default), `tri`, `noise` |
+| `duty` | `12` `25` `50` `75` (percent) |
+| `timbre` | for noise: `long` (white) or `short` (metallic) |
+
+Templates: `Lead 50%`, `Lead 25%`, `Lead 12.5%`, `Pluck` (dutyseq), `Arp chord`,
+`Bass (triangle)`, `Noise`, `Drum kit`.
+
+```
+## INSTRUMENT 0 "lead"  chip=nes voice=pulse duty=50 env=lead vib=5/0.15/0.25
+## INSTRUMENT 1 "pluck" chip=nes voice=pulse duty=25 env=pluck dutyseq=50,25,12 dutyspeed=2
+## INSTRUMENT 2 "chord" chip=nes voice=pulse duty=50 env=organ arp=0,4,7
+## INSTRUMENT 3 "bass"  chip=nes voice=tri env=bass
+## INSTRUMENT 4 "drums" chip=nes voice=noise kit=basic
+```
+
+## Game Boy (`chip=gameboy`)
+
+| key | values |
+|---|---|
+| `voice` | `pulse` (default), `wave`, `noise` |
+| `duty` | `12` `25` `50` `75` |
+| `wave` | `saw` `tri` `sine` `square` `organ` `pulse25` `bass` or 32 hex digits (one 4-bit sample each) |
+| `timbre` | noise: `long` or `short` |
+
+Templates: `Lead 50%`, `Lead 25%`, `Pluck 12.5%`, `Wave bass`, `Wave organ`,
+`Arp chord`, `Noise`, `Drum kit`.
+
+```
+## INSTRUMENT 0 "lead"  chip=gameboy voice=pulse duty=50 env=lead vib=5/0.15/0.25
+## INSTRUMENT 1 "bass"  chip=gameboy voice=wave wave=bass env=bass
+## INSTRUMENT 2 "organ" chip=gameboy voice=wave wave=organ env=organ
+## INSTRUMENT 3 "drums" chip=gameboy voice=noise kit=basic
+```
+
+## C64 SID (`chip=c64`)
+
+| key | values |
+|---|---|
+| `wave` | `tri` `saw` `pulse` `noise`, combined with `+` (`tri+pulse`) |
+| `pw` | 0..1 pulse width (0.5 = square) |
+| `adsr` | four values 0..15, SID hardware envelope (`0,8,10,8`); omit `env` when using it |
+| `env` | software envelope instead of the hardware one (then `adsr` is forced open) |
+| `filter` | `1` routes this voice through the chip filter |
+| `fmode` | `lp` `bp` `hp` (chip-wide) |
+| `cutoff` | 0..1 (chip-wide) |
+| `res` | 0..1 resonance (chip-wide) |
+| `sync` | `1` hard-sync to the previous voice |
+| `ring` | `1` ring-modulate with the previous voice (triangle only) |
+
+Templates: `Pulse lead`, `Saw bass`, `Tri pad`, `Arp chord`, `Sync lead`,
+`Noise`, `Drum kit`.
+
+```
+## INSTRUMENT 0 "lead" chip=c64 wave=pulse pw=0.3 adsr=0,8,10,8 vib=6/0.15/0.3
+## INSTRUMENT 1 "bass" chip=c64 wave=saw adsr=0,6,8,6 filter=1 fmode=lp cutoff=0.35 res=0.3
+## INSTRUMENT 2 "pad"  chip=c64 wave=tri adsr=8,8,12,10
+## INSTRUMENT 3 "drums" chip=c64 wave=noise kit=basic
+```
+
+## Atari POKEY (`chip=atari`)
+
+| key | values |
+|---|---|
+| `dist` | `pure` (clean tone), `poly4` (buzz), `poly5`, `poly17` (noise), `poly5+4`, `poly5+17` |
+| `clock` | `64k` (default), `15k` (low, coarse), `1.79m` (fine, high; needs `pair=1` for low notes) |
+| `pair` | `1` joins two channels into one 16-bit channel (uses 2 of the 4) |
+| `poly9` | `1` shorter noise polynomial |
+
+Templates: `Pure lead`, `Pure 16-bit lead`, `Buzz bass`, `Gritty lead`,
+`Arp chord`, `Noise`, `Drum kit`.
+
+```
+## INSTRUMENT 0 "lead" chip=atari dist=pure env=lead vib=5/0.15/0.25
+## INSTRUMENT 1 "lead16" chip=atari dist=pure clock=1.79m pair=1 env=lead
+## INSTRUMENT 2 "bass" chip=atari dist=poly4 env=bass
+## INSTRUMENT 3 "drums" chip=atari dist=poly17 kit=basic
+```
+
+## SoundFont / General MIDI instruments
+
+A track without `instrument=` plays General MIDI `program=` through the
+bundled SoundFont; `channel=9` is the GM drum kit. An explicit SoundFont
+instrument is `## INSTRUMENT n "name" sf2=gm bank=0 program=80`; `bank=128`
+marks a kit. To route a track to a hardware synth instead:
+`## INSTRUMENT n "name" midi=1 channel=0 program=80` (needs `--midi-out`).
+
+GM program numbers (0-based): 0 Acoustic Grand Piano, 4 Electric Piano 1,
+16 Drawbar Organ, 24 Nylon Guitar, 27 Clean Guitar, 30 Distortion Guitar,
+32 Acoustic Bass, 33 Finger Bass, 38 Synth Bass 1, 39 Synth Bass 2,
+40 Violin, 48 String Ensemble 1, 52 Choir Aahs, 56 Trumpet, 61 Brass Section,
+62 SynthBrass 1, 71 Clarinet, 73 Flute, 80 Lead 1 (square), 81 Lead 2 (saw),
+87 Lead 8 (bass + lead), 88 Pad 1 (new age), 89 Pad 2 (warm), 90 Pad 3
+(polysynth), 95 Pad 8 (sweep), 98 FX 3 (crystal), 114 Steel Drums,
+118 Synth Drum. Full table: `crates/score/src/notes.rs` (`GM_PROGRAMS`).
+
+## Kits and drum names
+
+Every chip has `kit=basic`, laid out on GM drum keys so the same drum track
+plays on any chip or on the SoundFont. Names accepted on `channel=9` tracks:
+
+| name | key | | name | key |
+|---|---|---|---|---|
+| `Kick` | 36 | | `KickAc` | 35 |
+| `Snare` | 38 | | `Snare2` | 40 |
+| `Stick` | 37 | | `Clap` | 39 |
+| `HiHatC` | 42 | | `HiHatP` | 44 |
+| `HiHatO` | 46 | | `Crash` | 49 |
+| `Ride` | 51 | | `Cowbell` | 56 |
+| `TomLo` | 43 | | `TomLo2` | 41 |
+| `TomMid` | 47 | | `TomMid2` | 45 |
+| `TomHi` | 50 | | `TomHi2` | 48 |
+
+The chip kits implement exactly these (35–51 and 56). The GM kit also knows
+`China Splash Tamb RideBell Crash2 Ride2 BongoHi BongoLo CongaHi CongaLo
+CongaMute TimbaleHi TimbaleLo AgogoHi AgogoLo Cabasa Maracas Claves WoodHi
+WoodLo TriMute TriOpen` and more (`crates/score/src/notes.rs`).
+
+On NES and Game Boy every kit sound except the cowbell is on the noise channel,
+so simultaneous hits cut each other; the last one on the line wins. On C64 and
+POKEY kicks and toms are pitched sweeps and need a free voice each.
+
+## Note effects
+
+| effect | chips | meaning |
+|---|---|---|
+| `arp=0,4,7` | all chips | arpeggio for this note only |
+| `slide=+2` / `slide=-5` | all chips | portamento of that many semitones over the note |
+| `duty=25` | nes, gameboy | duty for this note |
+| `wave=saw` / `dist=poly4` | c64 / atari | waveform or distortion for this note |
+| `vib=5/0.3` | all chips | vibrato for this note |
+| `vol=0.5` | all chips | gain for this note |
+| `cut=0.5` | all | stop the note after this many beats |
+
+GM tracks ignore chip effects except `cut`.
+
+## Track attributes
+
+`## TRACK` lines accept `mute=1`, `solo=1`, `vol=0..150` (percent), `pan=-100..100`
+(GM/MIDI tracks). `channel=9` or the word `Percussion` marks a drum track.
+
+## Assist vocabulary (MCP tools and the app's Assist tab)
+
+- Drum styles: `rock`, `funk`, `breakbeat`, `halftime`, `four`, `march`, `shuffle`.
+- Accompaniment: bass styles `eighths`, `walking`, `octaves`; comp styles
+  `arp16`, `stabs`, `pad`.
+- Progressions: chord names (`Am F C G`, `Am | F | C G` for several chords per
+  bar, `F#m7`, `Bdim`, `G7`) or roman numerals in the song key (`i VI III VII`).
+- Variations: `transpose:N`, `diatonic:N`, `octave:N`, `invert`, `thin`,
+  `retrograde`, `accent`.
+- Keys: `A minor`, `F# major`, `Dm`, `C`, `Eb dorian`, `G pentatonic minor`,
+  `A blues`, `E harmonic minor`.

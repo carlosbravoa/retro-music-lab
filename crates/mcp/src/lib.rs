@@ -36,6 +36,8 @@ pub enum Request {
     SongGet { track: Option<usize>, bars: Option<(u32, u32)> },
     /// Replace the whole song with `.score` text. Validated; errors carry line numbers.
     SongReplace { text: String },
+    /// Static checks on the open song, or on `.score` text without loading it.
+    SongCheck { text: Option<String> },
     /// Replace one track's notes from `.score` note lines (a `## TRACK` header line is optional).
     TrackReplace { track: usize, text: String },
     /// Add notes to a track.
