@@ -1,13 +1,24 @@
-//! Chip synth cores. M1 fills these in; M0 only defines the contract.
+//! Chip synth cores and the instrument layer that drives them.
 
-/// A monophonic-or-polyphonic sound source driven by note events, rendering
-/// stereo float frames. Chips are polled per block at the output sample rate.
+pub mod core;
+pub mod cores;
+pub mod instrument;
+pub mod presets;
+pub mod rack;
+
+pub use core::{ChipCore, VoiceKind, VoiceState};
+pub use rack::Rack;
+
+/// Legacy per-track synth contract (kept for the engine tests).
 pub trait ChipSynth: Send {
     fn note_on(&mut self, voice: u8, key: u8, vel: u8);
     fn note_off(&mut self, voice: u8, key: u8);
-    /// Set a named parameter (`duty`, `env`, `vib`...). Unknown keys are ignored.
     fn set_param(&mut self, voice: u8, key: &str, value: &str);
     fn all_notes_off(&mut self);
-    /// Add `out.len()/2` stereo frames into `out` (interleaved).
     fn render_add(&mut self, out: &mut [f32]);
+}
+
+/// MIDI key -> Hz (A4 = 440).
+pub fn key_to_hz(key: f32) -> f32 {
+    440.0 * 2f32.powf((key - 69.0) / 12.0)
 }
