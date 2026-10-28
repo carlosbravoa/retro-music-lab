@@ -42,6 +42,17 @@ to standard MIDI. Full scope and milestones: `SCOPE.md`.
   and song templates (`File > Save as template`), on-screen keyboard with the
   key map, velocity lane, oscilloscope, native file dialogs, welcome screen.
 
+## Install
+
+Snap (strict confinement, bundles the FluidR3 GM SoundFont and fonts):
+
+```sh
+snapcraft                      # builds chipsmith_<version>_amd64.snap with LXD
+sudo snap install --dangerous chipsmith_*.snap
+sudo snap connect chipsmith:alsa          # for hardware MIDI out
+chipsmith
+```
+
 ## Build and run
 
 ```sh
@@ -56,6 +67,9 @@ cargo build --release
 Needs SDL2 and OpenGL development libraries and a GM SoundFont. The app looks
 for `$CHIPSMITH_SF2`, then `assets/*.sf2`, then the usual system locations
 (`/usr/share/sounds/sf2/`).
+
+Right-click a note for chip effects (arpeggio, slide, duty, vibrato). Ctrl+E
+step-records at the playhead. Ctrl+Shift+L loops the selected bars.
 
 Keys (F1 in the app lists them): Space play/stop · Home to start · Ctrl+R record · Ctrl+L loop ·
 Ctrl+M metronome · Ctrl+K scale lock · Ctrl+H chord mode · Tab roll/grid ·
