@@ -401,6 +401,8 @@ pub struct ActiveNote {
     pub env: EnvState,
     pub frame: u32,
     pub age: u64,
+    /// The first frame, pushed at note-on, has not been rendered yet.
+    pub fresh: bool,
     pub effects: NoteEffects,
     pub kit_sound: Option<KitSound>,
     pub state: VoiceState,

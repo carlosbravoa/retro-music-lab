@@ -369,9 +369,18 @@ impl App {
         }
     }
 
+    /// The selected track plays a drum kit: keys are drums, not pitches.
+    pub fn selected_is_percussion(&self) -> bool {
+        self.selected.and_then(|i| self.doc.song().tracks.get(i)).map(|t| t.is_percussion()).unwrap_or(false)
+    }
+
     /// Pitches a physical key produces right now (scale lock, chord mode).
     fn pitches_for(&self, sc: Scancode) -> Vec<u8> {
-        let Some(raw) = self.keymap.note(sc) else { return vec![] };
+        let perc = self.selected_is_percussion();
+        let Some(raw) = self.keymap.note(sc, perc) else { return vec![] };
+        if perc {
+            return vec![raw]; // drums: no scale snapping, no chords
+        }
         let key = self.key();
         let p = match (self.scale_lock, key) {
             (true, Some(k)) => k.snap(raw),

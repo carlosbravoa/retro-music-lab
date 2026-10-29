@@ -116,7 +116,7 @@ pub fn tutorials() -> Vec<Tutorial> {
                 },
                 Step {
                     title: "Select the Drums track",
-                    text: "In the Tracks list on the left, click Drums. The selected track is the one you play with the keyboard and record into, and the Sound tab on the right shows its kit.",
+                    text: "In the Tracks list on the left, click Drums. The selected track is the one you play with the keyboard and record into, and the Sound tab on the right shows its kit. The keyboard at the bottom now plays drums: tap Z for the kick, X for the snare.",
                     prepare: nop,
                     done: |a| selected(a).map(|t| t.is_percussion()).unwrap_or(false),
                 },
@@ -163,9 +163,9 @@ pub fn tutorials() -> Vec<Tutorial> {
                 },
                 Step {
                     title: "Play hi-hats live",
-                    text: "With Loop on, press the red ● (Ctrl+R). After one bar of count-in, tap G (closed hat) on every eighth, or J for the open hat; Z is the kick and X the snare (the keyboard was shifted down an octave, PageUp/PageDown changes it). Every pass over the loop adds what you played. Press ● again to stop.",
+                    text: "With Loop on, press the red ● (Ctrl+R). After one bar of count-in, tap G (closed hat) on every eighth, or J for the open hat; Z is the kick and X the snare. Each key on the keyboard at the bottom shows its drum; grey keys have no sound in this kit. Every pass over the loop adds what you played. Press ● again to stop.",
                     prepare: |a| {
-                        a.keymap.octave = -1;
+                        a.keymap.octave = 0;
                         note_drums(a);
                     },
                     done: |a| !a.recording && drum_notes(a) > a.tut.baseline,
@@ -419,7 +419,7 @@ impl App {
             .collapsible(true)
             .resizable(false)
             .default_width(330.0)
-            .anchor(Align2::LEFT_BOTTOM, Vec2::new(12.0, if self.uist.show_keys && !self.doc.song().tracks.is_empty() { -104.0 } else { -36.0 }))
+            .anchor(Align2::LEFT_BOTTOM, Vec2::new(12.0, if self.uist.show_keys && !self.doc.song().tracks.is_empty() { -(46.0 + crate::keyboard_strip::height(self)) } else { -36.0 }))
             .show(ctx, |ui| {
                 ui.set_width(330.0);
                 ui.horizontal(|ui| {

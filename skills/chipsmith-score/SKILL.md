@@ -67,10 +67,10 @@ chipsmith song.mid --save song.score               # MIDI -> .score (GM tracks)
   1 wave + 1 noise. C64: 3 voices of any waveform. POKEY: 4 channels (a 16-bit
   `pair=1` instrument takes 2). If the song needs more at once, Chipsmith spawns
   a second chip (the checker says so). `strict: 1` in the header forbids that.
-- **Drums share the noise channel** on NES and Game Boy, so a hat and a kick on
-  the same tick cut each other: that is the real hardware sound. Write the kick
-  slightly louder and let hats fill the gaps. A kit never needs more than one
-  voice per kind.
+- **Drums share the noise channel** on NES and Game Boy. A hit cuts the one
+  before it, as on the hardware; when two land on the same tick the hat gives
+  way to the kick or snare (then cymbals to drums, then the louder hit), so a
+  hat on every eighth is fine. A kit never needs more than one voice per kind.
 - **Bass on NES is the triangle** (no volume envelope, one octave lower than it
   looks is fine). On Game Boy use `voice=wave wave=bass`. On C64 a filtered saw.
 - **Key.** Always set `key:`; the app's Scale lock, the harmony tools and the

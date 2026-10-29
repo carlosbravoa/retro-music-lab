@@ -156,8 +156,10 @@ CongaMute TimbaleHi TimbaleLo AgogoHi AgogoLo Cabasa Maracas Claves WoodHi
 WoodLo TriMute TriOpen` and more (`crates/score/src/notes.rs`).
 
 On NES and Game Boy every kit sound except the cowbell is on the noise channel,
-so simultaneous hits cut each other; the last one on the line wins. On C64 and
-POKEY kicks and toms are pitched sweeps and need a free voice each.
+so a hit cuts the previous one. Hits on the same tick are resolved by
+priority: kick/snare/toms beat cymbals, cymbals beat hats, then the louder
+hit, so a hat under a kick is simply dropped. On C64 and POKEY kicks and toms
+are pitched sweeps and need a free voice each.
 
 ## Note effects
 

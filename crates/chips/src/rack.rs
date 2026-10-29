@@ -169,6 +169,14 @@ impl Rack {
                 }
             }
             if let Some((ui, vi)) = hit {
+                // Two hits on the same tick (the earlier one has not rendered a frame
+                // yet) collide instead of following each other: the one that matters
+                // more wins, so a hat never silences the kick written under it.
+                if let Some(prev) = self.units[ui].slots[vi].as_ref() {
+                    if prev.fresh && kit_priority(prev.key, prev.vel) >= kit_priority(key, vel) {
+                        return;
+                    }
+                }
                 self.free(ui, vi);
             }
         }
@@ -188,7 +196,7 @@ impl Rack {
         }
         self.age += 1;
         let effects = NoteEffects::parse(&def.chip, kind, effects);
-        let mut note = ActiveNote { inst, key, vel, gate: true, env: EnvState::new(), frame: 0, age: self.age, effects, kit_sound, state: VoiceState::default() };
+        let mut note = ActiveNote { inst, key, vel, gate: true, env: EnvState::new(), frame: 0, age: self.age, fresh: true, effects, kit_sound, state: VoiceState::default() };
         // push the first frame immediately so short notes are never missed
         let st = note.frame(&def);
         unit.core.set_voice(v, &st);
@@ -237,6 +245,13 @@ impl Rack {
             for v in 0..u.slots.len() {
                 let mut done = false;
                 if let Some(n) = u.slots[v].as_mut() {
+                    if n.fresh {
+                        // Its note-on state has not produced a sample yet: a tick
+                        // right after the trigger would otherwise skip a one-frame
+                        // sound (closed hat, stick) entirely.
+                        n.fresh = false;
+                        continue;
+                    }
                     if let Some(def) = defs.get(&n.inst) {
                         let st = n.frame(def);
                         u.core.set_voice(v, &st);
@@ -292,9 +307,56 @@ impl Rack {
     }
 }
 
+/// Rank of a drum hit when two land on the same tick: hats give way to
+/// everything, cymbals to drums, then the louder hit, then the lower key.
+fn kit_priority(key: u8, vel: u8) -> (u8, u8, std::cmp::Reverse<u8>) {
+    let class = match key {
+        42 | 44 | 46 => 0,
+        49 | 51 | 52 | 53 | 55 | 57 | 59 => 1,
+        _ => 2,
+    };
+    (class, vel, std::cmp::Reverse(key))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn sounding_keys(r: &Rack) -> Vec<u8> {
+        let mut k: Vec<u8> = r.units.iter().flat_map(|u| u.slots.iter().flatten().map(|n| n.key)).collect();
+        k.sort();
+        k
+    }
+
+    #[test]
+    fn one_frame_drum_sounds_even_when_a_tick_follows_the_trigger() {
+        let mut r = Rack::new(48000);
+        r.configure(vec![def(2, &[("chip", "nes"), ("voice", "noise"), ("kit", "basic")])]);
+        r.note_on(2, 42, 85, &[]); // closed hat: 40 ms decay, one frame of sound
+        let mut buf = vec![0f32; 2 * 800]; // exactly one 60 Hz frame: tick runs first
+        r.render_add(&mut buf);
+        assert!(buf.iter().any(|x| x.abs() > 0.001), "closed hat rendered silence");
+    }
+
+    #[test]
+    fn simultaneous_kit_hits_keep_the_kick() {
+        let mut r = Rack::new(48000);
+        r.configure(vec![def(2, &[("chip", "nes"), ("voice", "noise"), ("kit", "basic")])]);
+        // kick then hat on the same tick: the hat must not cut the kick
+        r.note_on(2, 36, 118, &[]);
+        r.note_on(2, 42, 85, &[]);
+        assert_eq!(sounding_keys(&r), vec![36]);
+        // hat first, kick second: the kick replaces the hat
+        r.all_notes_off();
+        r.note_on(2, 42, 85, &[]);
+        r.note_on(2, 36, 95, &[]);
+        assert_eq!(sounding_keys(&r), vec![36]);
+        // after a frame has rendered, the next hit cuts the previous one as before
+        let mut buf = vec![0f32; 2 * 2000];
+        r.render_add(&mut buf);
+        r.note_on(2, 42, 85, &[]);
+        assert_eq!(sounding_keys(&r), vec![42]);
+    }
 
     fn def(id: u32, params: &[(&str, &str)]) -> InstrumentDef {
         let p: Vec<(String, String)> = params.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
