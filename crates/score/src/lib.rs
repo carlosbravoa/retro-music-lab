@@ -46,3 +46,9 @@ pub enum LoadError {
     #[error(transparent)]
     Midi(#[from] midi::MidiError),
 }
+
+/// `strict: 1` in the header: hardware-accurate playback (one real chip per
+/// type, drums cut each other) and a checker that treats overflow as an error.
+pub fn is_strict(song: &model::Song) -> bool {
+    matches!(attr(&song.extra_header, "strict"), Some("1") | Some("true") | Some("yes"))
+}

@@ -140,10 +140,9 @@ impl Sequencer {
     fn set_song(&mut self, p: Arc<Playable>, synths: &mut Synths) {
         self.all_notes_off(synths);
         let defs: Vec<InstrumentDef> = p.song.instruments.iter().filter_map(|i| InstrumentDef::from_params(i.id, &i.name, &i.params)).collect();
-        synths.rack.max_units = match score::attr(&p.song.extra_header, "strict") {
-            Some("1") | Some("true") | Some("yes") => 1,
-            _ => 4,
-        };
+        let accurate = score::is_strict(&p.song);
+        synths.rack.accurate = accurate;
+        synths.rack.max_units = if accurate { 1 } else { 16 };
         synths.rack.configure(defs);
         self.mutes = p.routes.iter().map(|r| r.muted).collect();
         for r in &p.routes {

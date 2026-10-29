@@ -51,6 +51,7 @@ tracks: 2
 | `key` | free text, e.g. `A minor`; used by the harmony helper |
 | `swing` | percent, applied to off-beat grid units at playback |
 | `preset` | default chip for new tracks: `gm`, `nes`, `c64`, `atari`, `gameboy` |
+| `strict` | `1` for hardware accuracy: one real chip per type (voices are stolen instead of adding a chip) and drums cut each other on the shared channel; the checker treats overflow as an error. Off by default. |
 | `length_bars`, `tracks` | informational, recomputed on write |
 
 ## Blocks

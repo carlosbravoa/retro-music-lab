@@ -1,6 +1,8 @@
-//! Voice allocation across chip units. One unit per chip by default (authentic
-//! voice limits); when a chip runs out of voices a second unit is spawned (the
-//! "escape") up to `max_units`, and the UI shows the count as a warning.
+//! Voice allocation across chip units. By default a song is not bound to the
+//! hardware: when a chip runs out of voices another unit of it is spawned (up
+//! to `max_units`) and drum hits ring out side by side. `accurate` keeps one
+//! chip's limits: voices are stolen instead of added and a kit shares one
+//! voice per kind, so drums cut each other as on the real thing.
 
 use crate::core::{ChipCore, VoiceKind, VoiceState};
 use crate::cores::new_core;
@@ -20,6 +22,9 @@ pub struct Rack {
     units: Vec<Unit>,
     defs: HashMap<u32, InstrumentDef>,
     pub max_units: usize,
+    /// Hardware-accurate mode: kit hits of the same voice kind cut each other
+    /// (same-tick hits resolved by `kit_priority`). Set `max_units` to 1 too.
+    pub accurate: bool,
     frame_acc: f64,
     age: u64,
     silent: VoiceState,
@@ -31,7 +36,7 @@ pub struct Rack {
 
 impl Rack {
     pub fn new(sample_rate: u32) -> Self {
-        Rack { sample_rate, units: Vec::new(), defs: HashMap::new(), max_units: 4, frame_acc: 0.0, age: 0, silent: VoiceState::default(), mix: Vec::new(), dc: [(0.0, 0.0); 2] }
+        Rack { sample_rate, units: Vec::new(), defs: HashMap::new(), max_units: 16, accurate: false, frame_acc: 0.0, age: 0, silent: VoiceState::default(), mix: Vec::new(), dc: [(0.0, 0.0); 2] }
     }
 
     /// Replace the instrument set. Units stay (and keep sounding notes).
@@ -155,9 +160,19 @@ impl Rack {
         }
         let kind = kit_sound.as_ref().map(|s| s.kind).unwrap_or(def.kind);
         let paired = def.chip == "atari" && def.voice_params.iter().any(|(k, v)| k == "pair" && v == "1");
-        // Drum kits live on one channel per voice kind: a new hit cuts the previous
-        // one of the same kind (authentic), instead of grabbing another voice.
-        if def.kit.is_some() {
+        // Without accuracy a kit only chokes the open hat with a closed/pedal one.
+        if def.kit.is_some() && !self.accurate && matches!(key, 42 | 44) {
+            for ui in 0..self.units.len() {
+                for vi in 0..self.units[ui].slots.len() {
+                    if self.units[ui].slots[vi].as_ref().map(|n| n.inst == inst && n.key == 46).unwrap_or(false) {
+                        self.free(ui, vi);
+                    }
+                }
+            }
+        }
+        // Accurate: drum kits live on one channel per voice kind, so a new hit cuts
+        // the previous one of the same kind instead of grabbing another voice.
+        if def.kit.is_some() && self.accurate {
             let mut hit: Option<(usize, usize)> = None;
             for (ui, u) in self.units.iter().enumerate() {
                 for (vi, s) in u.slots.iter().enumerate() {
@@ -339,8 +354,26 @@ mod tests {
     }
 
     #[test]
+    fn free_mode_lets_drums_ring_together() {
+        let mut r = Rack::new(48000);
+        r.configure(vec![def(2, &[("chip", "nes"), ("voice", "noise"), ("kit", "basic")])]);
+        r.note_on(2, 36, 118, &[]);
+        r.note_on(2, 42, 85, &[]);
+        r.note_on(2, 38, 112, &[]);
+        assert_eq!(sounding_keys(&r), vec![36, 38, 42]); // three noise voices: three NES units
+        assert_eq!(r.unit_count("nes"), 3);
+        // the closed hat still chokes the open one
+        r.all_notes_off();
+        r.note_on(2, 46, 90, &[]);
+        r.note_on(2, 42, 85, &[]);
+        assert_eq!(sounding_keys(&r), vec![42]);
+    }
+
+    #[test]
     fn simultaneous_kit_hits_keep_the_kick() {
         let mut r = Rack::new(48000);
+        r.accurate = true;
+        r.max_units = 1;
         r.configure(vec![def(2, &[("chip", "nes"), ("voice", "noise"), ("kit", "basic")])]);
         // kick then hat on the same tick: the hat must not cut the kick
         r.note_on(2, 36, 118, &[]);

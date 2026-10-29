@@ -16,8 +16,10 @@ to standard MIDI. Full scope and milestones: `SCOPE.md`.
   sequencer, tempo map, loop, metronome, mute, undo/redo.
 - Instruments: per-chip templates and drum kits, 60 Hz envelopes, vibrato,
   arpeggio and duty macros, per-note effects (`arp=`, `slide=`, `duty=`...).
-  Voice limits are real per chip; extra units are spawned when exceeded and the
-  panel warns. `strict: 1` in the header forbids extra units.
+  Not bound to the hardware by default: extra chip units are added when a chip
+  runs out of voices and drums ring together. `strict: 1` in the header (Song
+  tab: Hardware accurate) keeps one real chip, with voice stealing and drums
+  cutting each other on the shared channel.
 - Piano roll with mouse editing (click adds, drag moves, edge resizes, Delete),
   tracker grid view (Tab), live recording over the loop with count-in and grid
   quantize (Ctrl+R), scale lock and chord mode on the PC keyboard.

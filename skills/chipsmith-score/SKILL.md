@@ -63,14 +63,15 @@ chipsmith song.mid --save song.score               # MIDI -> .score (GM tracks)
 - **One voice per note.** Chip instruments are mono unless `poly=` is set.
   Overlapping notes on a mono track steal each other. Chords on a chip are
   `arp=0,4,7` on one note (classic chiptune arpeggio), or separate tracks.
-- **Voice budget.** NES: 2 pulse + 1 triangle + 1 noise. Game Boy: 2 pulse +
-  1 wave + 1 noise. C64: 3 voices of any waveform. POKEY: 4 channels (a 16-bit
-  `pair=1` instrument takes 2). If the song needs more at once, Chipsmith spawns
-  a second chip (the checker says so). `strict: 1` in the header forbids that.
-- **Drums share the noise channel** on NES and Game Boy. A hit cuts the one
-  before it, as on the hardware; when two land on the same tick the hat gives
-  way to the kick or snare (then cymbals to drums, then the louder hit), so a
-  hat on every eighth is fine. A kit never needs more than one voice per kind.
+- **Voice budget is optional.** A real NES has 2 pulse + 1 triangle + 1 noise,
+  a Game Boy 2 pulse + 1 wave + 1 noise, a C64 3 voices of any waveform, a
+  POKEY 4 channels (a 16-bit `pair=1` instrument takes 2). By default Chipsmith
+  adds another copy of the chip when a song needs more, and drums ring
+  together; the checker only mentions it as info. Only when the user asks for
+  hardware accuracy put `strict: 1` in the header: then one chip's limits
+  apply, overflow is a checker error, and on NES/Game Boy drums share the
+  noise channel so a hit cuts the previous one (same-tick hits: hats give way
+  to kick and snare). Stay within the real budget in that case.
 - **Bass on NES is the triangle** (no volume envelope, one octave lower than it
   looks is fine). On Game Boy use `voice=wave wave=bass`. On C64 a filtered saw.
 - **Key.** Always set `key:`; the app's Scale lock, the harmony tools and the

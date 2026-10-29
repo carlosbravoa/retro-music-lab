@@ -468,7 +468,7 @@ impl App {
                     for (i, chip) in chips::presets::CHIPS.iter().enumerate() {
                         let u = st.chip_units[i].load(Ordering::Relaxed);
                         if u > 0 {
-                            chips_txt.push(format!("{} {}v{}", chips::presets::chip_display_name(chip).split(' ').next().unwrap_or(chip), st.chip_voices[i].load(Ordering::Relaxed), if u > 1 { format!(" x{u}!") } else { String::new() }));
+                            chips_txt.push(format!("{} {}v{}", chips::presets::chip_display_name(chip).split(' ').next().unwrap_or(chip), st.chip_voices[i].load(Ordering::Relaxed), if u > 1 { format!(" x{u}") } else { String::new() }));
                         }
                     }
                     ui.label(RichText::new(format!("oct {:+}  vel {}  ·  load {}%  {}", self.keymap.octave, self.keymap.velocity, st.load_pct.load(Ordering::Relaxed), chips_txt.join("  "))).small().color(TEXT_DIM));
@@ -927,8 +927,8 @@ impl App {
                 self.doc.edit("preset", |s| s.preset = p);
             }
         });
-        let mut strict = matches!(score::attr(&self.doc.song().extra_header, "strict"), Some("1"));
-        if ui.checkbox(&mut strict, "Strict chip limits (never spawn extra chip units)").changed() {
+        let mut strict = score::is_strict(self.doc.song());
+        if ui.checkbox(&mut strict, "Hardware accurate").on_hover_text("One real chip per type: its voice limits apply (extra notes steal voices instead of adding a chip) and drum hits cut each other on the shared channel, as on the console. Off by default: chips are added as needed and drums ring together.").changed() {
             self.doc.edit("strict", |s| {
                 if strict {
                     score::set_attr(&mut s.extra_header, "strict", "1");
@@ -988,7 +988,7 @@ impl App {
             let voices = st.chip_voices[i].load(Ordering::Relaxed);
             let text = format!("{}: {voices} voices · {units} unit{}", chips::presets::chip_display_name(chip), if units == 1 { "" } else { "s" });
             if units > 1 {
-                ui.label(RichText::new(format!("{text}  (exceeds one real chip)")).color(theme::WARN));
+                ui.label(RichText::new(format!("{text}  (more than one real chip; fine unless you want hardware accuracy)")).color(TEXT_DIM));
             } else {
                 ui.label(text);
             }

@@ -13,9 +13,12 @@ line. `chipsmith --check` flags unknown keys and bad values.
 | `c64` (alias `sid`) | 3 | any waveform per voice | full range | hardware ADSR, one multimode filter per chip, sync and ring between voices |
 | `atari` (alias `pokey`) | 4 | any distortion per channel | 8-bit dividers; `pair=1` for 16-bit precision | distortions are the sound; `clock` changes pitch resolution |
 
-A song may use several chips and SoundFont tracks at once. When one chip's
-voices are all busy, Chipsmith starts another copy of that chip (up to 4). Put
-`strict: 1` in the header to forbid that and keep the song hardware-accurate.
+A song may use several chips and SoundFont tracks at once. By default it is
+not bound to the hardware: when one chip's voices are all busy, Chipsmith
+starts another copy of that chip (up to 16), and drum hits ring out side by
+side. Put `strict: 1` in the header for hardware accuracy: one real chip per
+type (extra notes steal voices, the checker reports overflow as an error) and
+drums that cut each other on the shared channel.
 
 ## Common instrument parameters (all chips)
 
@@ -156,10 +159,11 @@ CongaMute TimbaleHi TimbaleLo AgogoHi AgogoLo Cabasa Maracas Claves WoodHi
 WoodLo TriMute TriOpen` and more (`crates/score/src/notes.rs`).
 
 On NES and Game Boy every kit sound except the cowbell is on the noise channel,
-so a hit cuts the previous one. Hits on the same tick are resolved by
-priority: kick/snare/toms beat cymbals, cymbals beat hats, then the louder
-hit, so a hat under a kick is simply dropped. On C64 and POKEY kicks and toms
-are pitched sweeps and need a free voice each.
+so with `strict: 1` a hit cuts the previous one; hits on the same tick are
+resolved by priority (kick/snare/toms beat cymbals, cymbals beat hats, then
+the louder hit), so a hat under a kick is simply dropped. Without `strict`
+every hit gets its own voice; only a closed or pedal hat chokes the open hat.
+On C64 and POKEY kicks and toms are pitched sweeps and need a free voice each.
 
 ## Note effects
 

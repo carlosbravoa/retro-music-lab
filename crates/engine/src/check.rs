@@ -7,7 +7,7 @@ use crate::assist;
 use crate::theory::Key;
 use chips::core::VoiceKind;
 use chips::instrument::{Envelope, InstrumentDef, Vibrato};
-use score::model::{attr, Song, Track};
+use score::model::{Song, Track};
 use score::notes::{drum_name, note_name};
 
 fn pitch_name(p: u8) -> String {
@@ -326,9 +326,9 @@ pub fn check(song: &Song) -> Report {
             }
         }
         if let Some(d) = def {
-            if is_kit {
-                // a kit hit cuts the previous hit of the same voice kind on the same
-                // instrument, so a kit never needs more than one voice per kind
+            if is_kit && score::is_strict(song) {
+                // accurate: a kit hit cuts the previous hit of the same voice kind on
+                // the same instrument, so a kit never needs more than one voice per kind
                 spans.sort_by_key(|s| s.0);
                 let mut last: BTreeMap<String, usize> = BTreeMap::new();
                 for i in 0..spans.len() {
@@ -370,7 +370,7 @@ pub fn check(song: &Song) -> Report {
     }
 
     // ---- chip voice budget ----------------------------------------------
-    let strict = matches!(attr(&song.extra_header, "strict"), Some("1") | Some("true") | Some("yes"));
+    let strict = score::is_strict(song);
     for (chip, u) in &usage {
         let layout = chip_voices(chip);
         let mut ev = u.events.clone();
@@ -394,11 +394,11 @@ pub fn check(song: &Song) -> Report {
             }
         }
         if worst.0 > 1 {
-            let level = if strict { Level::Error } else { Level::Warning };
-            r.push(level, format!("chip {chip}: needs {} chips at {} (one {chip} has {} voices: {}); {}", worst.0, pos(song, worst.1), layout.len(), describe_layout(layout), if strict { "strict: 1 forbids extra chips" } else { "extra chips are spawned automatically (max 4); add 'strict: 1' to the header to forbid" }));
+            let level = if strict { Level::Error } else { Level::Info };
+            r.push(level, format!("chip {chip}: needs {} chips at {} (one {chip} has {} voices: {}); {}", worst.0, pos(song, worst.1), layout.len(), describe_layout(layout), if strict { "strict: 1 keeps one chip, so notes would be stolen" } else { "extra chips are added as needed (up to 16); 'strict: 1' in the header keeps one real chip" }));
         }
-        if worst.0 > 4 {
-            r.push(Level::Error, format!("chip {chip}: more than 4 chips needed; notes will be stolen"));
+        if worst.0 > 16 && !strict {
+            r.push(Level::Error, format!("chip {chip}: more than 16 chips needed; notes will be stolen"));
         }
     }
 
