@@ -194,7 +194,8 @@ impl RollView {
                 }
             }
         }
-        if resp.secondary_clicked() {
+        // right-click, or a long press on a touch screen
+        if resp.secondary_clicked() || resp.long_touched() {
             self.ctx_note = None;
             if let Some(pos) = resp.interact_pointer_pos() {
                 if pos.x >= grid.min.x && pos.y < lane.min.y {

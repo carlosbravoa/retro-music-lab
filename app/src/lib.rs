@@ -1,0 +1,1413 @@
+//! Chipsmith: retro music maker. SDL2 window, egui UI, audio callback into the
+//! engine. See SCOPE.md for the milestones.
+//!
+//! This is a library so the desktop binary (`main.rs`) and the Android port
+//! (`../chipsmith-android`, which exports `SDL_main`) share every line; the
+//! platform differences are gated in `platform.rs`, `midi.rs`, `filebrowser.rs`
+//! and a few `cfg!(target_os = "android")` branches in [`run`].
+
+mod arrange_ui;
+mod assist_ui;
+mod bridge;
+mod filebrowser;
+mod grid;
+mod inst_editor;
+mod keyboard_strip;
+mod keys;
+mod library;
+mod midi;
+mod platform;
+mod settings;
+mod theme;
+mod tracks_ui;
+mod tutorial;
+mod ui;
+mod render;
+mod roll;
+
+use anyhow::{Context, Result};
+use egui_sdl2_gl::egui::FullOutput;
+use egui_sdl2_gl::sdl2::audio::{AudioCallback, AudioSpecDesired};
+use egui_sdl2_gl::sdl2::event::{Event, WindowEvent};
+use egui_sdl2_gl::sdl2::keyboard::{Keycode, Mod, Scancode};
+use egui_sdl2_gl::sdl2::video::{GLProfile, SwapInterval};
+use egui_sdl2_gl::{egui, gl, sdl2, DpiScaling, ShaderVersion};
+use engine::theory::Key;
+use engine::{Command, Document, EngineHandle};
+use grid::GridView;
+use keys::KeyMap;
+use roll::RollView;
+use score::{Note, Song, Tick, PPQ};
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::atomic::Ordering;
+use std::time::Instant;
+
+struct Callback {
+    engine: engine::AudioEngine,
+}
+
+impl AudioCallback for Callback {
+    type Channel = f32;
+    fn callback(&mut self, out: &mut [f32]) {
+        self.engine.render(out);
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum View {
+    Roll,
+    Grid,
+}
+
+/// What is holding a note down: a PC key or a finger on the on-screen piano.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum HeldKey {
+    Key(Scancode),
+    Finger(i64),
+}
+
+/// Quantize grid: divisions per beat, optionally triplet.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Quant {
+    div: u32,
+    triplet: bool,
+}
+
+impl Quant {
+    const CHOICES: [(Quant, &'static str); 7] = [
+        (Quant { div: 1, triplet: false }, "1/4"),
+        (Quant { div: 2, triplet: false }, "1/8"),
+        (Quant { div: 4, triplet: false }, "1/16"),
+        (Quant { div: 8, triplet: false }, "1/32"),
+        (Quant { div: 2, triplet: true }, "1/8T"),
+        (Quant { div: 4, triplet: true }, "1/16T"),
+        (Quant { div: 1, triplet: true }, "1/4T"),
+    ];
+    fn ticks(self) -> Tick {
+        let t = PPQ as Tick / self.div as Tick;
+        if self.triplet { t * 2 / 3 } else { t }
+    }
+    fn label(self) -> &'static str {
+        Self::CHOICES.iter().find(|(q, _)| *q == self).map(|(_, l)| *l).unwrap_or("?")
+    }
+}
+
+pub struct App {
+    pub doc: Document,
+    pub handle: EngineHandle,
+    pub roll: RollView,
+    pub grid: GridView,
+    pub view: View,
+    pub uist: ui::UiState,
+    pub editor: inst_editor::EditorState,
+    pub tracks_ui: tracks_ui::TracksState,
+    pub quit: bool,
+    pub last_autosave: Option<std::time::Instant>,
+    pub selected: Option<usize>,
+    pub keymap: KeyMap,
+    /// Held key or finger -> sounding pitches (several in chord mode).
+    pub held: HashMap<HeldKey, Vec<u8>>,
+    /// Piano keys of the on-screen strip, as drawn this frame (black keys first).
+    pub key_hits: Vec<(u8, egui::Rect)>,
+    /// Last touch event; the strip ignores SDL's emulated mouse click meanwhile.
+    pub last_touch: Option<Instant>,
+    /// In-app file browser (Android), when open.
+    pub browser: Option<filebrowser::FileBrowser>,
+    pub assist: assist_ui::AssistState,
+    pub tut: tutorial::TutorialState,
+    pub arr: arrange_ui::ArrangeState,
+    pub looping: bool,
+    /// Loop range set by an agent or a section; None = whole song.
+    pub loop_custom: Option<(Tick, Tick)>,
+    pub mcp_rx: Option<std::sync::mpsc::Receiver<mcp::Call>>,
+    pub metronome: bool,
+    pub scale_lock: bool,
+    pub chord_mode: bool,
+    pub step_record: bool,
+    pub quant: Quant,
+    pub recording: bool,
+    /// Notes recorded in the current pass, not yet committed.
+    pub take: Vec<Note>,
+    /// Pitch -> (start tick, velocity) for keys still held while recording.
+    pub pending: HashMap<u8, (Tick, u8)>,
+    pub last_wraps: u32,
+    pub settings: settings::Settings,
+    /// Current UI scale (points -> pixels) and the detected default.
+    pub ui_scale: f32,
+    pub auto_scale: f32,
+    /// Set when the user changed the scale; the main loop rebuilds the painter.
+    pub rescale: bool,
+    pub midi_out: Option<midi::MidiOut>,
+    pub midi_ports: Vec<String>,
+    pub gm_to_midi: bool,
+    pub status_line: String,
+    pub sf2_name: String,
+    pub path_field: String,
+    pub last_sent_revision: u64,
+}
+
+impl App {
+    fn new(handle: EngineHandle, sf2_name: String) -> App {
+        App {
+            doc: Document::new(Song::default(), None),
+            handle,
+            roll: RollView::default(),
+            grid: GridView::default(),
+            view: View::Roll,
+            uist: ui::UiState { show_keys: true, show_scope: true, ..Default::default() },
+            editor: inst_editor::EditorState::default(),
+            tracks_ui: tracks_ui::TracksState::default(),
+            quit: false,
+            last_autosave: None,
+            selected: None,
+            keymap: KeyMap::default(),
+            held: HashMap::new(),
+            key_hits: Vec::new(),
+            last_touch: None,
+            browser: None,
+            assist: assist_ui::AssistState::default(),
+            tut: tutorial::TutorialState::default(),
+            arr: arrange_ui::ArrangeState::default(),
+            looping: false,
+            loop_custom: None,
+            mcp_rx: None,
+            metronome: false,
+            scale_lock: false,
+            chord_mode: false,
+            step_record: false,
+            quant: Quant { div: 4, triplet: false },
+            recording: false,
+            take: Vec::new(),
+            pending: HashMap::new(),
+            last_wraps: 0,
+            settings: settings::Settings::default(),
+            ui_scale: 1.0,
+            auto_scale: 1.0,
+            rescale: false,
+            midi_out: None,
+            midi_ports: Vec::new(),
+            gm_to_midi: false,
+            status_line: if platform::touch_first() { "New or Demo to start, or open a .score/.mid. Tap the piano to play, ● records.".into() } else { "New or Demo to start, or open a .score/.mid. Space plays, Z-/ and Q-] play notes, Ctrl+R records.".into() },
+            sf2_name,
+            path_field: String::new(),
+            last_sent_revision: u64::MAX,
+        }
+    }
+
+    /// Apply loaded settings to the live state.
+    fn apply_settings(&mut self) {
+        let s = self.settings.clone();
+        self.quant = Quant { div: s.quant_div.max(1), triplet: s.quant_triplet };
+        self.metronome = s.metronome;
+        self.handle.send(Command::SetMetronome(s.metronome));
+        self.keymap.velocity = s.velocity.clamp(1, 127);
+        self.keymap.octave = s.octave.clamp(-4, 4);
+        self.tut.completed = s.tutorials_done.clone();
+        self.uist.show_keys = s.show_keys;
+        self.uist.show_scope = s.show_scope;
+        if !s.midi_port.is_empty() {
+            self.open_midi_port(&s.midi_port);
+        }
+    }
+
+    pub fn set_scale(&mut self, scale: f32) {
+        let scale = (scale * 4.0).round() / 4.0;
+        self.ui_scale = scale.clamp(0.75, 4.0);
+        self.settings.ui_scale = if (self.ui_scale - self.auto_scale).abs() < 0.01 { 0.0 } else { self.ui_scale };
+        self.rescale = true;
+        self.status_line = format!("UI scale {}x (Ctrl+= / Ctrl+- / Ctrl+0 auto)", self.ui_scale);
+    }
+
+    fn snapshot_settings(&mut self) {
+        self.settings.quant_div = self.quant.div;
+        self.settings.quant_triplet = self.quant.triplet;
+        self.settings.metronome = self.metronome;
+        self.settings.velocity = self.keymap.velocity;
+        self.settings.octave = self.keymap.octave;
+        self.settings.midi_port = self.midi_out.as_ref().map(|m| m.name.clone()).unwrap_or_default();
+        self.settings.last_file = self.doc.path.as_ref().map(|p| p.display().to_string()).unwrap_or_default();
+        self.settings.show_keys = self.uist.show_keys;
+        self.settings.show_scope = self.uist.show_scope;
+    }
+
+    pub fn save_settings(&mut self) {
+        self.snapshot_settings();
+        self.settings.save();
+    }
+
+    pub fn open_midi_port(&mut self, name: &str) {
+        self.close_midi_port();
+        let (tx, rx) = rtrb::RingBuffer::new(4096);
+        match midi::MidiOut::open(name, rx) {
+            Ok(m) => {
+                self.status_line = format!("MIDI out: {}", m.name);
+                self.midi_out = Some(m);
+                self.handle.send(Command::SetMidiOut(Some(tx)));
+            }
+            Err(e) => self.status_line = format!("MIDI out: {e}"),
+        }
+    }
+
+    pub fn close_midi_port(&mut self) {
+        if self.midi_out.is_some() {
+            self.handle.send(Command::SetMidiOut(None));
+            self.midi_out = None;
+        }
+    }
+
+    pub fn push_song(&mut self) {
+        self.handle.send(Command::SetSong(self.doc.playable()));
+        self.last_sent_revision = self.doc.revision;
+        if self.selected.map(|s| s >= self.doc.song().tracks.len()).unwrap_or(true) {
+            self.selected = (!self.doc.song().tracks.is_empty()).then_some(0);
+        }
+        self.apply_loop();
+    }
+
+    pub fn loop_range(&self) -> (Tick, Tick) {
+        if let Some(r) = self.loop_custom {
+            return r;
+        }
+        let song = self.doc.song();
+        let end = song.tick_of_bar(song.length_bars() + 1);
+        (0, end.max(song.ticks_per_bar()))
+    }
+
+    pub fn apply_loop(&mut self) {
+        let range = self.looping.then(|| self.loop_range());
+        self.handle.send(Command::SetLoop(range));
+    }
+
+    pub fn key(&self) -> Option<Key> {
+        self.doc.song().key.as_deref().and_then(Key::parse)
+    }
+
+    pub fn open(&mut self, path: PathBuf) {
+        match score::load_path(&path) {
+            Ok(song) => {
+                let n: usize = song.tracks.iter().map(|t| t.notes.len()).sum();
+                let msg = format!("Loaded {} ({} tracks, {} notes, {:.0} bpm)", path.display(), song.tracks.len(), n, song.initial_bpm());
+                self.load_song(song, Some(path), msg);
+            }
+            Err(e) => self.status_line = format!("Open failed: {e}"),
+        }
+    }
+
+    pub fn load_song(&mut self, song: Song, path: Option<PathBuf>, msg: String) {
+        self.status_line = msg;
+        if let Some(p) = &path {
+            self.settings.push_recent(&p.display().to_string());
+        }
+        self.path_field = path.as_ref().map(|p| p.display().to_string()).unwrap_or_default();
+        self.doc = Document::new(song, path);
+        self.selected = (!self.doc.song().tracks.is_empty()).then_some(0);
+        self.roll.selection.clear();
+        self.recording = false;
+        self.take.clear();
+        self.pending.clear();
+        self.handle.send(Command::Stop);
+        self.handle.send(Command::Seek(0));
+        self.push_song();
+    }
+
+    pub fn save(&mut self) {
+        if self.doc.path.as_ref().map(|p| p.extension().map(|e| e != "score").unwrap_or(true)).unwrap_or(true) {
+            let p = self.doc.path.clone().unwrap_or_else(|| PathBuf::from("untitled.score")).with_extension("score");
+            self.doc.path = Some(p);
+        }
+        match self.doc.save() {
+            Ok(p) => {
+                self.status_line = format!("Saved {}", p.display());
+                self.path_field = p.display().to_string();
+                self.settings.push_recent(&p.display().to_string());
+                if let Some(a) = library::autosave_path() {
+                    let _ = std::fs::remove_file(a);
+                }
+            }
+            Err(e) => self.status_line = format!("Save failed: {e}"),
+        }
+    }
+
+    pub fn toggle_play(&mut self) {
+        if self.handle.status.is_playing() {
+            self.stop();
+        } else {
+            self.handle.send(Command::Play);
+        }
+    }
+
+    pub fn stop(&mut self) {
+        self.handle.send(Command::Stop);
+        if self.recording {
+            self.end_recording();
+        }
+    }
+
+    /// Close held notes, commit the take, leave recording mode and report.
+    fn end_recording(&mut self) {
+        self.finish_pending(self.handle.status.position());
+        let n = self.commit_take("record");
+        self.recording = false;
+        self.handle.send(Command::FreeRun(false));
+        self.status_line = if n == 0 {
+            "Nothing recorded: play the keys (Z-M, Q-P rows) while the playhead runs, then press ● again".into()
+        } else {
+            format!("Recorded {n} notes into track {} (Ctrl+Z undoes)", self.selected.map(|i| i + 1).unwrap_or(1))
+        };
+    }
+
+    /// Record button / Ctrl+R. With the loop on, every pass over the loop is
+    /// added (overdub). Otherwise it records linearly from the playhead until
+    /// stopped, so an empty song just grows.
+    pub fn toggle_record(&mut self) {
+        if self.recording {
+            self.end_recording();
+            return;
+        }
+        if self.doc.song().tracks.is_empty() {
+            self.status_line = "Add a track first (+ Add track)".into();
+            return;
+        }
+        if self.selected.is_none() {
+            self.selected = Some(0);
+        }
+        self.recording = true;
+        self.roll.follow = true;
+        self.last_wraps = self.handle.status.loop_wraps.load(Ordering::Relaxed);
+        let track = self.selected.unwrap_or(0) + 1;
+        if !self.handle.status.is_playing() {
+            let bar = self.doc.song().ticks_per_bar();
+            if self.looping {
+                self.handle.send(Command::PlayCountIn(bar));
+                self.status_line = format!("Count-in, then recording track {track} over the loop; every pass adds notes. ● or Space stops");
+            } else {
+                self.handle.send(Command::FreeRun(true));
+                self.handle.send(Command::PlayCountIn(bar));
+                self.status_line = format!("Count-in, then recording track {track} from the playhead. Play the keys; ● or Space stops");
+            }
+        } else {
+            self.handle.send(Command::FreeRun(true));
+            self.status_line = format!("Recording track {track}");
+        }
+    }
+
+    /// The selected track plays a drum kit: keys are drums, not pitches.
+    pub fn selected_is_percussion(&self) -> bool {
+        self.selected.and_then(|i| self.doc.song().tracks.get(i)).map(|t| t.is_percussion()).unwrap_or(false)
+    }
+
+    /// Pitches a physical key produces right now (scale lock, chord mode).
+    fn pitches_for(&self, sc: Scancode) -> Vec<u8> {
+        let perc = self.selected_is_percussion();
+        let Some(raw) = self.keymap.note(sc, perc) else { return vec![] };
+        self.pitches_for_raw(raw, true)
+    }
+
+    /// Pitches for a raw note: drums play as-is; otherwise scale lock (when
+    /// `snap`) and chord mode apply.
+    fn pitches_for_raw(&self, raw: u8, snap: bool) -> Vec<u8> {
+        if self.selected_is_percussion() {
+            return vec![raw]; // drums: no scale snapping, no chords
+        }
+        let key = self.key();
+        let p = match (snap && self.scale_lock, key) {
+            (true, Some(k)) => k.snap(raw),
+            _ => raw,
+        };
+        match (self.chord_mode, key) {
+            (true, Some(k)) => k.chord(p, false),
+            (true, None) => vec![p, p + 4, p + 7].into_iter().filter(|x| *x <= 127).collect(),
+            _ => vec![p],
+        }
+    }
+
+    fn note_down(&mut self, sc: Scancode) {
+        self.tut.keys_played = true;
+        if self.held.contains_key(&HeldKey::Key(sc)) {
+            return;
+        }
+        let pitches = self.pitches_for(sc);
+        self.press(HeldKey::Key(sc), pitches);
+    }
+
+    fn note_up(&mut self, sc: Scancode) {
+        self.release(HeldKey::Key(sc));
+    }
+
+    /// A finger landed on (or slid onto) key `raw` of the on-screen piano.
+    pub fn touch_down(&mut self, finger: i64, raw: u8) {
+        self.tut.keys_played = true;
+        if self.held.get(&HeldKey::Finger(finger)).map(|p| p.first() == Some(&raw)).unwrap_or(false) {
+            return;
+        }
+        self.release(HeldKey::Finger(finger));
+        let pitches = self.pitches_for_raw(raw, false);
+        self.press(HeldKey::Finger(finger), pitches);
+    }
+
+    pub fn touch_up(&mut self, finger: i64) {
+        self.release(HeldKey::Finger(finger));
+    }
+
+    /// Sound `pitches`, record them if recording, step-enter them if stopped.
+    fn press(&mut self, id: HeldKey, pitches: Vec<u8>) {
+        if pitches.is_empty() {
+            return;
+        }
+        let track = self.selected.unwrap_or(0) as u16;
+        let vel = self.keymap.velocity;
+        let pos = self.handle.status.position();
+        let recording_live = self.recording && self.handle.status.is_playing() && self.handle.status.countin.load(Ordering::Relaxed) == 0;
+        for &p in &pitches {
+            self.handle.send(Command::NoteOn { track, key: p, vel });
+            if recording_live {
+                self.pending.insert(p, (pos, vel));
+            }
+        }
+        if self.view == View::Roll && self.step_record && !self.handle.status.is_playing() {
+            if let Some(ti) = self.selected {
+                let step = self.quant.ticks();
+                let tick = pos / step * step;
+                let dur = step;
+                self.doc.edit("step note", |s| {
+                    let t = &mut s.tracks[ti];
+                    t.notes.retain(|n| !(n.start == tick && pitches.contains(&n.pitch)));
+                    for &p in &pitches {
+                        t.notes.push(Note::new(tick, dur, p, vel));
+                    }
+                });
+                self.handle.send(Command::Seek(tick + step));
+                self.roll.follow = true;
+            }
+        }
+        if self.view == View::Grid {
+            let step = self.quant.ticks();
+            let row = self.grid.row;
+            let col = self.grid.col;
+            let tick = row as Tick * step;
+            let dur = step * self.grid.step.max(1) as Tick;
+            if col < self.doc.song().tracks.len() {
+                self.doc.edit("enter note", |s| {
+                    let t = &mut s.tracks[col];
+                    t.notes.retain(|n| !(n.start == tick && pitches.contains(&n.pitch)));
+                    for &p in &pitches {
+                        t.notes.push(Note::new(tick, dur, p, vel));
+                    }
+                });
+                self.grid.row += self.grid.step.max(1);
+                self.grid.scroll_to_cursor = true;
+            }
+        }
+        self.held.insert(id, pitches);
+    }
+
+    fn release(&mut self, id: HeldKey) {
+        let Some(pitches) = self.held.remove(&id) else { return };
+        let track = self.selected.unwrap_or(0) as u16;
+        let pos = self.handle.status.position();
+        for p in pitches {
+            self.handle.send(Command::NoteOff { track, key: p });
+            if let Some((start, vel)) = self.pending.remove(&p) {
+                self.add_to_take(start, pos, p, vel);
+            }
+        }
+    }
+
+    /// All keys and fingers up (window lost focus, app backgrounded).
+    pub fn release_all(&mut self) {
+        let ids: Vec<HeldKey> = self.held.keys().copied().collect();
+        for id in ids {
+            self.release(id);
+        }
+    }
+
+    fn add_to_take(&mut self, start: Tick, end: Tick, pitch: u8, vel: u8) {
+        let q = self.quant.ticks();
+        let (loop_start, loop_end) = self.loop_range();
+        let s = (start + q / 2) / q * q;
+        let mut e = if end >= start { end } else { loop_end }; // key released after a wrap
+        e = ((e + q / 2) / q * q).max(s + q);
+        if self.looping {
+            e = e.min(loop_end.max(s + q));
+        }
+        let _ = loop_start;
+        self.take.push(Note::new(s, e - s, pitch, vel));
+    }
+
+    /// Close notes still held (loop wrapped or recording stopped) at `at`.
+    fn finish_pending(&mut self, at: Tick) {
+        let pend: Vec<(u8, (Tick, u8))> = self.pending.drain().collect();
+        for (p, (start, vel)) in pend {
+            self.add_to_take(start, at, p, vel);
+            // keep recording the held key from the loop start
+            if self.recording {
+                self.pending.insert(p, (0, vel));
+            }
+        }
+    }
+
+    fn commit_take(&mut self, label: &str) -> usize {
+        if self.take.is_empty() {
+            return 0;
+        }
+        let Some(ti) = self.selected else { return 0 };
+        let notes = std::mem::take(&mut self.take);
+        let n = notes.len();
+        self.doc.edit(format!("{label} ({n} notes)"), |s| {
+            if let Some(t) = s.tracks.get_mut(ti) {
+                t.notes.extend(notes);
+            }
+        });
+        n
+    }
+
+    /// Called every frame: commit a recording pass when the loop wraps.
+    fn poll_recording(&mut self) {
+        if !self.recording {
+            return;
+        }
+        let wraps = self.handle.status.loop_wraps.load(Ordering::Relaxed);
+        if wraps != self.last_wraps {
+            self.last_wraps = wraps;
+            let (_, end) = self.loop_range();
+            self.finish_pending(end);
+            self.commit_take("record pass");
+        }
+        if !self.handle.status.is_playing() {
+            self.end_recording();
+        }
+    }
+
+    pub fn delete_selection(&mut self) {
+        match self.view {
+            View::Roll => {
+                let Some(ti) = self.selected else { return };
+                if self.roll.selection.is_empty() {
+                    return;
+                }
+                let sel = std::mem::take(&mut self.roll.selection);
+                self.doc.edit(format!("delete {} notes", sel.len()), |s| {
+                    let t = &mut s.tracks[ti];
+                    let mut i = 0;
+                    t.notes.retain(|_| {
+                        let keep = !sel.contains(&i);
+                        i += 1;
+                        keep
+                    });
+                });
+            }
+            View::Grid => {
+                let step = self.quant.ticks();
+                let tick = self.grid.row as Tick * step;
+                let col = self.grid.col;
+                if col < self.doc.song().tracks.len() {
+                    self.doc.edit("clear cell", |s| s.tracks[col].notes.retain(|n| !(n.start >= tick && n.start < tick + step)));
+                }
+            }
+        }
+    }
+
+    fn key_down(&mut self, sc: Scancode, keycode: Option<Keycode>, m: Mod, repeat: bool) {
+        let ctrl = m.intersects(Mod::LCTRLMOD | Mod::RCTRLMOD);
+        let shift = m.intersects(Mod::LSHIFTMOD | Mod::RSHIFTMOD);
+        if repeat && !matches!(keycode, Some(Keycode::Up | Keycode::Down | Keycode::Left | Keycode::Right)) {
+            return;
+        }
+        match keycode {
+            Some(Keycode::Space) => return self.toggle_play(),
+            Some(Keycode::Home) => return self.handle.send(Command::Seek(0)),
+            Some(Keycode::Escape) => return self.handle.send(Command::Panic),
+            Some(Keycode::Tab) => {
+                self.view = if self.view == View::Roll { View::Grid } else { View::Roll };
+                self.grid.scroll_to_cursor = true;
+                return;
+            }
+            Some(Keycode::Delete) | Some(Keycode::Backspace) => return self.delete_selection(),
+            Some(Keycode::Z) if ctrl && shift => {
+                if let Some(l) = self.doc.redo() {
+                    self.status_line = format!("Redo {l}");
+                }
+                return;
+            }
+            Some(Keycode::Z) if ctrl => {
+                if let Some(l) = self.doc.undo() {
+                    self.status_line = format!("Undo {l}");
+                }
+                return;
+            }
+            Some(Keycode::Y) if ctrl => {
+                if let Some(l) = self.doc.redo() {
+                    self.status_line = format!("Redo {l}");
+                }
+                return;
+            }
+            Some(Keycode::S) if ctrl => {
+                if self.doc.path.is_some() {
+                    self.save();
+                } else {
+                    self.save_as_dialog();
+                }
+                return;
+            }
+            Some(Keycode::O) if ctrl => return self.open_dialog(),
+            Some(Keycode::A) if ctrl => return self.select_all(),
+            Some(Keycode::D) if ctrl => return self.duplicate_selection(),
+            Some(Keycode::F1) => {
+                self.uist.show_help = !self.uist.show_help;
+                return;
+            }
+            Some(Keycode::F2) => {
+                self.keymap.velocity = (self.keymap.velocity as i32 - 10).max(10) as u8;
+                return;
+            }
+            Some(Keycode::F3) => {
+                self.keymap.velocity = (self.keymap.velocity as i32 + 10).min(127) as u8;
+                return;
+            }
+            Some(Keycode::Equals) | Some(Keycode::Plus) | Some(Keycode::KpPlus) if ctrl => return self.set_scale(self.ui_scale + 0.25),
+            Some(Keycode::Minus) | Some(Keycode::KpMinus) if ctrl => return self.set_scale(self.ui_scale - 0.25),
+            Some(Keycode::Num0) | Some(Keycode::Kp0) if ctrl => return self.set_scale(self.auto_scale),
+            Some(Keycode::R) if ctrl => return self.toggle_record(),
+            Some(Keycode::M) if ctrl => {
+                self.metronome = !self.metronome;
+                return self.handle.send(Command::SetMetronome(self.metronome));
+            }
+            Some(Keycode::K) if ctrl => {
+                self.scale_lock = !self.scale_lock;
+                return;
+            }
+            Some(Keycode::E) if ctrl => {
+                self.step_record = !self.step_record;
+                return;
+            }
+            Some(Keycode::H) if ctrl => {
+                self.chord_mode = !self.chord_mode;
+                return;
+            }
+            Some(Keycode::L) if ctrl && shift => return self.loop_selection(),
+            Some(Keycode::L) if ctrl => {
+                self.looping = !self.looping;
+                if !self.looping {
+                    self.loop_custom = None;
+                }
+                return self.apply_loop();
+            }
+            Some(Keycode::PageUp) => {
+                self.keymap.octave = (self.keymap.octave + 1).min(4);
+                return;
+            }
+            Some(Keycode::PageDown) => {
+                self.keymap.octave = (self.keymap.octave - 1).max(-4);
+                return;
+            }
+            Some(Keycode::Up) if self.view == View::Grid => {
+                self.grid.row = self.grid.row.saturating_sub(if ctrl { 4 } else { 1 });
+                self.grid.scroll_to_cursor = true;
+                return;
+            }
+            Some(Keycode::Down) if self.view == View::Grid => {
+                self.grid.row += if ctrl { 4 } else { 1 };
+                self.grid.scroll_to_cursor = true;
+                return;
+            }
+            Some(Keycode::Left) if self.view == View::Grid => {
+                self.grid.col = self.grid.col.saturating_sub(1);
+                self.selected = Some(self.grid.col);
+                return;
+            }
+            Some(Keycode::Right) if self.view == View::Grid => {
+                self.grid.col = (self.grid.col + 1).min(self.doc.song().tracks.len().saturating_sub(1));
+                self.selected = Some(self.grid.col);
+                return;
+            }
+            Some(Keycode::Up) => return self.nudge_selection(0, 1),
+            Some(Keycode::Down) => return self.nudge_selection(0, -1),
+            Some(Keycode::Left) => return self.nudge_selection(-(self.quant.ticks() as i64), 0),
+            Some(Keycode::Right) => return self.nudge_selection(self.quant.ticks() as i64, 0),
+            _ => {}
+        }
+        if ctrl {
+            return;
+        }
+        self.note_down(sc);
+    }
+
+    /// Copy the selected notes one bar later (or the whole track's last bar if nothing is selected).
+    pub fn duplicate_selection(&mut self) {
+        let Some(ti) = self.selected else { return };
+        let song = self.doc.song();
+        let tpb = song.ticks_per_bar();
+        let sel: Vec<Note> = if self.roll.selection.is_empty() {
+            let last_bar = song.tracks[ti].notes.iter().map(|n| n.start / tpb).max().unwrap_or(0);
+            song.tracks[ti].notes.iter().filter(|n| n.start / tpb == last_bar).cloned().collect()
+        } else {
+            self.roll.selection.iter().filter_map(|i| song.tracks[ti].notes.get(*i)).cloned().collect()
+        };
+        if sel.is_empty() {
+            return;
+        }
+        let lo = sel.iter().map(|n| n.start).min().unwrap() / tpb * tpb;
+        let hi = sel.iter().map(|n| n.end()).max().unwrap();
+        let span = (hi - lo).div_ceil(tpb).max(1) * tpb;
+        let copies: Vec<Note> = sel.iter().map(|n| Note { start: n.start + span, ..n.clone() }).collect();
+        let count = copies.len();
+        self.doc.edit(format!("duplicate {count} notes"), |s| s.tracks[ti].notes.extend(copies.clone()));
+        let t = &self.doc.song().tracks[ti];
+        self.roll.selection = t.notes.iter().enumerate().filter(|(_, n)| n.start >= lo + span && n.start < hi + span).map(|(i, _)| i).collect();
+        self.status_line = format!("Duplicated {count} notes one phrase later (Ctrl+D)");
+    }
+
+    pub fn select_all(&mut self) {
+        if let Some(ti) = self.selected {
+            self.roll.selection = (0..self.doc.song().tracks[ti].notes.len()).collect();
+        }
+    }
+
+    fn nudge_selection(&mut self, dt: i64, dp: i32) {
+        if self.view == View::Roll && !self.roll.selection.is_empty() {
+            self.move_selected(dt, dp);
+        }
+    }
+
+    pub fn move_selected(&mut self, dt: i64, dp: i32) {
+        let Some(ti) = self.selected else { return };
+        let sel = self.roll.selection.clone();
+        let mut moved: Vec<Note> = Vec::new();
+        self.doc.edit("move notes", |s| {
+            let t = &mut s.tracks[ti];
+            let mut i = 0;
+            t.notes.retain(|n| {
+                let hit = sel.contains(&i);
+                i += 1;
+                if hit {
+                    let mut m = n.clone();
+                    m.start = (m.start as i64 + dt).max(0) as Tick;
+                    m.pitch = (m.pitch as i32 + dp).clamp(0, 127) as u8;
+                    moved.push(m);
+                }
+                !hit
+            });
+            t.notes.extend(moved.iter().cloned());
+        });
+        // reselect the moved notes in the re-sorted track
+        let t = &self.doc.song().tracks[ti];
+        self.roll.selection = t.notes.iter().enumerate().filter(|(_, n)| moved.contains(n)).map(|(i, _)| i).collect();
+    }
+
+    fn key_up(&mut self, sc: Scancode) {
+        self.note_up(sc);
+    }
+}
+
+/// Multiply pointer coordinates of an SDL event (logical -> physical pixels).
+fn scale_pointer(ev: Event, m: f32) -> Event {
+    match ev {
+        Event::MouseMotion { timestamp, window_id, which, mousestate, x, y, xrel, yrel } => Event::MouseMotion {
+            timestamp,
+            window_id,
+            which,
+            mousestate,
+            x: (x as f32 * m) as i32,
+            y: (y as f32 * m) as i32,
+            xrel: (xrel as f32 * m) as i32,
+            yrel: (yrel as f32 * m) as i32,
+        },
+        Event::MouseButtonDown { timestamp, window_id, which, mouse_btn, clicks, x, y } => Event::MouseButtonDown { timestamp, window_id, which, mouse_btn, clicks, x: (x as f32 * m) as i32, y: (y as f32 * m) as i32 },
+        Event::MouseButtonUp { timestamp, window_id, which, mouse_btn, clicks, x, y } => Event::MouseButtonUp { timestamp, window_id, which, mouse_btn, clicks, x: (x as f32 * m) as i32, y: (y as f32 * m) as i32 },
+        other => other,
+    }
+}
+
+struct Cli {
+    path: Option<PathBuf>,
+    render: Option<PathBuf>,
+    seconds: Option<f64>,
+    screenshot: Option<PathBuf>,
+    frames: u32,
+    play: bool,
+    demo: Option<String>,
+    grid: bool,
+    no_mcp: bool,
+    midi_out: Option<String>,
+    midi_all: bool,
+    scale: Option<f32>,
+    size: (u32, u32),
+    check: bool,
+    save: Option<PathBuf>,
+    tutorial: Option<String>,
+}
+
+fn parse_cli() -> Result<Cli> {
+    let mut cli = Cli { path: None, render: None, seconds: None, screenshot: None, frames: 30, play: false, demo: None, grid: false, no_mcp: false, midi_out: None, midi_all: false, scale: None, size: (1280, 760), check: false, save: None, tutorial: None };
+    let mut args = std::env::args().skip(1);
+    while let Some(a) = args.next() {
+        match a.as_str() {
+            "--render" => cli.render = Some(PathBuf::from(args.next().context("--render needs a .wav path")?)),
+            "--seconds" => cli.seconds = Some(args.next().context("--seconds needs a number")?.parse()?),
+            "--screenshot" => cli.screenshot = Some(PathBuf::from(args.next().context("--screenshot needs a .ppm path")?)),
+            "--frames" => cli.frames = args.next().context("--frames needs a number")?.parse()?,
+            "--play" => cli.play = true,
+            "--check" => cli.check = true,
+            "--tutorial" => cli.tutorial = Some(args.next().context("--tutorial needs an id: first-beat|melody|accompany|sound|arrange")?),
+            "--save" => cli.save = Some(PathBuf::from(args.next().context("--save needs a .score path")?)),
+            "--grid" => cli.grid = true,
+            "--no-mcp" => cli.no_mcp = true,
+            "--midi-all" => cli.midi_all = true,
+            "--scale" => cli.scale = Some(args.next().context("--scale needs a number")?.parse()?),
+            "--size" => {
+                let v = args.next().context("--size needs WxH, e.g. 1920x1080")?;
+                let (w, h) = v.split_once('x').context("--size needs WxH, e.g. 1920x1080")?;
+                cli.size = (w.parse()?, h.parse()?);
+            }
+            "--midi-out" => cli.midi_out = Some(args.next().context("--midi-out needs a port name substring")?),
+            "--demo" => cli.demo = Some(args.next().context("--demo needs a chip: nes|gameboy|c64|atari|gm")?),
+            "-h" | "--help" => {
+                println!("chipsmith [song.score|song.mid] [--demo nes|gameboy|c64|atari|gm] [--play] [--check] [--save out.score] [--render out.wav [--seconds N]] [--grid] [--tutorial id] [--no-mcp] [--midi-out name] [--scale N] [--size WxH (UI points)] [--screenshot out.ppm [--frames N]]");
+                std::process::exit(0);
+            }
+            other if !other.starts_with('-') => cli.path = Some(PathBuf::from(other)),
+            other => anyhow::bail!("unknown option {other}"),
+        }
+    }
+    Ok(cli)
+}
+
+/// Parse the command line and run the app (headless modes included) until quit.
+pub fn run() -> Result<()> {
+    let cli = parse_cli()?;
+    if cli.check || cli.save.is_some() {
+        // Headless: validate and/or write a song, no window, no audio.
+        let song = match (&cli.demo, &cli.path) {
+            (Some(chip), _) => engine::presets::demo_song(chip),
+            (None, Some(path)) => match score::load_path(path) {
+                Ok(s) => s,
+                Err(e) => {
+                    println!("{}: {e}\nFAIL: 1 error(s)", path.display());
+                    std::process::exit(1);
+                }
+            },
+            (None, None) => anyhow::bail!("--check/--save need a song file or --demo"),
+        };
+        let mut failed = false;
+        if cli.check {
+            let report = engine::check::check(&song);
+            println!("{}", report.to_text());
+            failed = report.errors() > 0;
+        }
+        if let Some(out) = &cli.save {
+            std::fs::write(out, score::write_score(&song)).with_context(|| format!("write {}", out.display()))?;
+            println!("saved {}", out.display());
+        }
+        std::process::exit(if failed { 1 } else { 0 });
+    }
+    if let Some(out) = &cli.render {
+        let song = match (&cli.demo, &cli.path) {
+            (Some(chip), _) => engine::presets::demo_song(chip),
+            (None, Some(path)) => score::load_path(path)?,
+            (None, None) => anyhow::bail!("--render needs a song file or --demo"),
+        };
+        let buf = render::render_song(&song, cli.seconds)?;
+        let (peak, rms) = render::stats(&buf);
+        render::write_wav(out, &buf, render::SAMPLE_RATE)?;
+        println!("rendered {:.1} s to {} (peak {:.3}, rms {:.4})", buf.len() as f64 / 2.0 / render::SAMPLE_RATE as f64, out.display(), peak, rms);
+        return Ok(());
+    }
+    let arg_path = cli.path.clone();
+
+    if platform::ANDROID {
+        // Back becomes a key (SDLK_AC_BACK) instead of finishing the activity;
+        // tablets hold a DAW layout in landscape; the first finger drives egui's
+        // pointer and every finger also arrives as a finger event (the piano).
+        sdl2::hint::set("SDL_ANDROID_TRAP_BACK_BUTTON", "1");
+        sdl2::hint::set("SDL_IOS_ORIENTATIONS", "LandscapeLeft LandscapeRight");
+        sdl2::hint::set("SDL_TOUCH_MOUSE_EVENTS", "1");
+        sdl2::hint::set("SDL_MOUSE_TOUCH_EVENTS", "0");
+        sdl2::hint::set("SDL_RETURN_KEY_HIDES_IME", "1");
+    }
+    let sdl = sdl2::init().map_err(anyhow::Error::msg)?;
+    let video = sdl.video().map_err(anyhow::Error::msg)?;
+    let audio = sdl.audio().map_err(anyhow::Error::msg)?;
+    let gl_attr = video.gl_attr();
+    if platform::ANDROID {
+        gl_attr.set_context_profile(GLProfile::GLES);
+        gl_attr.set_context_version(3, 0);
+    } else {
+        gl_attr.set_context_profile(GLProfile::Core);
+    }
+    gl_attr.set_double_buffer(true);
+    let mut builder = video.window("Chipsmith", cli.size.0, cli.size.1);
+    builder.opengl().allow_highdpi();
+    if platform::ANDROID {
+        builder.fullscreen(); // immersive: no status / navigation bar
+    } else {
+        builder.resizable().position_centered();
+    }
+    let mut window = builder.build().context("create window")?;
+    let _gl_ctx = window.gl_create_context().map_err(anyhow::Error::msg)?;
+    let _ = window.subsystem().gl_set_swap_interval(SwapInterval::VSync);
+    // GLSL 150 on the desktop; the adaptive shaders also compile as GLSL ES 1.00
+    // inside the GLES 3.0 context Android gives us.
+    let shader = || if platform::ANDROID { ShaderVersion::Adaptive } else { ShaderVersion::Default };
+
+    let pre_settings = settings::Settings::load();
+    let sf_path = if !pre_settings.soundfont.is_empty() && std::path::Path::new(&pre_settings.soundfont).is_file() {
+        Some(PathBuf::from(&pre_settings.soundfont))
+    } else {
+        sf2::find_soundfont()
+    };
+    let sf = match &sf_path {
+        Some(p) => match sf2::load_soundfont(p) {
+            Ok(sf) => Some(sf),
+            Err(e) => {
+                eprintln!("soundfont: {e}");
+                None
+            }
+        },
+        None => {
+            eprintln!("no SoundFont found (set CHIPSMITH_SF2=/path/to/file.sf2)");
+            None
+        }
+    };
+    let desired = AudioSpecDesired { freq: Some(48000), channels: Some(2), samples: Some(256) };
+    let mut handle_slot: Option<EngineHandle> = None;
+    let device = audio
+        .open_playback(None, &desired, |spec| {
+            let gm = sf.as_ref().and_then(|sf| sf2::GmSynth::new(sf, sf_path.as_deref().unwrap(), spec.freq as u32).map_err(|e| eprintln!("synth: {e}")).ok());
+            let (engine, handle) = engine::create(spec.freq as u32, spec.samples as u32, gm);
+            handle_slot = Some(handle);
+            eprintln!("audio: {} Hz, {} frames, {} ch", spec.freq, spec.samples, spec.channels);
+            Callback { engine }
+        })
+        .map_err(anyhow::Error::msg)?;
+    device.resume();
+    let handle = handle_slot.expect("audio callback not constructed");
+
+    let auto_scale = theme::detect_scale(&window);
+    let pre_scale = cli.scale.unwrap_or(if pre_settings.ui_scale > 0.0 { pre_settings.ui_scale } else { auto_scale });
+    // `--size` (default 1280x760) is in UI points. Window units are points on
+    // Wayland/macOS (drawable > window) but pixels on X11, where the DPI path
+    // picked the scale; size the window so the UI gets the points it asked for,
+    // capped to the usable display area. Android: the window is the screen.
+    if !platform::ANDROID {
+        let (ww, wh) = window.size();
+        let (dw, _) = window.drawable_size();
+        let ratio = if ww > 0 { dw as f32 / ww as f32 } else { 1.0 };
+        let mut want = ((cli.size.0 as f32 * pre_scale / ratio).round() as u32, (cli.size.1 as f32 * pre_scale / ratio).round() as u32);
+        if let Ok(b) = video.display_usable_bounds(window.display_index().unwrap_or(0)) {
+            want.0 = want.0.min(b.width().saturating_sub(24).max(640));
+            want.1 = want.1.min(b.height().saturating_sub(72).max(400));
+        }
+        if want != (ww, wh) {
+            let _ = window.set_size(want.0, want.1);
+            window.set_position(sdl2::video::WindowPos::Centered, sdl2::video::WindowPos::Centered);
+        }
+    }
+    let (mut painter, mut egui_state) = egui_sdl2_gl::with_sdl2(&window, shader(), DpiScaling::Custom(pre_scale));
+    let egui_ctx = egui::Context::default();
+    theme::apply(&egui_ctx);
+    eprintln!("ui scale {pre_scale} (auto {auto_scale}), drawable {:?}", window.drawable_size());
+    let mut event_pump = sdl.event_pump().map_err(anyhow::Error::msg)?;
+
+    let sf2_name = sf_path.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "no SoundFont".into());
+    let mut app = App::new(handle, sf2_name);
+    app.settings = settings::Settings::load();
+    app.ui_scale = pre_scale;
+    app.auto_scale = auto_scale;
+    app.midi_ports = midi::list_ports();
+    app.apply_settings();
+    if let Some(p) = &cli.midi_out {
+        app.open_midi_port(p);
+    }
+    if cli.midi_all {
+        app.gm_to_midi = true;
+        app.handle.send(Command::SetGmToMidi(true));
+    }
+    app.push_song();
+    if let Some(p) = arg_path {
+        app.open(p);
+    }
+    if let Some(chip) = &cli.demo {
+        app.load_song(engine::presets::demo_song(chip), None, format!("Demo song for {}", chips::presets::chip_display_name(chip)));
+    }
+    if cli.play {
+        app.handle.send(Command::Play);
+    }
+    if cli.grid {
+        app.view = View::Grid;
+    }
+    if let Some(id) = &cli.tutorial {
+        app.start_tutorial_by_id(id);
+    }
+    if !cli.no_mcp {
+        let (tx, rx) = std::sync::mpsc::channel();
+        match mcp::start(tx) {
+            Ok(info) => {
+                eprintln!("MCP server at {}", info.url);
+                app.mcp_rx = Some(rx);
+                app.uist.mcp_url = info.url.clone();
+            }
+            Err(e) => eprintln!("MCP server not started: {e}"),
+        }
+    }
+    let mut frame_no: u32 = 0;
+    // CHIPSMITH_FPS_LOG=1 prints frames per second every 5 s (idle pacing
+    // check); always on under Android, where it goes to logcat.
+    let fps_log = platform::ANDROID || std::env::var_os("CHIPSMITH_FPS_LOG").is_some();
+    let mut fps_t = Instant::now();
+    let mut fps_n = 0u32;
+    let mut text_active = false;
+    // An event picked up while idling (see the end of the loop) is handled first.
+    let mut pending: Vec<Event> = Vec::new();
+
+    let start = Instant::now();
+    'running: loop {
+        let wants_text = egui_ctx.wants_keyboard_input();
+        if platform::ANDROID && wants_text != text_active {
+            // the soft keyboard follows egui's text fields
+            let ti = video.text_input();
+            if wants_text {
+                ti.start();
+            } else {
+                ti.stop();
+            }
+            text_active = wants_text;
+        }
+        if app.rescale {
+            app.rescale = false;
+            let (p, st) = egui_sdl2_gl::with_sdl2(&window, shader(), DpiScaling::Custom(app.ui_scale));
+            painter = p;
+            egui_state = st;
+        }
+        // SDL reports pointer positions in window units; egui wants physical pixels / ppp.
+        let (ww, _) = window.size();
+        let drawable = window.drawable_size();
+        let pointer_mul = if ww > 0 { drawable.0 as f32 / ww as f32 } else { 1.0 };
+        let ppp = painter.pixels_per_point;
+        let events: Vec<Event> = pending.drain(..).chain(event_pump.poll_iter()).collect();
+        for event in events {
+            let event = if (pointer_mul - 1.0).abs() > 0.01 { scale_pointer(event, pointer_mul) } else { event };
+            match &event {
+                Event::Quit { .. } => break 'running,
+                _ if app.quit => break 'running,
+                Event::KeyDown { keycode: Some(Keycode::AcBack), .. } => {
+                    // Android back: all notes off and close what is open; never quits
+                    app.handle.send(Command::Panic);
+                    app.uist.show_help = false;
+                    app.uist.about = false;
+                    app.browser = None;
+                    // egui closes menus and popups on Escape
+                    for pressed in [true, false] {
+                        egui_state.input.events.push(egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::default() });
+                    }
+                    continue;
+                }
+                Event::KeyDown { scancode: Some(sc), keycode, keymod, repeat, .. } if !wants_text => {
+                    app.key_down(*sc, *keycode, *keymod, *repeat);
+                }
+                Event::KeyUp { scancode: Some(sc), .. } => app.key_up(*sc),
+                Event::AppWillEnterBackground { .. } | Event::AppTerminating { .. } => {
+                    // the process may be killed while in the background: keep the work
+                    app.release_all();
+                    app.handle.send(Command::Panic);
+                    app.autosave_now();
+                    app.save_settings();
+                    eprintln!("background: autosave and settings written");
+                }
+                Event::Window { win_event: WindowEvent::FocusLost, .. } => app.release_all(),
+                _ => {}
+            }
+            if finger_event(&mut app, &mut egui_state, &event, drawable, ppp) {
+                continue;
+            }
+            // Tab would move egui focus; our Tab toggles views, so swallow it.
+            if matches!(&event, Event::KeyDown { keycode: Some(Keycode::Tab), .. } | Event::KeyUp { keycode: Some(Keycode::Tab), .. }) && !wants_text {
+                continue;
+            }
+            egui_state.process_input(&window, event, &mut painter);
+        }
+
+        unsafe {
+            gl::ClearColor(0.08, 0.08, 0.09, 1.0);
+            gl::Clear(gl::COLOR_BUFFER_BIT);
+        }
+        egui_state.input.time = Some(start.elapsed().as_secs_f64());
+        egui_ctx.begin_pass(egui_state.input.take());
+        app.ui(&egui_ctx);
+        let FullOutput { platform_output, textures_delta, shapes, pixels_per_point, viewport_output, .. } = egui_ctx.end_pass();
+        egui_state.process_output(&window, &platform_output);
+        let jobs = egui_ctx.tessellate(shapes, pixels_per_point);
+        painter.paint_jobs(None, textures_delta, jobs);
+        frame_no += 1;
+        if app.quit {
+            break 'running;
+        }
+        if let Some(shot) = &cli.screenshot {
+            if frame_no == cli.frames {
+                let (w, h) = window.drawable_size();
+                let mut px = vec![0u8; (w * h * 3) as usize];
+                unsafe {
+                    gl::PixelStorei(gl::PACK_ALIGNMENT, 1);
+                    gl::ReadPixels(0, 0, w as i32, h as i32, gl::RGB, gl::UNSIGNED_BYTE, px.as_mut_ptr() as *mut _);
+                }
+                let mut ppm = format!("P6\n{w} {h}\n255\n").into_bytes();
+                for row in (0..h).rev() {
+                    let o = (row * w * 3) as usize;
+                    ppm.extend_from_slice(&px[o..o + (w * 3) as usize]);
+                }
+                std::fs::write(shot, ppm)?;
+                eprintln!("screenshot written to {}", shot.display());
+                break 'running;
+            }
+        }
+        window.gl_swap_window();
+        if fps_log {
+            fps_n += 1;
+            if fps_t.elapsed().as_secs() >= 5 {
+                eprintln!("fps {:.1}", fps_n as f32 / fps_t.elapsed().as_secs_f32());
+                fps_t = Instant::now();
+                fps_n = 0;
+            }
+        }
+
+        // Idle pacing: while nothing moves (transport stopped, no key held, no
+        // sound, no egui animation) wait for an event instead of redrawing, up
+        // to 100 ms so status polled from the audio thread stays fresh.
+        let repaint = viewport_output.values().map(|v| v.repaint_delay).min().unwrap_or(std::time::Duration::ZERO);
+        let st = &app.handle.status;
+        let sounding = st.active_keys[0].load(Ordering::Relaxed) != 0 || st.active_keys[1].load(Ordering::Relaxed) != 0;
+        let busy = st.is_playing() || app.recording || !app.held.is_empty() || sounding || repaint.is_zero() || app.rescale || cli.screenshot.is_some();
+        if !busy {
+            let ms = repaint.as_millis().clamp(1, 100) as u32;
+            if let Some(ev) = event_pump.wait_event_timeout(ms) {
+                pending.push(ev);
+            }
+        }
+    }
+    app.save_settings();
+    app.close_midi_port();
+    Ok(())
+}
+
+/// Finger events: fed to egui as touches (pinch zoom, long press) and matched
+/// against the on-screen piano so several fingers can play at once. Returns
+/// true when the event was a finger event.
+fn finger_event(app: &mut App, state: &mut egui_sdl2_gl::EguiStateHandler, ev: &Event, drawable: (u32, u32), ppp: f32) -> bool {
+    use egui::TouchPhase;
+    let (phase, touch_id, finger_id, x, y, pressure) = match *ev {
+        Event::FingerDown { touch_id, finger_id, x, y, pressure, .. } => (TouchPhase::Start, touch_id, finger_id, x, y, pressure),
+        Event::FingerMotion { touch_id, finger_id, x, y, pressure, .. } => (TouchPhase::Move, touch_id, finger_id, x, y, pressure),
+        Event::FingerUp { touch_id, finger_id, x, y, pressure, .. } => (TouchPhase::End, touch_id, finger_id, x, y, pressure),
+        _ => return false,
+    };
+    app.last_touch = Some(Instant::now());
+    let pos = egui::pos2(x * drawable.0 as f32 / ppp, y * drawable.1 as f32 / ppp);
+    state.input.events.push(egui::Event::Touch { device_id: egui::TouchDeviceId(touch_id as u64), id: egui::TouchId(finger_id as u64), phase, pos, force: Some(pressure) });
+    let key = app.key_hits.iter().find(|(_, r)| r.contains(pos)).map(|(k, _)| *k);
+    match phase {
+        TouchPhase::Start => {
+            if let Some(k) = key {
+                app.touch_down(finger_id, k);
+            }
+        }
+        TouchPhase::Move => {
+            // glide along the keys; leaving the strip releases the note
+            if app.held.contains_key(&HeldKey::Finger(finger_id)) {
+                match key {
+                    Some(k) => app.touch_down(finger_id, k),
+                    None => app.touch_up(finger_id),
+                }
+            }
+        }
+        TouchPhase::End | TouchPhase::Cancel => app.touch_up(finger_id),
+    }
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Drive the engine by hand (no audio device) and check the recording path:
+    /// count-in, quantized note capture, commit on loop wrap, scale lock, chords.
+    #[test]
+    fn records_quantized_notes_over_the_loop() {
+        let (mut eng, handle) = engine::create(48000, 256, None);
+        let mut app = App::new(handle, "none".into());
+        app.load_song(engine::presets::new_song("nes"), None, String::new());
+        app.selected = Some(0);
+        app.quant = Quant { div: 4, triplet: false };
+        let mut buf = vec![0f32; 512];
+        let mut run = |eng: &mut engine::AudioEngine, frames: usize| {
+            for _ in 0..frames / 256 {
+                eng.render(&mut buf);
+            }
+        };
+        app.looping = true;
+        app.apply_loop();
+        app.toggle_record();
+        assert!(app.recording && app.looping);
+        run(&mut eng, 48000 * 2); // 1 bar count-in at 120 bpm = 2 s
+        assert_eq!(app.handle.status.countin.load(Ordering::Relaxed), 0);
+        assert!(app.handle.status.is_playing());
+        let pos0 = app.handle.status.position();
+        assert!(pos0 < PPQ as Tick, "song should have just started, pos {pos0}");
+
+        // play C3 (Z) slightly late, release after ~ one beat
+        run(&mut eng, 2048); // ~43 ms late
+        app.note_down(Scancode::Z);
+        assert_eq!(app.pending.len(), 1);
+        run(&mut eng, 24000); // half a second = one beat at 120
+        app.note_up(Scancode::Z);
+        assert_eq!(app.take.len(), 1);
+        let n = &app.take[0];
+        assert_eq!(n.pitch, 48);
+        assert_eq!(n.start, 0, "late key should snap back to the downbeat");
+        assert_eq!(n.dur, PPQ as Tick, "one beat, quantized to the 16th grid");
+
+        // loop wraps (4 bars at 120 = 8 s): the pass is committed into track 0
+        run(&mut eng, 48000 * 9);
+        app.poll_recording();
+        assert!(app.take.is_empty());
+        assert_eq!(app.doc.song().tracks[0].notes.len(), 1);
+        assert!(app.doc.undo_labels().next().unwrap().starts_with("record pass"));
+
+        // scale lock + chord mode in A minor: C# snaps to D, chord on D is D-F-A
+        app.scale_lock = true;
+        app.chord_mode = true;
+        let pitches = app.pitches_for(Scancode::S); // S = C#3 (49)
+        assert_eq!(pitches, vec![50, 53, 57]);
+        app.toggle_record();
+        assert!(!app.recording);
+    }
+
+    /// Fresh song, no loop: recording runs past the (empty) end and commits on stop.
+    #[test]
+    fn records_linearly_without_a_loop() {
+        let (mut eng, handle) = engine::create(48000, 256, None);
+        let mut app = App::new(handle, "none".into());
+        app.load_song(engine::presets::new_song("gameboy"), None, String::new());
+        assert_eq!(app.selected, Some(0), "first track is selected after loading");
+        let mut buf = vec![0f32; 512];
+        let mut run = |eng: &mut engine::AudioEngine, frames: usize| {
+            for _ in 0..frames / 256 {
+                eng.render(&mut buf);
+            }
+        };
+        app.toggle_record();
+        assert!(app.recording && !app.looping);
+        run(&mut eng, 48000 * 2); // count-in
+        assert_eq!(app.handle.status.countin.load(Ordering::Relaxed), 0);
+        run(&mut eng, 48000 * 12); // 6 bars at 120 bpm, far past the empty song's end
+        assert!(app.handle.status.is_playing(), "free run keeps the transport going");
+        app.poll_recording();
+        assert!(app.recording);
+        app.note_down(Scancode::Q);
+        run(&mut eng, 24000);
+        app.note_up(Scancode::Q);
+        assert_eq!(app.take.len(), 1);
+        assert!(app.take[0].start >= 5 * 4 * PPQ as Tick, "note lands where it was played, bar 6+");
+        app.toggle_record();
+        assert!(!app.recording);
+        assert_eq!(app.doc.song().tracks[0].notes.len(), 1);
+        assert!(app.status_line.starts_with("Recorded 1 notes"));
+        // a second start and stop with nothing played says so
+        app.handle.send(Command::Stop);
+        run(&mut eng, 512);
+        app.toggle_record();
+        app.toggle_record();
+        assert!(app.status_line.starts_with("Nothing recorded"));
+    }
+
+    #[test]
+    fn assist_actions_write_tracks() {
+        let (_eng, handle) = engine::create(48000, 256, None);
+        let mut app = App::new(handle, "none".into());
+        app.load_song(engine::presets::new_song("nes"), None, String::new());
+        app.assist.bars = (1, 4);
+        app.write_drums();
+        let drums = app.doc.song().tracks.iter().position(|t| t.is_percussion()).unwrap();
+        assert!(app.doc.song().tracks[drums].notes.len() > 30);
+        app.fill_in();
+        assert!(app.status_line.contains("Fill"));
+        app.assist.progression = "i VI III VII".into();
+        app.generate_accompaniment();
+        let names: Vec<String> = app.doc.song().tracks.iter().map(|t| t.name.to_lowercase()).collect();
+        assert!(names.iter().any(|n| n.contains("bass")));
+        assert!(names.iter().any(|n| n.contains("comp")));
+        let comp = app.doc.song().tracks.iter().find(|t| t.name.to_lowercase().contains("comp")).unwrap();
+        assert_eq!(comp.notes.len(), 4 * 16);
+        assert!(comp.instrument.is_some(), "comp track got a chip instrument");
+        // quantize the comp track after humanizing it
+        app.selected = app.doc.song().tracks.iter().position(|t| t.name.to_lowercase().contains("comp"));
+        app.humanize_target();
+        let t = app.selected.unwrap();
+        assert!(app.doc.song().tracks[t].notes.iter().any(|n| n.start % (PPQ as Tick / 4) != 0));
+        app.assist.strength = 1.0;
+        app.quantize_target();
+        assert!(app.doc.song().tracks[t].notes.iter().all(|n| n.start % (PPQ as Tick / 4) == 0));
+        app.refresh_harmony();
+        assert_eq!(app.assist.harmony.as_ref().unwrap().chords[0].roman, "i");
+    }
+
+    #[test]
+    fn arrangement_actions() {
+        let (_eng, handle) = engine::create(48000, 256, None);
+        let mut app = App::new(handle, "none".into());
+        app.load_song(engine::presets::demo_song("nes"), None, String::new());
+        app.select_section(1);
+        assert_eq!(app.assist.bars, (5, 8));
+        assert!(app.looping);
+        app.selected = Some(0);
+        let before = app.doc.song().tracks[0].notes.iter().filter(|n| n.start >= app.doc.song().tick_of_bar(5)).map(|n| n.pitch).collect::<Vec<_>>();
+        app.apply_variation(engine::arrange::Variation::Octave(1), "Octave up");
+        let after = app.doc.song().tracks[0].notes.iter().filter(|n| n.start >= app.doc.song().tick_of_bar(5)).map(|n| n.pitch).collect::<Vec<_>>();
+        assert_eq!(after.iter().map(|p| *p as i32).sum::<i32>(), before.iter().map(|p| *p as i32 + 12).sum::<i32>());
+        app.add_counter_line();
+        assert_eq!(app.doc.song().tracks.len(), 4);
+        assert!(app.doc.song().tracks[3].name.contains("counter"));
+        assert!(!app.doc.song().tracks[3].notes.is_empty());
+        assert_eq!(app.doc.song().tracks[3].instrument, Some(0));
+    }
+
+    #[test]
+    fn step_record_writes_at_playhead() {
+        let (_eng, handle) = engine::create(48000, 256, None);
+        let mut app = App::new(handle, "none".into());
+        app.load_song(engine::presets::new_song("gm"), None, String::new());
+        app.selected = Some(0);
+        app.step_record = true;
+        app.note_down(Scancode::Q);
+        app.note_up(Scancode::Q);
+        app.note_down(Scancode::W);
+        app.note_up(Scancode::W);
+        let t = &app.doc.song().tracks[0];
+        assert_eq!(t.notes.len(), 2);
+        assert_eq!(t.notes[0].start, 0);
+        assert_eq!(t.notes[0].pitch, 60);
+        // the second note lands one grid step later only once the engine has processed the seek;
+        // without an audio thread the playhead stays at 0, so both share the start but differ in pitch
+        assert_eq!(t.notes[1].pitch, 62);
+    }
+
+    #[test]
+    fn grid_entry_and_delete() {
+        let (_eng, handle) = engine::create(48000, 256, None);
+        let mut app = App::new(handle, "none".into());
+        app.load_song(engine::presets::new_song("gm"), None, String::new());
+        app.view = View::Grid;
+        app.selected = Some(1);
+        app.grid.col = 1;
+        app.grid.row = 4;
+        app.note_down(Scancode::Q); // C4
+        app.note_up(Scancode::Q);
+        assert_eq!(app.grid.row, 5);
+        let t = &app.doc.song().tracks[1];
+        assert_eq!(t.notes.len(), 1);
+        assert_eq!(t.notes[0].start, 4 * app.quant.ticks());
+        assert_eq!(t.notes[0].pitch, 60);
+        app.grid.row = 4;
+        app.delete_selection();
+        assert!(app.doc.song().tracks[1].notes.is_empty());
+    }
+}

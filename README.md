@@ -44,6 +44,14 @@ to standard MIDI. Full scope and milestones: `SCOPE.md`.
   and song templates (`File > Save as template`), on-screen keyboard with the
   key map, velocity lane, oscilloscope, native file dialogs, welcome screen.
 
+## Android tablets
+
+The Android port lives next to this repo in `../chipsmith-android` (Gradle +
+vendored SDL2 + `cargo ndk`); it links this `app` crate as a library, so app
+changes here reach the APK on the next `./gradlew assembleRelease` there. See
+its README for the build, what differs on a tablet (file browser, multi-touch
+piano, no MIDI out) and how to verify it on the emulator.
+
 ## Install
 
 Snap (strict confinement, bundles the FluidR3 GM SoundFont and fonts):

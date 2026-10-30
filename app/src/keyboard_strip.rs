@@ -49,6 +49,9 @@ pub fn keyboard_strip(ui: &mut egui::Ui, app: &mut App) {
     let black_h = if perc { 0.5 } else { 0.58 };
     let (resp, p) = ui.allocate_painter(Vec2::new(ui.available_width(), height), Sense::click_and_drag());
     let r = resp.rect;
+    // Fingers are matched against these rects by the main loop (multi-touch
+    // play); black keys go first so they win where they overlap the whites.
+    app.key_hits.clear();
     p.rect_filled(r, CornerRadius::ZERO, theme::BG);
     let kit = perc
         .then(|| {
@@ -80,9 +83,11 @@ pub fn keyboard_strip(ui: &mut egui::Ui, app: &mut App) {
     let x_of = |k: u8| r.min.x + whites.iter().position(|w| *w >= k).unwrap_or(whites.len()) as f32 * ww;
 
     // white keys
+    let mut white_hits: Vec<(u8, Rect)> = Vec::with_capacity(whites.len());
     for (i, k) in whites.iter().enumerate() {
         let x0 = r.min.x + i as f32 * ww;
         let rect = Rect::from_min_max(Pos2::new(x0 + 1.0, r.min.y + 2.0), Pos2::new(x0 + ww - 1.0, r.max.y - 2.0));
+        white_hits.push((*k, Rect::from_min_max(Pos2::new(x0, r.min.y), Pos2::new(x0 + ww, r.max.y))));
         let in_scale = perc || key.map(|kk| kk.in_scale(*k)).unwrap_or(true);
         let fill = if held.contains(k) { ACCENT } else if playing(*k) { theme::faint(ACCENT, 150) } else if !mapped(*k) { Color32::from_gray(120) } else if in_scale { Color32::from_gray(225) } else { Color32::from_gray(150) };
         p.rect_filled(rect, CornerRadius::same(3), fill);
@@ -104,6 +109,7 @@ pub fn keyboard_strip(ui: &mut egui::Ui, app: &mut App) {
         }
         let x = x_of(k) - ww * 0.3;
         let rect = Rect::from_min_max(Pos2::new(x, r.min.y + 2.0), Pos2::new(x + ww * 0.6, r.min.y + height * black_h));
+        app.key_hits.push((k, rect));
         let in_scale = perc || key.map(|kk| kk.in_scale(k)).unwrap_or(true);
         let fill = if held.contains(&k) { ACCENT } else if playing(k) { theme::faint(ACCENT, 170) } else if !mapped(k) { Color32::from_gray(60) } else if in_scale { Color32::from_gray(30) } else { Color32::from_gray(70) };
         p.rect_filled(rect, CornerRadius::same(2), fill);
@@ -117,8 +123,11 @@ pub fn keyboard_strip(ui: &mut egui::Ui, app: &mut App) {
             }
         }
     }
-    // mouse play
-    if resp.clicked() || resp.drag_started() {
+    app.key_hits.extend(white_hits);
+    // mouse play (a finger is handled by the main loop through key_hits, and
+    // SDL also reports it as a mouse click: skip that one)
+    let touching = app.last_touch.map(|t| t.elapsed() < std::time::Duration::from_millis(500)).unwrap_or(false);
+    if (resp.clicked() || resp.drag_started()) && !touching {
         if let Some(pos) = resp.interact_pointer_pos() {
             let mut hit: Option<u8> = None;
             for k in lo..=hi {

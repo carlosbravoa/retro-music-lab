@@ -6,6 +6,10 @@ license.workspace = true
 description = "Retro music maker: chip synths, SoundFont, smart assist, MCP"
 default-run = "chipsmith"
 
+[lib]
+name = "chipsmith"
+path = "src/lib.rs"
+
 [[bin]]
 name = "chipsmith"
 path = "src/main.rs"
@@ -17,10 +21,14 @@ engine = { workspace = true }
 chips = { workspace = true }
 mcp = { workspace = true }
 serde_json = "1"
-midir = "0.10"
-rfd = "0.17"
 rtrb = { workspace = true }
 anyhow = { workspace = true }
 sdl2 = { version = "0.38", default-features = false }
 egui_sdl2_gl = { version = "0.33", default-features = false }
 egui = "0.33"
+
+# Native file dialogs and MIDI out have no Android backend; the Android build
+# gets an in-app file browser (filebrowser.rs) and a MIDI stub (midi.rs).
+[target.'cfg(not(target_os = "android"))'.dependencies]
+midir = "0.10"
+rfd = "0.17"

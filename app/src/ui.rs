@@ -30,6 +30,7 @@ pub struct UiState {
     pub about: bool,
 }
 
+#[cfg(not(target_os = "android"))]
 fn song_filter() -> rfd::FileDialog {
     rfd::FileDialog::new().add_filter("Chipsmith song / MIDI", &["score", "mid", "midi"]).add_filter("All files", &["*"])
 }
@@ -42,13 +43,22 @@ impl App {
         }
         let due = self.last_autosave.map(|t| t.elapsed().as_secs() >= 120).unwrap_or(true);
         if due {
-            self.last_autosave = Some(std::time::Instant::now());
-            if let Some(p) = crate::library::autosave_path() {
-                if let Some(d) = p.parent() {
-                    let _ = std::fs::create_dir_all(d);
-                }
-                let _ = std::fs::write(&p, self.doc.text());
+            self.autosave_now();
+        }
+    }
+
+    /// Write the autosave right away if there is unsaved work (also called when
+    /// Android sends the app to the background, where it may be killed).
+    pub fn autosave_now(&mut self) {
+        if !self.doc.dirty || self.doc.song().tracks.is_empty() {
+            return;
+        }
+        self.last_autosave = Some(std::time::Instant::now());
+        if let Some(p) = crate::library::autosave_path() {
+            if let Some(d) = p.parent() {
+                let _ = std::fs::create_dir_all(d);
             }
+            let _ = std::fs::write(&p, self.doc.text());
         }
     }
 
@@ -97,65 +107,108 @@ impl App {
         self.last_sent_revision = self.doc.revision;
     }
 
+    // ------------------------------------------------------------ file dialogs
+    // Native (rfd) on the desktop; the in-app browser (filebrowser.rs) on
+    // Android. Both end in the `*_to(path)` methods below.
+
     pub fn open_dialog(&mut self) {
-        let mut d = song_filter();
-        if let Some(p) = self.doc.path.as_ref().and_then(|p| p.parent()) {
-            d = d.set_directory(p);
+        #[cfg(not(target_os = "android"))]
+        {
+            let mut d = song_filter();
+            if let Some(p) = self.doc.path.as_ref().and_then(|p| p.parent()) {
+                d = d.set_directory(p);
+            }
+            if let Some(p) = d.pick_file() {
+                self.open(p);
+            }
         }
-        if let Some(p) = d.pick_file() {
-            self.open(p);
-        }
+        #[cfg(target_os = "android")]
+        self.browse(crate::filebrowser::FilePurpose::OpenSong);
     }
 
     pub fn save_as_dialog(&mut self) {
-        let mut d = rfd::FileDialog::new().add_filter("Chipsmith song", &["score"]).set_file_name(self.doc.path.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "song.score".into()));
-        if let Some(p) = self.doc.path.as_ref().and_then(|p| p.parent()) {
-            d = d.set_directory(p);
-        }
-        if let Some(p) = d.save_file() {
-            let p = if p.extension().is_none() { p.with_extension("score") } else { p };
-            match self.doc.save_as(&p) {
-                Ok(()) => {
-                    self.status_line = format!("Saved {}", p.display());
-                    self.settings.push_recent(&p.display().to_string());
-                }
-                Err(e) => self.status_line = format!("Save failed: {e}"),
+        #[cfg(not(target_os = "android"))]
+        {
+            let mut d = rfd::FileDialog::new().add_filter("Chipsmith song", &["score"]).set_file_name(self.doc.path.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "song.score".into()));
+            if let Some(p) = self.doc.path.as_ref().and_then(|p| p.parent()) {
+                d = d.set_directory(p);
             }
+            if let Some(p) = d.save_file() {
+                self.save_to(p);
+            }
+        }
+        #[cfg(target_os = "android")]
+        self.browse(crate::filebrowser::FilePurpose::SaveSong);
+    }
+
+    pub fn save_to(&mut self, p: PathBuf) {
+        let p = if p.extension().is_none() { p.with_extension("score") } else { p };
+        match self.doc.save_as(&p) {
+            Ok(()) => {
+                self.status_line = format!("Saved {}", p.display());
+                self.path_field = p.display().to_string();
+                self.settings.push_recent(&p.display().to_string());
+            }
+            Err(e) => self.status_line = format!("Save failed: {e}"),
         }
     }
 
+    #[cfg(not(target_os = "android"))]
+    fn export_name(&self, ext: &str) -> String {
+        self.doc.path.as_ref().and_then(|p| p.file_stem()).map(|n| format!("{}.{ext}", n.to_string_lossy())).unwrap_or_else(|| format!("song.{ext}"))
+    }
+
     pub fn export_midi_dialog(&mut self) {
-        let name = self.doc.path.as_ref().and_then(|p| p.file_stem()).map(|n| format!("{}.mid", n.to_string_lossy())).unwrap_or_else(|| "song.mid".into());
-        if let Some(p) = rfd::FileDialog::new().add_filter("Standard MIDI file", &["mid"]).set_file_name(name).save_file() {
-            match score::midi::export_midi(self.doc.song()).map_err(|e| e.to_string()).and_then(|b| std::fs::write(&p, b).map_err(|e| e.to_string())) {
-                Ok(()) => {
-                    self.status_line = format!("Exported {}", p.display());
-                    self.tut.exported = true;
-                }
-                Err(e) => self.status_line = format!("MIDI export failed: {e}"),
+        #[cfg(not(target_os = "android"))]
+        if let Some(p) = rfd::FileDialog::new().add_filter("Standard MIDI file", &["mid"]).set_file_name(self.export_name("mid")).save_file() {
+            self.export_midi_to(p);
+        }
+        #[cfg(target_os = "android")]
+        self.browse(crate::filebrowser::FilePurpose::ExportMidi);
+    }
+
+    pub fn export_midi_to(&mut self, p: PathBuf) {
+        match score::midi::export_midi(self.doc.song()).map_err(|e| e.to_string()).and_then(|b| std::fs::write(&p, b).map_err(|e| e.to_string())) {
+            Ok(()) => {
+                self.status_line = format!("Exported {}", p.display());
+                self.tut.exported = true;
             }
+            Err(e) => self.status_line = format!("MIDI export failed: {e}"),
         }
     }
 
     pub fn export_wav_dialog(&mut self) {
-        let name = self.doc.path.as_ref().and_then(|p| p.file_stem()).map(|n| format!("{}.wav", n.to_string_lossy())).unwrap_or_else(|| "song.wav".into());
-        if let Some(p) = rfd::FileDialog::new().add_filter("WAV audio", &["wav"]).set_file_name(name).save_file() {
-            match crate::render::render_song(self.doc.song(), None).and_then(|buf| crate::render::write_wav(&p, &buf, crate::render::SAMPLE_RATE)) {
-                Ok(()) => {
-                    self.status_line = format!("Rendered {}", p.display());
-                    self.tut.exported = true;
-                }
-                Err(e) => self.status_line = format!("WAV export failed: {e}"),
+        #[cfg(not(target_os = "android"))]
+        if let Some(p) = rfd::FileDialog::new().add_filter("WAV audio", &["wav"]).set_file_name(self.export_name("wav")).save_file() {
+            self.export_wav_to(p);
+        }
+        #[cfg(target_os = "android")]
+        self.browse(crate::filebrowser::FilePurpose::ExportWav);
+    }
+
+    pub fn export_wav_to(&mut self, p: PathBuf) {
+        match crate::render::render_song(self.doc.song(), None).and_then(|buf| crate::render::write_wav(&p, &buf, crate::render::SAMPLE_RATE)) {
+            Ok(()) => {
+                self.status_line = format!("Rendered {}", p.display());
+                self.tut.exported = true;
             }
+            Err(e) => self.status_line = format!("WAV export failed: {e}"),
         }
     }
 
     pub fn load_soundfont_dialog(&mut self) {
+        #[cfg(not(target_os = "android"))]
         if let Some(p) = rfd::FileDialog::new().add_filter("SoundFont", &["sf2"]).pick_file() {
-            self.settings.soundfont = p.display().to_string();
-            self.settings.save();
-            self.status_line = format!("SoundFont set to {} (restart Chipsmith to load it)", p.display());
+            self.set_soundfont(p);
         }
+        #[cfg(target_os = "android")]
+        self.browse(crate::filebrowser::FilePurpose::LoadSf2);
+    }
+
+    pub fn set_soundfont(&mut self, p: PathBuf) {
+        self.settings.soundfont = p.display().to_string();
+        self.settings.save();
+        self.status_line = format!("SoundFont set to {} (restart Chipsmith to load it)", p.display());
     }
 
     pub fn ui(&mut self, ctx: &egui::Context) {
@@ -165,6 +218,25 @@ impl App {
         self.roll.loop_range = self.looping.then(|| self.loop_range());
         let playing = self.handle.status.is_playing();
         let pos = self.handle.status.position();
+
+        // Safe area (Android cutout / system bars): spacer panels claimed first.
+        let ins = crate::platform::insets();
+        if ins.iter().any(|v| *v > 0) {
+            let ppp = ctx.pixels_per_point();
+            let bg = egui::Frame::NONE.fill(theme::BG);
+            if ins[1] > 0 {
+                egui::TopBottomPanel::top("inset_top").frame(bg).exact_height(ins[1] as f32 / ppp).show(ctx, |_| {});
+            }
+            if ins[3] > 0 {
+                egui::TopBottomPanel::bottom("inset_bottom").frame(bg).exact_height(ins[3] as f32 / ppp).show(ctx, |_| {});
+            }
+            if ins[0] > 0 {
+                egui::SidePanel::left("inset_left").frame(bg).exact_width(ins[0] as f32 / ppp).resizable(false).show(ctx, |_| {});
+            }
+            if ins[2] > 0 {
+                egui::SidePanel::right("inset_right").frame(bg).exact_width(ins[2] as f32 / ppp).resizable(false).show(ctx, |_| {});
+            }
+        }
 
         // ---------------------------------------------------------- menu bar
         egui::TopBottomPanel::top("menu").show(ctx, |ui| {
@@ -351,6 +423,8 @@ impl App {
             });
             egui::CentralPanel::default().show(ctx, |ui| self.welcome(ui));
             self.tutorial_window(ctx);
+            self.file_browser_window(ctx);
+            self.help_window(ctx);
             return;
         }
 
@@ -630,6 +704,7 @@ impl App {
         self.help_window(ctx);
         self.tutorial_window(ctx);
         self.template_dialog(ctx);
+        self.file_browser_window(ctx);
         self.poll_recording();
         self.poll_mcp();
         if self.doc.revision != self.last_sent_revision {
@@ -691,7 +766,8 @@ impl App {
             }
             let _ = grid_w;
             if let Some(chip) = picked {
-                self.load_song(engine::presets::new_song(chip), None, format!("New {} song: track 1 is selected. Play the keys (Z-M, Q-P), press ● or Ctrl+R to record.", chips::presets::chip_display_name(chip)));
+                let how = if crate::platform::touch_first() { "Tap the piano at the bottom, press ● to record." } else { "Play the keys (Z-M, Q-P), press ● or Ctrl+R to record." };
+                self.load_song(engine::presets::new_song(chip), None, format!("New {} song: track 1 is selected. {how}", chips::presets::chip_display_name(chip)));
             }
 
             ui.add_space(14.0);
@@ -708,7 +784,7 @@ impl App {
                     self.open_dialog();
                 }
                 ui.add_space(GAP - ui.spacing().item_spacing.x);
-                if ui.add(btn("Shortcuts (F1)")).clicked() {
+                if ui.add(btn(if crate::platform::touch_first() { "Help" } else { "Shortcuts (F1)" })).clicked() {
                     self.uist.show_help = true;
                 }
             });
@@ -753,7 +829,8 @@ impl App {
             }
 
             ui.add_space(28.0);
-            ui.label(RichText::new("Play with the computer keyboard (Z–M and Q–P rows), Space plays, Ctrl+R records, F1 lists every shortcut.").small().color(TEXT_DIM));
+            let hint = if crate::platform::touch_first() { "Tap the piano at the bottom to play (several fingers for chords), ▶ plays, ● records. Songs live in Android/data/com.cbravo.chipsmith/files." } else { "Play with the computer keyboard (Z–M and Q–P rows), Space plays, Ctrl+R records, F1 lists every shortcut." };
+            ui.label(RichText::new(hint).small().color(TEXT_DIM));
             ui.add_space(16.0);
         });
         });

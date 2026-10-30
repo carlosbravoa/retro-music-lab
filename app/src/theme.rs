@@ -36,10 +36,19 @@ pub fn faint(c: Color32, alpha: u8) -> Color32 {
     Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), alpha)
 }
 
-/// Read the first readable file, also looking under `$SNAP` when packaged.
+/// Read the first readable file, also looking under `$SNAP` when packaged and
+/// in `$CHIPSMITH_FONTS` (the Android host unpacks bundled fonts there).
 fn first_existing(paths: &[&str]) -> Option<Vec<u8>> {
     let snap = std::env::var("SNAP").ok();
+    let bundled = std::env::var("CHIPSMITH_FONTS").ok();
     paths.iter().find_map(|p| {
+        if let Some(d) = &bundled {
+            if let Some(name) = std::path::Path::new(p).file_name() {
+                if let Ok(b) = std::fs::read(std::path::Path::new(d).join(name)) {
+                    return Some(b);
+                }
+            }
+        }
         if let Some(s) = &snap {
             if let Ok(b) = std::fs::read(format!("{s}{p}")) {
                 return Some(b);
@@ -120,6 +129,18 @@ pub fn apply(ctx: &egui::Context) {
     style.spacing.button_padding = egui::vec2(8.0, 4.0);
     style.spacing.slider_width = 140.0;
     style.spacing.interact_size.y = 22.0;
+    if crate::platform::touch_first() {
+        // finger-sized controls: taller rows, wider scrollbars, no hover-only cues
+        style.spacing.interact_size.y = 30.0;
+        style.spacing.button_padding = egui::vec2(10.0, 7.0);
+        style.spacing.item_spacing = egui::vec2(8.0, 8.0);
+        style.spacing.slider_width = 170.0;
+        style.spacing.scroll = egui::style::ScrollStyle::solid();
+        style.spacing.scroll.bar_width = 12.0;
+        style.spacing.scroll.handle_min_length = 36.0;
+        style.spacing.combo_height = 320.0;
+        style.spacing.menu_width = 220.0;
+    }
     use egui::{FontId, TextStyle};
     style.text_styles.insert(TextStyle::Heading, FontId::proportional(16.0));
     style.text_styles.insert(TextStyle::Body, FontId::proportional(13.5));
@@ -135,8 +156,18 @@ pub fn section(ui: &mut egui::Ui, title: &str) {
     ui.label(egui::RichText::new(title.to_uppercase()).small().color(TEXT_DIM).strong());
 }
 
-/// Compute the UI scale: Wayland/macOS style (drawable > window) or DPI.
+/// Compute the UI scale: Wayland/macOS style (drawable > window) or DPI. On
+/// Android one point is one dp (densityDpi / 160): a 10" 2560x1600 tablet then
+/// gets the desktop's 1280x800-point layout. View > UI scale adjusts it.
 pub fn detect_scale(window: &sdl2::video::Window) -> f32 {
+    if crate::platform::ANDROID {
+        if let Ok((ddpi, _, _)) = window.subsystem().display_dpi(0) {
+            if ddpi > 60.0 {
+                return (ddpi / 160.0 * 4.0).round() / 4.0;
+            }
+        }
+        return 2.0;
+    }
     let (w, _) = window.size();
     let (dw, _) = window.drawable_size();
     let ratio = if w > 0 { dw as f32 / w as f32 } else { 1.0 };
