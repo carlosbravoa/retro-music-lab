@@ -36,6 +36,8 @@ pub struct UiState {
     pub pads_edit: bool,
     /// Pad held with the mouse.
     pub pad_mouse: Option<usize>,
+    /// Note repeat for every pad (the touch answer to Shift+pad).
+    pub pads_repeat: bool,
     pub template_dialog: Option<(String, bool)>,
     pub templates: Vec<(String, PathBuf)>,
     pub mcp_url: String,
@@ -237,6 +239,7 @@ impl App {
             ctx.copy_text(text);
         }
         self.poll_midi_in();
+        self.poll_pads();
         self.poll_audition();
         self.poll_autosave();
         self.poll_tutorial();

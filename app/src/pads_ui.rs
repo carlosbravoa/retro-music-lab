@@ -49,6 +49,10 @@ pub fn pads_panel(ui: &mut egui::Ui, app: &mut App) {
                     }
                 });
             }
+            let rep_tip = if touch { "Held pads retrigger on every grid step, in time with the song" } else { "Held pads retrigger on every grid step, in time with the song (or hold Shift with a pad)" };
+            if ui.add(egui::Button::selectable(app.uist.pads_repeat, "⟳ Repeat").min_size(Vec2::new(0.0, btn_h))).on_hover_text(rep_tip).clicked() {
+                app.uist.pads_repeat = !app.uist.pads_repeat;
+            }
             let edit_tip = if touch { "Tap a pad to choose its sound" } else { "Click a pad to choose its sound (or right-click it any time)" };
             if ui.add(egui::Button::selectable(app.uist.pads_edit, "✎ Edit").min_size(Vec2::new(0.0, btn_h))).on_hover_text(edit_tip).clicked() {
                 app.uist.pads_edit = !app.uist.pads_edit;
@@ -120,9 +124,9 @@ pub fn pads_panel(ui: &mut egui::Ui, app: &mut App) {
             let bank = app.pads.current().name.clone();
             ui.label(RichText::new(format!("{bank} pads")).strong());
             let tip = if touch {
-                "Tap the pads; several at once work. Accent and Soft latch.\n✎ Edit, then tap a pad to change its sound."
+                "Tap the pads; several at once work. Accent and Soft latch.\n⟳ Repeat retriggers held pads on the grid.\n✎ Edit, then tap a pad to change its sound."
             } else {
-                "The numeric keypad plays the pads.\nNumLock: next bank\nHold + accent (127), − soft (55)\nRight-click a pad to change its sound"
+                "The numeric keypad plays the pads.\nNumLock: next bank · Shift+pad repeats\nHold + accent (127), − soft (55)\nRight-click a pad to change its sound"
             };
             ui.label(RichText::new(tip).small().color(TEXT_DIM));
             if app.pads.bank != pads::DRUMS {

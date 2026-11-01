@@ -220,6 +220,12 @@ impl Pads {
     }
 }
 
+/// Whether a held repeating pad is due to retrigger: the clock `now`
+/// crossed a grid-step boundary since the `last` hit (or the loop wrapped).
+pub fn repeat_due(last: score::Tick, now: score::Tick, step: score::Tick) -> bool {
+    step > 0 && (now < last || now / step != last / step)
+}
+
 /// Settings token for a sound: `d36`, `g0`, `c-1`, `n60`, `-`.
 pub fn token(p: PadSound) -> String {
     match p {
@@ -343,6 +349,16 @@ mod tests {
         assert_eq!(p.bank, CHORDS);
         p.cycle();
         assert_eq!(p.bank, DRUMS);
+    }
+
+    #[test]
+    fn repeat_fires_on_step_boundaries() {
+        assert!(!repeat_due(0, 119, 120));
+        assert!(repeat_due(0, 120, 120));
+        assert!(repeat_due(100, 130, 120), "hit just before a boundary: retrigger on it");
+        assert!(!repeat_due(130, 200, 120));
+        assert!(repeat_due(1900, 10, 120), "the loop wrapped");
+        assert!(!repeat_due(0, 500, 0));
     }
 
     #[test]

@@ -81,6 +81,20 @@ pub enum HeldKey {
     Pad(u8),
 }
 
+/// A pad held with note repeat: it retriggers on every grid step.
+#[derive(Clone, Copy, Debug)]
+pub struct PadRepeat {
+    /// Clock reading (ticks) at the last hit.
+    pub last: Tick,
+    /// While stopped the clock is wall time from here, counted in ticks at the song tempo.
+    pub since: Instant,
+    /// The transport was playing at the last hit (switching clocks restarts the count).
+    pub playing: bool,
+    pub vel: u8,
+    /// Retriggers so far.
+    pub hits: u32,
+}
+
 /// Quantize grid: divisions per beat, optionally triplet.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Quant {
@@ -158,6 +172,8 @@ pub struct App {
     pub pad_hits: Vec<(u8, egui::Rect)>,
     /// Fingers holding an on-screen pad -> pad index.
     pub pad_fingers: HashMap<i64, usize>,
+    /// Pads held with note repeat on (Shift, or the Repeat toggle).
+    pub pad_repeat: HashMap<HeldKey, PadRepeat>,
     pub last_wraps: u32,
     pub settings: settings::Settings,
     /// Current UI scale (points -> pixels) and the detected default.
@@ -236,6 +252,7 @@ impl App {
             pads: pads::Pads::default(),
             pad_hits: Vec::new(),
             pad_fingers: HashMap::new(),
+            pad_repeat: HashMap::new(),
             last_wraps: 0,
             settings: settings::Settings::default(),
             ui_scale: 1.0,
@@ -654,10 +671,17 @@ impl App {
         (self.keymap.base(false) + 12).clamp(0, 115) as u8
     }
 
-    /// Pad `pad` went down (keypad, mouse or finger `id`): play its sound
-    /// through the keyboard path at the pad velocity. The modifier pads set
-    /// accent / soft instead.
+    /// Pad `pad` went down (keypad, mouse or finger `id`); repeats if the
+    /// Repeat toggle is on.
     pub fn pad_down(&mut self, pad: usize, id: HeldKey) {
+        let repeat = self.uist.pads_repeat;
+        self.pad_down_with(pad, id, repeat);
+    }
+
+    /// Play pad `pad` through the keyboard path at the pad velocity; with
+    /// `repeat` it retriggers every grid step while held. The modifier pads
+    /// set accent / soft instead.
+    pub fn pad_down_with(&mut self, pad: usize, id: HeldKey, repeat: bool) {
         if pad == pads::ACCENT_PAD {
             self.pads.accent = true;
             return;
@@ -684,6 +708,63 @@ impl App {
         let vel = self.pads.velocity(self.keymap.velocity);
         let track = self.selected.unwrap_or(0);
         self.press_to(id, pitches, vel, track);
+        if repeat {
+            let playing = self.handle.status.is_playing();
+            let last = if playing { self.handle.status.position() } else { 0 };
+            self.pad_repeat.insert(id, PadRepeat { last, since: Instant::now(), playing, vel, hits: 0 });
+        }
+    }
+
+    /// Called every frame: retrigger held repeating pads on each grid step,
+    /// in time with the transport when playing, at the tempo's step rate when stopped.
+    pub fn poll_pads(&mut self) {
+        self.poll_pads_at(Instant::now());
+    }
+
+    fn poll_pads_at(&mut self, now: Instant) {
+        if self.pad_repeat.is_empty() {
+            return;
+        }
+        self.pad_repeat.retain(|id, _| self.held.contains_key(id));
+        let step = self.quant.ticks();
+        let playing = self.handle.status.is_playing();
+        let pos = self.handle.status.position();
+        let ticks_per_sec = self.doc.song().bpm_at(pos) / 60.0 * PPQ as f64;
+        let ids: Vec<HeldKey> = self.pad_repeat.keys().copied().collect();
+        for id in ids {
+            let Some(mut r) = self.pad_repeat.get(&id).copied() else { continue };
+            if r.playing != playing {
+                // the transport started or stopped under the held pad: count afresh
+                r = PadRepeat { last: if playing { pos } else { 0 }, since: now, playing, ..r };
+            }
+            let clock = if playing { pos } else { (now.saturating_duration_since(r.since).as_secs_f64() * ticks_per_sec) as Tick };
+            if pads::repeat_due(r.last, clock, step) {
+                self.retrigger(id, r.vel);
+                r.last = clock;
+                r.hits += 1;
+            }
+            self.pad_repeat.insert(id, r);
+        }
+    }
+
+    /// Sound a held key again: note-off and note-on, closing the recorded
+    /// note and opening a new one when recording (no step entry).
+    fn retrigger(&mut self, id: HeldKey, vel: u8) {
+        let Some(pitches) = self.held.get(&id).cloned() else { return };
+        let ti = self.held_track.get(&id).copied().unwrap_or(self.selected.unwrap_or(0));
+        let track = ti as u16;
+        let pos = self.handle.status.position();
+        let recording_live = self.recording && self.handle.status.is_playing() && self.handle.status.countin.load(Ordering::Relaxed) == 0;
+        for &p in &pitches {
+            self.handle.send(Command::NoteOff { track, key: p });
+            if let Some((start, v)) = self.pending.remove(&(ti, p)) {
+                self.add_to_take(ti, start, pos, p, v);
+            }
+            self.handle.send(Command::NoteOn { track, key: p, vel });
+            if recording_live {
+                self.pending.insert((ti, p), (pos, vel));
+            }
+        }
     }
 
     /// Pad `pad` (held as `id`) came up.
@@ -1193,7 +1274,8 @@ impl App {
                 return self.set_status(format!("Pads: {} bank (NumLock for the next)", self.pads.current().name));
             }
             if let Some(i) = pads::pad_index(sc) {
-                return self.pad_down(i, HeldKey::Pad(i as u8));
+                // Shift held with a pad: note repeat
+                return self.pad_down_with(i, HeldKey::Pad(i as u8), shift || self.uist.pads_repeat);
             }
         }
         match keycode {

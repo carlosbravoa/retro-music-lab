@@ -197,3 +197,31 @@ fn fingers_on_pads_win_over_the_piano() {
     assert!(app.held.is_empty());
     app.finger(End, 4, pos2(10.0, 10.0));
 }
+
+#[test]
+fn held_pad_repeats_on_the_grid_while_stopped() {
+    let (_eng, mut app) = app("nes");
+    let drums = app.doc.song().tracks.iter().position(|t| t.is_percussion()).unwrap();
+    app.selected = Some(drums);
+    app.pads.follow_track(true);
+    app.key_down(Scancode::Kp1, None, Mod::LSHIFTMOD, false);
+    let id = HeldKey::Pad(8);
+    let r = *app.pad_repeat.get(&id).expect("Shift+pad repeats");
+    // one 1/16 step at the song tempo, in seconds
+    let step_secs = app.quant.ticks() as f64 / PPQ as f64 * 60.0 / app.doc.song().initial_bpm();
+    let at = |k: f64| r.since + std::time::Duration::from_secs_f64(step_secs * k);
+    app.poll_pads_at(at(0.5));
+    assert_eq!(app.pad_repeat[&id].hits, 0);
+    app.poll_pads_at(at(1.1));
+    assert_eq!(app.pad_repeat[&id].hits, 1);
+    app.poll_pads_at(at(1.5));
+    assert_eq!(app.pad_repeat[&id].hits, 1);
+    app.poll_pads_at(at(3.2));
+    assert_eq!(app.pad_repeat[&id].hits, 2, "a late frame retriggers once, not twice");
+    app.key_up(Scancode::Kp1);
+    app.poll_pads_at(at(5.0));
+    assert!(app.pad_repeat.is_empty() && app.held.is_empty());
+    // without Shift (and Repeat off) a pad plays once
+    app.key_down(Scancode::Kp1, None, Mod::NOMOD, false);
+    assert!(app.pad_repeat.is_empty());
+}
