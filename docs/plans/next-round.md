@@ -14,6 +14,15 @@ and delete items as they land.
   the same for the `NES 2v x3` counts so a chip appearing does not move the
   rest either.
 
+- **Zoom the piano roll for fingers.** Rows are a fixed 10 pt (`row_h` in
+  `app/src/roll.rs`) and the pinch / Ctrl+wheel zoom only changes
+  `px_per_beat`, so on the tablet a note row is thinner than a fingertip and
+  taps land on the wrong pitch. Let the roll zoom vertically too: pinch
+  scales `row_h` (say 6 to 40 pt) with the key column following, and on
+  touch add zoom buttons (+ / −, and a "fit" that sizes rows to the finger)
+  since a pinch over notes competes with the two-finger pan. Keep the
+  desktop default as it is; it is not a problem with a mouse.
+
 ## Engine
 
 - **Limiter at the rack output.** Chip units sum linearly and the sequencer
