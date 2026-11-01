@@ -8,6 +8,7 @@ Scoped 2026-10-27 with Carlos. Decisions below are locked unless he says otherwi
 **Status (2026-10-28):** M0–M4 done, M5 nearly done (MCP server, MIDI out,
 settings, MIDI hints landed; snap packaging and SoundFont bundling pending).
 See README.md for what works today and docs/mcp-tools.md for the agent API.
+2026-11-01: MIDI-in is built (ports, a virtual "Chipsmith in" port, channel 10 to drums, sustain, Start/Stop), with keypad / touch pads.
 
 ## 1. What it is
 

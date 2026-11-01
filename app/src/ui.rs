@@ -1284,50 +1284,59 @@ impl App {
         if self.uist.show_help {
             let mut open = true;
             egui::Window::new("Keyboard shortcuts").open(&mut open).collapsible(false).resizable(false).show(ctx, |ui| {
-                egui::Grid::new("help").num_columns(2).spacing([24.0, 4.0]).show(ui, |ui| {
-                    for (k, d) in [
-                        ("Space", "play / stop"),
-                        ("Ctrl+R", "record into the selected track (1-bar count-in); with Loop on, every pass adds notes"),
-                        ("Help > Tutorials", "step-by-step guides: first beat, melody, accompaniment, sounds, arranging"),
-                        ("Home", "to start"),
-                        ("Ctrl+L", "loop on/off"),
-                        ("Ctrl+M", "metronome"),
-                        ("Z … /  and  Q … ]", "play notes (two rows, from C3 and C4)"),
-                        ("PageUp / PageDown", "octave up / down"),
-                        ("F2 / F3", "key velocity down / up"),
-                        ("Ctrl+K", "scale lock (keys snap to the song key)"),
-                        ("Ctrl+H", "chord mode (one key = diatonic triad)"),
-                        ("Tab", "piano roll / pattern grid"),
-                        ("Click", "roll: add a note on the selected track"),
-                        ("Drag / edge drag", "roll: move / resize selected notes"),
-                        ("Drag on empty space", "roll: box-select notes (Shift adds, Ctrl toggles; touch: Select toggle in the header)"),
-                        ("Alt+drag / middle-drag", "roll: pan"),
-                        ("Right-click", "roll: note menu (delete, arpeggio, slide, duty, vibrato)"),
-                        ("Ctrl+E", "step record: keys write at the playhead and advance"),
-                        ("Ctrl+Shift+L", "loop the bars of the selection"),
-                        ("Ctrl+D", "duplicate the selection one phrase later"),
-                        ("Shift+click", "roll: add to selection"),
-                        ("Arrows", "roll: nudge selection · grid: move cursor"),
-                        ("Delete", "delete selection / clear grid cell"),
-                        ("Ctrl+A", "select all notes of the track"),
-                        ("Ctrl+C / Ctrl+X", "copy / cut the selection (grid: the cursor cell)"),
-                        ("Ctrl+V", "paste at the start of the playhead's bar (grid: at the cursor)"),
-                        ("Ctrl+Shift+V", "paste after the last note of the track"),
-                        ("Right-click empty roll", "Paste here / Select all in this bar"),
-                        ("Ctrl+Z / Ctrl+Y", "undo / redo"),
-                        ("Edit > History", "jump back or forward several steps at once"),
-                        ("Follow (transport)", "scroll the roll with the playhead; play turns it back on after you scroll"),
-                        ("oct - + / vel (status bar)", "octave and velocity of the keyboard and on-screen piano"),
-                        ("Ctrl+S", "save"),
-                        ("Wheel / Shift+wheel / Ctrl+wheel", "roll: scroll pitch / scroll time / zoom"),
-                        ("Ctrl+= / Ctrl+- / Ctrl+0", "UI scale"),
-                        ("Esc", "all notes off; with no key held, clears the selection"),
-                        ("F1", "this window"),
-                    ] {
-                        ui.label(RichText::new(k).monospace().color(ACCENT));
-                        ui.label(d);
-                        ui.end_row();
-                    }
+                // scrolls when the window is shorter than the list
+                egui::ScrollArea::vertical().max_height((ctx.content_rect().height() - 120.0).max(200.0)).show(ui, |ui| {
+                    egui::Grid::new("help").num_columns(2).spacing([24.0, 4.0]).show(ui, |ui| {
+                        for (k, d) in [
+                            ("Space", "play / stop"),
+                            ("Ctrl+R", "record into the selected track (1-bar count-in); with Loop on, every pass adds notes"),
+                            ("Help > Tutorials", "step-by-step guides: first beat, melody, accompaniment, sounds, arranging"),
+                            ("Home", "to start"),
+                            ("Ctrl+L", "loop on/off"),
+                            ("Ctrl+M", "metronome"),
+                            ("Z … /  and  Q … ]", "play notes (two rows, from C3 and C4)"),
+                            ("Numeric keypad", "pads: 7 8 9 / 4 5 6 / 1 2 3 Enter / 0 . * play drums, scale notes or chords"),
+                            ("NumLock", "next pad bank (Drums · Scale · Chords)"),
+                            ("Hold keypad + / −", "accented (127) / soft (55) pad hits"),
+                            ("Shift+pad", "note repeat on the grid while held"),
+                            ("View > Pads", "on-screen pads above the piano; right-click a pad to change its sound"),
+                            ("Song tab > Input", "MIDI in port (or all); virtual port \"Chipsmith in\"; channel 10 plays the drum track"),
+                            ("PageUp / PageDown", "octave up / down"),
+                            ("F2 / F3", "key velocity down / up"),
+                            ("Ctrl+K", "scale lock (keys snap to the song key)"),
+                            ("Ctrl+H", "chord mode (one key = diatonic triad)"),
+                            ("Tab", "piano roll / pattern grid"),
+                            ("Click", "roll: add a note on the selected track"),
+                            ("Drag / edge drag", "roll: move / resize selected notes"),
+                            ("Drag on empty space", "roll: box-select notes (Shift adds, Ctrl toggles; touch: Select toggle in the header)"),
+                            ("Alt+drag / middle-drag", "roll: pan"),
+                            ("Right-click", "roll: note menu (delete, arpeggio, slide, duty, vibrato)"),
+                            ("Ctrl+E", "step record: keys write at the playhead and advance"),
+                            ("Ctrl+Shift+L", "loop the bars of the selection"),
+                            ("Ctrl+D", "duplicate the selection one phrase later"),
+                            ("Shift+click", "roll: add to selection"),
+                            ("Arrows", "roll: nudge selection · grid: move cursor"),
+                            ("Delete", "delete selection / clear grid cell"),
+                            ("Ctrl+A", "select all notes of the track"),
+                            ("Ctrl+C / Ctrl+X", "copy / cut the selection (grid: the cursor cell)"),
+                            ("Ctrl+V", "paste at the start of the playhead's bar (grid: at the cursor)"),
+                            ("Ctrl+Shift+V", "paste after the last note of the track"),
+                            ("Right-click empty roll", "Paste here / Select all in this bar"),
+                            ("Ctrl+Z / Ctrl+Y", "undo / redo"),
+                            ("Edit > History", "jump back or forward several steps at once"),
+                            ("Follow (transport)", "scroll the roll with the playhead; play turns it back on after you scroll"),
+                            ("oct - + / vel (status bar)", "octave and velocity of the keyboard and on-screen piano"),
+                            ("Ctrl+S", "save"),
+                            ("Wheel / Shift+wheel / Ctrl+wheel", "roll: scroll pitch / scroll time / zoom"),
+                            ("Ctrl+= / Ctrl+- / Ctrl+0", "UI scale"),
+                            ("Esc", "all notes off; with no key held, clears the selection"),
+                            ("F1", "this window"),
+                        ] {
+                            ui.label(RichText::new(k).monospace().color(ACCENT));
+                            ui.label(d);
+                            ui.end_row();
+                        }
+                    });
                 });
             });
             self.uist.show_help = open;

@@ -33,11 +33,15 @@ to standard MIDI. Full scope and milestones: `SCOPE.md`.
 - Arrangement strip: sections (select = loop that section), add, rename,
   move, duplicate, repeat/unroll, delete bars, Vary menu (diatonic 3rds,
   octaves, invert, thin, retrograde, accents) and counter-line to a new track.
+- MIDI in from any controller (or every one at once) and a virtual
+  `Chipsmith in` port: notes play and record at their velocity, channel 10
+  into the drum track, sustain pedal, Start/Stop; 16 pads on the numeric
+  keypad and on screen (View > Pads) for drums, scale notes and chords.
 - MIDI out to a hardware synth per track (`MIDI out` instrument) or for all
   GM tracks (`--midi-all` or the checkbox); MIDI export carries chip effects
   as CC hints (CC1 vibrato, CC70 duty, CC65/5 slide).
-- Settings persist in `~/.config/chipsmith/settings` (MIDI port, grid,
-  metronome, velocity, octave, SoundFont path, last file).
+- Settings persist in `~/.config/chipsmith/settings` (MIDI ports, grid,
+  metronome, velocity, octave, SoundFont path, last file, pad banks).
 - Offline render to WAV, demo songs per chip (`--demo nes`).
 - MCP server for coding agents (see `docs/mcp-tools.md`).
 - UI: HiDPI aware (auto-detected, `--scale 2`, `--size 1920x1080`, Ctrl+= / Ctrl+-), system
@@ -75,6 +79,7 @@ cargo build --release
 ./target/release/chipsmith song.score --play     # start playing
 ./target/release/chipsmith song.score --render out.wav --seconds 20
 ./target/release/chipsmith --demo gm --midi-out DOREMiDi --midi-all   # hardware GM synth
+./target/release/chipsmith --midi-in all                              # play from every MIDI input
 ./target/release/chipsmith --no-mcp                                   # without the MCP server
 ```
 
@@ -86,6 +91,38 @@ chipsmith song.mid --save song.score                # convert
 chipsmith --demo c64 --save demo.score              # write a demo to study
 cargo install --path app --locked                   # puts chipsmith in ~/.cargo/bin
 ```
+
+## MIDI input
+
+Song tab > Input picks a MIDI input port, `all inputs`, or none (`--midi-in
+name` or `--midi-in all` for one run); the choice is remembered. The desktop
+build also opens a virtual ALSA port, `Chipsmith in`, that any program can
+send to: `aconnect 'Arturia KeyStep' 'Chipsmith in'` routes a keyboard to it,
+and `aplaymidi -p 'Chipsmith in' song.mid` plays a file into it. Notes play
+the selected track like the PC keyboard (scale lock and chord mode apply) at
+the controller's velocity, and record and step-record the same way. With
+`Channel 10 plays the drum track` on (the default), notes on channel 10 go to
+the song's drum track whatever track is selected, and record there. The
+sustain pedal (CC 64) holds notes, CC 120/123 stop everything, and MIDI
+Start / Continue / Stop drive the transport. Program change, pitch bend and
+other controllers are ignored. A dot in the status bar flashes on MIDI
+activity; `CHIPSMITH_MIDI_LOG=1` prints every message to stderr. Android
+has no MIDI input.
+
+## Pads
+
+Sixteen pads, laid out like the numeric keypad (`7 8 9 -` / `4 5 6 +` /
+`1 2 3 Enter` / `0 . * /`), each play a sound rather than a pitch: the
+Drums bank has kick on `1`, snare on `2`, hats on `3` and `6`, toms, crash
+and ride; the Scale bank plays the song key's degrees from the tonic above
+middle C (`1` is I, `8` the octave); the Chords bank plays diatonic triads
+(`1`-`7` = I to vii°). The bank follows the selected track (drums or
+melodic) until you pick one; NumLock cycles them. Hold keypad `+` for
+accented (velocity 127) or `-` for soft (55) hits, and Shift with a pad for
+note repeat on the grid. View > Pads (`--pads`) shows them on screen above
+the piano; there several fingers can play at once, Accent and Soft latch,
+`⟳ Repeat` turns on note repeat, and right-click (or `✎ Edit`, then tap) a
+pad gives it another sound. Pads record like keys.
 
 ## Learning the app
 
@@ -118,9 +155,10 @@ Ctrl+M metronome · Ctrl+K scale lock · Ctrl+H chord mode · Tab roll/grid ·
 Ctrl+S save · Ctrl+O open · Ctrl+Z / Ctrl+Y undo/redo · Ctrl+A select all ·
 Ctrl+C / Ctrl+X / Ctrl+V copy, cut, paste (at the playhead's bar) ·
 Ctrl+Shift+V paste after the track's last note · Ctrl+D duplicate selection ·
-Delete remove selection · F2/F3 velocity · PageUp/PageDown octave (also Oct
-and Vel in the transport) · Esc all notes off and clear the selection. Piano
-keys: `Z`–`/` from C3, `Q`–`]` from C4. In the roll: drag on empty space to
+Delete remove selection · F2/F3 velocity · PageUp/PageDown octave (also oct
+and vel in the status bar) · Esc all notes off and clear the selection. Piano
+keys: `Z`–`/` from C3, `Q`–`]` from C4. Numeric keypad: the pads (NumLock
+next bank, hold `+` / `-` for accent / soft, Shift+pad repeats). In the roll: drag on empty space to
 box-select (Shift adds, Ctrl toggles), Alt+drag or middle-drag pans, wheel
 scrolls pitch, Shift+wheel scrolls time, Ctrl+wheel zooms, click the bar
 header to seek, right-click empty space to paste there. In the grid: arrows
