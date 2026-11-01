@@ -216,7 +216,7 @@ pub fn keyboard_strip(ui: &mut egui::Ui, app: &mut App) {
         let cx = x0 + ww / 2.0;
         if big {
             if !perc {
-                let c = if k % 12 == 0 { Color32::from_gray(50) } else { Color32::from_gray(120) };
+                let c = if k.is_multiple_of(12) { Color32::from_gray(50) } else { Color32::from_gray(120) };
                 p.text(Pos2::new(cx, rect.max.y - 14.0), Align2::CENTER_CENTER, score::notes::note_name(k), FontId::proportional(12.0), c);
             }
         } else if let Some(l) = labels.get(&k) {
@@ -226,7 +226,7 @@ pub fn keyboard_strip(ui: &mut egui::Ui, app: &mut App) {
             if let Some(d) = drum_label(k).filter(|_| mapped(k)) {
                 p.text(Pos2::new(cx, r.min.y + height * black_h + if big { 16.0 } else { 9.0 }), Align2::CENTER_CENTER, d, FontId::proportional(if big { 12.0 } else { 9.0 }), Color32::from_gray(60));
             }
-        } else if k % 12 == 0 && !big {
+        } else if k.is_multiple_of(12) && !big {
             p.text(Pos2::new(cx, rect.min.y + 8.0), Align2::CENTER_CENTER, score::notes::note_name(k), FontId::proportional(9.0), Color32::from_gray(90));
         }
     }

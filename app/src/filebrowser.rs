@@ -183,17 +183,15 @@ impl App {
                     if ui.add(egui::Button::new("Cancel").min_size(egui::vec2(90.0, 30.0))).clicked() {
                         close = true;
                     }
-                    if b.purpose.saves() {
-                        if ui.button("New folder").clicked() {
-                            let mut n = 1;
-                            let mut p = b.dir.join("folder");
-                            while p.exists() {
-                                n += 1;
-                                p = b.dir.join(format!("folder {n}"));
-                            }
-                            let _ = std::fs::create_dir_all(&p);
-                            go = Some(b.dir.clone());
+                    if b.purpose.saves() && ui.button("New folder").clicked() {
+                        let mut n = 1;
+                        let mut p = b.dir.join("folder");
+                        while p.exists() {
+                            n += 1;
+                            p = b.dir.join(format!("folder {n}"));
                         }
+                        let _ = std::fs::create_dir_all(&p);
+                        go = Some(b.dir.clone());
                     }
                 });
             });
