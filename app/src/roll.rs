@@ -19,6 +19,10 @@ pub struct RollView {
     drag: Option<Drag>,
     /// Note under the last right-click (for the context menu).
     ctx_note: Option<usize>,
+    /// Tick under the last right-click on empty space (paste / select bar menu).
+    ctx_empty: Option<Tick>,
+    /// The app has a clip to paste; set by the caller every frame.
+    pub can_paste: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -38,7 +42,7 @@ struct Drag {
 
 impl Default for RollView {
     fn default() -> Self {
-        RollView { px_per_beat: 48.0, row_h: 10.0, scroll_x: 0.0, scroll_pitch: 84.0, follow: true, selection: HashSet::new(), loop_range: None, drag: None, ctx_note: None }
+        RollView { px_per_beat: 48.0, row_h: 10.0, scroll_x: 0.0, scroll_pitch: 84.0, follow: true, selection: HashSet::new(), loop_range: None, drag: None, ctx_note: None, ctx_empty: None, can_paste: false }
     }
 }
 
@@ -62,6 +66,11 @@ pub enum RollAction {
     SetVelocity(Vec<(usize, u8)>),
     /// Set (Some) or clear (None) an effect on the selection.
     SetEffect { key: String, value: Option<String> },
+    /// Copy / cut the selection to the clipboard.
+    Copy,
+    Cut,
+    /// Paste the clip with its bar start at this tick.
+    Paste(Tick),
 }
 
 fn is_black(p: u8) -> bool {
@@ -197,22 +206,58 @@ impl RollView {
         // right-click, or a long press on a touch screen
         if resp.secondary_clicked() || resp.long_touched() {
             self.ctx_note = None;
+            self.ctx_empty = None;
             if let Some(pos) = resp.interact_pointer_pos() {
-                if pos.x >= grid.min.x && pos.y < lane.min.y {
+                if pos.x >= grid.min.x && pos.y >= grid.min.y && pos.y < lane.min.y {
                     if let Some((i, _)) = note_at(pos) {
                         self.ctx_note = Some(i);
                         if !self.selection.contains(&i) {
                             self.selection.clear();
                             self.selection.insert(i);
                         }
+                    } else if track.is_some() {
+                        self.ctx_empty = Some(tick_at(pos.x) as Tick);
                     }
                 }
+            }
+        }
+        if let (Some(t), None) = (self.ctx_empty, self.ctx_note) {
+            let tpb = song.ticks_per_bar().max(1);
+            let bar_start = t / tpb * tpb;
+            let mut close = false;
+            resp.context_menu(|ui| {
+                ui.label(egui::RichText::new(format!("bar {}", bar_start / tpb + 1)).small().weak());
+                if self.can_paste && ui.button("Paste here").clicked() {
+                    action = RollAction::Paste(bar_start);
+                    close = true;
+                    ui.close();
+                }
+                if ui.button("Select all in this bar").clicked() {
+                    if let Some(tr) = track {
+                        self.selection = tr.notes.iter().enumerate().filter(|(_, n)| n.start >= bar_start && n.start < bar_start + tpb).map(|(i, _)| i).collect();
+                    }
+                    close = true;
+                    ui.close();
+                }
+            });
+            if close {
+                self.ctx_empty = None;
             }
         }
         if self.ctx_note.is_some() {
             let mut close = false;
             resp.context_menu(|ui| {
                 ui.label(egui::RichText::new(format!("{} note{}", self.selection.len(), if self.selection.len() == 1 { "" } else { "s" })).small().weak());
+                if ui.button("Cut").clicked() {
+                    action = RollAction::Cut;
+                    close = true;
+                    ui.close();
+                }
+                if ui.button("Copy").clicked() {
+                    action = RollAction::Copy;
+                    close = true;
+                    ui.close();
+                }
                 if ui.button("Delete").clicked() {
                     if let Some(i) = self.ctx_note {
                         action = RollAction::DeleteNote(i);

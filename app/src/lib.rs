@@ -9,6 +9,7 @@
 mod arrange_ui;
 mod assist_ui;
 mod bridge;
+mod clipboard;
 mod filebrowser;
 mod grid;
 mod inst_editor;
@@ -22,6 +23,8 @@ mod theme;
 mod tracks_ui;
 mod tutorial;
 mod ui;
+#[cfg(test)]
+mod usability_tests;
 mod render;
 mod roll;
 
@@ -147,6 +150,10 @@ pub struct App {
     pub sf2_name: String,
     pub path_field: String,
     pub last_sent_revision: u64,
+    /// Notes copied with Ctrl+C / Ctrl+X, pasted with Ctrl+V.
+    pub clip: Option<clipboard::Clip>,
+    /// Text for the system clipboard, handed to egui on the next frame.
+    pub clipboard_out: Option<String>,
 }
 
 impl App {
@@ -195,6 +202,8 @@ impl App {
             sf2_name,
             path_field: String::new(),
             last_sent_revision: u64::MAX,
+            clip: None,
+            clipboard_out: None,
         }
     }
 
@@ -678,20 +687,11 @@ impl App {
     pub fn delete_selection(&mut self) {
         match self.view {
             View::Roll => {
-                let Some(ti) = self.selected else { return };
-                if self.roll.selection.is_empty() {
+                if self.selected.is_none() || self.roll.selection.is_empty() {
                     return;
                 }
-                let sel = std::mem::take(&mut self.roll.selection);
-                self.doc.edit(format!("delete {} notes", sel.len()), |s| {
-                    let t = &mut s.tracks[ti];
-                    let mut i = 0;
-                    t.notes.retain(|_| {
-                        let keep = !sel.contains(&i);
-                        i += 1;
-                        keep
-                    });
-                });
+                let label = format!("delete {} notes", self.roll.selection.len());
+                self.remove_selected(label);
             }
             View::Grid => {
                 let step = self.quant.ticks();
@@ -702,6 +702,144 @@ impl App {
                 }
             }
         }
+    }
+
+    /// Remove the roll selection from the selected track as one undo step.
+    fn remove_selected(&mut self, label: String) {
+        let Some(ti) = self.selected else { return };
+        let sel = std::mem::take(&mut self.roll.selection);
+        if sel.is_empty() {
+            return;
+        }
+        self.doc.edit(label, |s| {
+            let t = &mut s.tracks[ti];
+            let mut i = 0;
+            t.notes.retain(|_| {
+                let keep = !sel.contains(&i);
+                i += 1;
+                keep
+            });
+        });
+    }
+
+    // ------------------------------------------------------------ clipboard
+
+    /// Notes of the grid cell under the cursor (track, notes).
+    fn grid_cell_notes(&self) -> Option<(usize, Vec<Note>)> {
+        let step = self.quant.ticks();
+        let tick = self.grid.row as Tick * step;
+        let t = self.doc.song().tracks.get(self.grid.col)?;
+        let notes: Vec<Note> = t.notes.iter().filter(|n| n.start >= tick && n.start < tick + step).cloned().collect();
+        Some((self.grid.col, notes))
+    }
+
+    /// Something to copy: notes selected in the roll, or a non-empty grid cell.
+    pub fn can_copy(&self) -> bool {
+        match self.view {
+            View::Roll => self.selected.is_some() && !self.roll.selection.is_empty(),
+            View::Grid => self.grid_cell_notes().map(|(_, n)| !n.is_empty()).unwrap_or(false),
+        }
+    }
+
+    /// Copy the roll selection (or the grid cell) into the clip and the system clipboard.
+    pub fn copy_selection(&mut self) -> bool {
+        let (ti, notes) = match self.view {
+            View::Roll => {
+                let Some(ti) = self.selected.filter(|t| *t < self.doc.song().tracks.len()) else { return false };
+                let t = &self.doc.song().tracks[ti];
+                let mut idx: Vec<usize> = self.roll.selection.iter().copied().filter(|i| *i < t.notes.len()).collect();
+                idx.sort_unstable();
+                (ti, idx.into_iter().map(|i| t.notes[i].clone()).collect::<Vec<Note>>())
+            }
+            View::Grid => self.grid_cell_notes().unwrap_or((0, Vec::new())),
+        };
+        let song = self.doc.song();
+        let perc = song.tracks.get(ti).map(|t| t.is_percussion()).unwrap_or(false);
+        let Some(clip) = clipboard::Clip::from_notes(song, &notes, perc) else {
+            self.status_line = if self.view == View::Grid { "Nothing in this cell to copy".into() } else if platform::touch_first() { "Select notes first (long-press a note, or turn on Select and drag a box)".into() } else { "Select notes first (drag a box or Shift+click)".into() };
+            return false;
+        };
+        let n = clip.notes.len();
+        self.clipboard_out = Some(clip.as_score_lines(song));
+        self.clip = Some(clip);
+        self.status_line = if platform::touch_first() { format!("Copied {n} notes (Paste in the Edit menu, or long-press the roll)") } else { format!("Copied {n} notes (Ctrl+V pastes at the playhead bar)") };
+        true
+    }
+
+    /// Copy, then remove the copied notes as one undo step.
+    pub fn cut_selection(&mut self) {
+        if !self.copy_selection() {
+            return;
+        }
+        let n = self.clip.as_ref().map(|c| c.notes.len()).unwrap_or(0);
+        match self.view {
+            View::Roll => self.remove_selected(format!("cut {n} notes")),
+            View::Grid => {
+                let step = self.quant.ticks();
+                let tick = self.grid.row as Tick * step;
+                let col = self.grid.col;
+                self.doc.edit(format!("cut {n} notes"), |s| s.tracks[col].notes.retain(|n| !(n.start >= tick && n.start < tick + step)));
+            }
+        }
+        self.status_line = format!("Cut {n} notes (Ctrl+V pastes them, Ctrl+Z puts them back)");
+    }
+
+    /// Start of the bar holding the playhead.
+    fn playhead_bar_start(&self) -> Tick {
+        let song = self.doc.song();
+        let (bar, _) = song.bar_beat(self.handle.status.position());
+        song.tick_of_bar(bar)
+    }
+
+    /// Paste the clip into the selected track with its bar start at `anchor`
+    /// (default: the bar of the playhead). Existing notes stay; the pasted
+    /// notes become the selection.
+    pub fn paste(&mut self, anchor: Option<Tick>) {
+        let anchor = anchor.unwrap_or_else(|| self.playhead_bar_start());
+        let Some(clip) = &self.clip else {
+            self.status_line = "Nothing to paste".into();
+            return;
+        };
+        let notes = clip.paste_at(anchor);
+        self.paste_notes(notes, anchor);
+    }
+
+    /// Paste at the start of the bar after the last note of the selected track.
+    pub fn paste_at_end(&mut self) {
+        let Some(ti) = self.selected.filter(|t| *t < self.doc.song().tracks.len()) else { return };
+        let song = self.doc.song();
+        let tpb = song.ticks_per_bar().max(1);
+        let end = song.tracks[ti].end_tick().div_ceil(tpb) * tpb;
+        self.paste(Some(end));
+    }
+
+    /// Grid: paste with the clip's first note on the cursor row.
+    pub fn paste_in_grid(&mut self) {
+        let Some(clip) = &self.clip else {
+            self.status_line = "Nothing to paste".into();
+            return;
+        };
+        let tick = self.grid.row as Tick * self.quant.ticks();
+        let notes = clip.paste_first_at(tick);
+        self.selected = Some(self.grid.col);
+        self.paste_notes(notes, tick);
+    }
+
+    fn paste_notes(&mut self, notes: Vec<Note>, at: Tick) {
+        let Some(ti) = self.selected.filter(|t| *t < self.doc.song().tracks.len()) else {
+            self.status_line = "Select a track to paste into".into();
+            return;
+        };
+        let Some(clip) = &self.clip else { return };
+        let n = notes.len();
+        let track = &self.doc.song().tracks[ti];
+        let mixed = clip.percussion != track.is_percussion();
+        let name = track.name.clone();
+        let (bar, _) = self.doc.song().bar_beat(at);
+        self.doc.edit(format!("paste {n} notes"), |s| s.tracks[ti].notes.extend(notes.iter().cloned()));
+        let t = &self.doc.song().tracks[ti];
+        self.roll.selection = t.notes.iter().enumerate().filter(|(_, x)| notes.contains(x)).map(|(i, _)| i).collect();
+        self.status_line = if mixed { format!("Pasted {n} notes into {name} (pitches kept)") } else { format!("Pasted {n} notes into {name} at bar {bar}") };
     }
 
     fn key_down(&mut self, sc: Scancode, keycode: Option<Keycode>, m: Mod, repeat: bool) {
@@ -748,6 +886,15 @@ impl App {
             }
             Some(Keycode::O) if ctrl => return self.open_dialog(),
             Some(Keycode::A) if ctrl => return self.select_all(),
+            Some(Keycode::C) if ctrl => {
+                self.copy_selection();
+                return;
+            }
+            Some(Keycode::X) if ctrl => return self.cut_selection(),
+            Some(Keycode::V) if ctrl && shift => return self.paste_at_end(),
+            Some(Keycode::V) if ctrl => {
+                return if self.view == View::Grid { self.paste_in_grid() } else { self.paste(None) };
+            }
             Some(Keycode::D) if ctrl => return self.duplicate_selection(),
             Some(Keycode::F1) => {
                 self.uist.show_help = !self.uist.show_help;

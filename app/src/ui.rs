@@ -223,6 +223,9 @@ impl App {
     }
 
     pub fn ui(&mut self, ctx: &egui::Context) {
+        if let Some(text) = self.clipboard_out.take() {
+            ctx.copy_text(text);
+        }
         self.poll_audition();
         self.poll_autosave();
         self.poll_tutorial();
@@ -349,6 +352,29 @@ impl App {
                     }
                     if ui.add_enabled(self.doc.can_redo(), egui::Button::new(sc("Redo", "Ctrl+Y"))).clicked() {
                         self.doc.redo();
+                        ui.close();
+                    }
+                    ui.separator();
+                    let can_copy = self.can_copy();
+                    let can_paste = self.clip.is_some() && self.selected.is_some();
+                    if ui.add_enabled(can_copy, egui::Button::new(sc("Cut", "Ctrl+X"))).clicked() {
+                        self.cut_selection();
+                        ui.close();
+                    }
+                    if ui.add_enabled(can_copy, egui::Button::new(sc("Copy", "Ctrl+C"))).clicked() {
+                        self.copy_selection();
+                        ui.close();
+                    }
+                    if ui.add_enabled(can_paste, egui::Button::new(sc("Paste", "Ctrl+V"))).on_hover_text("At the start of the playhead's bar (grid: at the cursor)").clicked() {
+                        if self.view == View::Grid {
+                            self.paste_in_grid();
+                        } else {
+                            self.paste(None);
+                        }
+                        ui.close();
+                    }
+                    if ui.add_enabled(can_paste, egui::Button::new(sc("Paste at end", "Ctrl+Shift+V"))).on_hover_text("After the last note of the selected track").clicked() {
+                        self.paste_at_end();
                         ui.close();
                     }
                     ui.separator();
@@ -578,7 +604,7 @@ impl App {
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                         ui.add(egui::Label::new(RichText::new(&self.status_line).color(TEXT_DIM)).truncate());
                         if !self.roll.selection.is_empty() {
-                            let how = if crate::platform::touch_first() { "Edit menu: quantize, humanize, delete" } else { "Ctrl+Shift+L loops them, Ctrl+D duplicates" };
+                            let how = if crate::platform::touch_first() { "Edit menu: copy, paste, quantize, delete" } else { "Ctrl+C copies, Ctrl+D duplicates, Ctrl+Shift+L loops them" };
                             ui.add(egui::Label::new(RichText::new(format!("· {} notes selected ({how})", self.roll.selection.len())).small().color(ACCENT)).truncate());
                         }
                     });
@@ -630,6 +656,7 @@ impl App {
                 } else {
                     None
                 };
+                self.roll.can_paste = self.clip.is_some();
                 match self.roll.show(ui, self.doc.song(), self.selected, pos, playing, self.quant.ticks(), &extra, ann.as_ref()) {
                     RollAction::Seek(t) => self.handle.send(Command::Seek(t)),
                     RollAction::AddNote { start, pitch } => {
@@ -702,6 +729,11 @@ impl App {
                             });
                         }
                     }
+                    RollAction::Copy => {
+                        self.copy_selection();
+                    }
+                    RollAction::Cut => self.cut_selection(),
+                    RollAction::Paste(t) => self.paste(Some(t)),
                     RollAction::None => {}
                 }
             }
