@@ -1,5 +1,7 @@
 //! Tracker-style pattern grid: rows are quantize steps, columns are tracks.
-//! Piano keys write a note at the cursor and advance; Delete clears the cell.
+//! Piano keys write a note at the cursor and advance by Step rows; Delete
+//! clears the cell, Ctrl+C / Ctrl+V copy the cell and paste at the cursor.
+//! A `*` after the velocity marks a note with chip effects.
 
 use crate::roll::PALETTE;
 use egui::{Color32, RichText};
@@ -46,14 +48,28 @@ impl GridView {
         let ncols = song.tracks.len();
         let col_w = 90.0;
 
-        // header
+        // header: step size, then per track its name and sound (click selects)
         ui.horizontal(|ui| {
-            ui.add_sized([70.0, row_h], egui::Label::new(RichText::new("bar:beat").monospace().weak()));
+            ui.add_sized([70.0, row_h * 2.0], egui::DragValue::new(&mut self.step).range(1..=32).prefix("Step ")).on_hover_text("Rows the cursor advances after a note is entered (also the note length)");
             for (ti, tr) in song.tracks.iter().enumerate() {
                 let c = PALETTE[ti % PALETTE.len()];
                 let text = RichText::new(format!("{ti} {}", tr.name)).color(c).strong();
                 let text = if Some(ti) == selected { text.underline() } else { text };
-                ui.add_sized([col_w, row_h], egui::Label::new(text).truncate());
+                let sound = match song.instrument_for_track(tr) {
+                    Some(i) => i.name.clone(),
+                    None if tr.is_percussion() => "GM drum kit".to_string(),
+                    None => format!("GM {}", score::notes::gm_name(tr.program)),
+                };
+                let inner = ui.allocate_ui_with_layout(egui::vec2(col_w, row_h * 2.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+                    ui.set_width(col_w);
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    ui.add(egui::Label::new(text).truncate());
+                    ui.add(egui::Label::new(RichText::new(sound).small().color(Color32::from_gray(130))).truncate());
+                });
+                let head = ui.interact(inner.response.rect, ui.id().with(("grid_head", ti)), egui::Sense::click());
+                if head.on_hover_text("Select this track").clicked() {
+                    action = GridAction::SetCursor(self.row, ti);
+                }
             }
         });
         ui.separator();
@@ -90,7 +106,8 @@ impl GridView {
                             1 => {
                                 let n = &tr.notes[lo];
                                 let name = if tr.is_percussion() { score::notes::drum_name(n.pitch).map(str::to_string).unwrap_or_else(|| score::notes::note_name(n.pitch)) } else { score::notes::note_name(n.pitch) };
-                                format!("{name:<6} {:>3}", n.vel)
+                                let fx = if n.effects.is_empty() { "" } else { "*" };
+                                format!("{name:<6} {:>3}{fx}", n.vel)
                             }
                             k => {
                                 let n = &tr.notes[lo];
@@ -105,6 +122,8 @@ impl GridView {
                         } else if is_play {
                             rt = rt.background_color(Color32::from_rgb(70, 30, 30));
                         } else if is_bar {
+                            rt = rt.background_color(Color32::from_gray(48));
+                        } else if is_beat {
                             rt = rt.background_color(Color32::from_gray(38));
                         }
                         if ui.add_sized([col_w, row_h], egui::Label::new(rt).sense(egui::Sense::click())).clicked() {
