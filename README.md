@@ -20,8 +20,11 @@ to standard MIDI. Full scope and milestones: `SCOPE.md`.
   runs out of voices and drums ring together. `strict: 1` in the header (Song
   tab: Hardware accurate) keeps one real chip, with voice stealing and drums
   cutting each other on the shared channel.
-- Piano roll with mouse editing (click adds, drag moves, edge resizes, Delete),
-  tracker grid view (Tab), live recording over the loop with count-in and grid
+- Piano roll with mouse editing (click adds, drag moves, edge resizes, drag a
+  box on empty space to select, Delete), copy / cut / paste of notes (also as
+  `.score` lines on the system clipboard), scale rows shaded in the song key,
+  undo history (Edit > History), context hints in the status bar, tracker
+  grid view (Tab), live recording over the loop with count-in and grid
   quantize (Ctrl+R), scale lock and chord mode on the PC keyboard.
 - Assist panel: drum patterns per style and a Fill button, chord progression
   to bass + comp/arp/pad tracks, quantize strength/swing, humanize, strict
@@ -86,6 +89,8 @@ cargo install --path app --locked                   # puts chipsmith in ~/.cargo
 
 ## Learning the app
 
+Start jamming on the start page (also File > New) sets up a looping NES
+beat with scale lock on, so you can play along at once.
 Help > Tutorials (also listed on the start page) walks through the main
 features in five short interactive guides: your first beat, recording a
 melody, bass and chords with Assist, shaping a sound, arranging and
@@ -111,11 +116,16 @@ step-records at the playhead. Ctrl+Shift+L loops the selected bars.
 Keys (F1 in the app lists them): Space play/stop · Home to start · Ctrl+R record · Ctrl+L loop ·
 Ctrl+M metronome · Ctrl+K scale lock · Ctrl+H chord mode · Tab roll/grid ·
 Ctrl+S save · Ctrl+O open · Ctrl+Z / Ctrl+Y undo/redo · Ctrl+A select all ·
-Ctrl+D duplicate selection · Delete remove selection · F2/F3 velocity ·
-PageUp/PageDown octave · Esc all notes off. Piano keys: `Z`–`/` from C3,
-`Q`–`]` from C4. In the roll: wheel scrolls pitch, Shift+wheel scrolls time,
-Ctrl+wheel zooms, click the bar header to seek. In the grid: arrows move the
-cursor, piano keys write a note and advance.
+Ctrl+C / Ctrl+X / Ctrl+V copy, cut, paste (at the playhead's bar) ·
+Ctrl+Shift+V paste after the track's last note · Ctrl+D duplicate selection ·
+Delete remove selection · F2/F3 velocity · PageUp/PageDown octave (also Oct
+and Vel in the transport) · Esc all notes off and clear the selection. Piano
+keys: `Z`–`/` from C3, `Q`–`]` from C4. In the roll: drag on empty space to
+box-select (Shift adds, Ctrl toggles), Alt+drag or middle-drag pans, wheel
+scrolls pitch, Shift+wheel scrolls time, Ctrl+wheel zooms, click the bar
+header to seek, right-click empty space to paste there. In the grid: arrows
+move the cursor, piano keys write a note and advance, Ctrl+C / Ctrl+V copy
+the cell and paste at the cursor.
 
 ## Layout
 

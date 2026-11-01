@@ -223,7 +223,7 @@ pub fn tutorials() -> Vec<Tutorial> {
                 },
                 Step {
                     title: "Edit in the roll",
-                    text: "Drag a note up or down to change its pitch, drag its right edge to change its length, Shift+click to select several, Delete to remove, Ctrl+D to duplicate. Right-click a note for chip effects such as vibrato or an arpeggio. Change at least one note.",
+                    text: "Drag a note up or down to change its pitch, its right edge to change its length. Drag a box on empty space (or Shift+click) to select several; Ctrl+C and Ctrl+V copy and paste, Ctrl+D duplicates, Delete removes. Right-click a note for chip effects. Change at least one note.",
                     prepare: note_undo,
                     done: |a| undo_depth(a) > a.tut.baseline,
                 },
