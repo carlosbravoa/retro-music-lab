@@ -362,6 +362,7 @@ impl App {
         if self.handle.status.is_playing() {
             self.stop();
         } else {
+            self.roll.follow = self.roll.follow_pref;
             self.handle.send(Command::Play);
         }
     }

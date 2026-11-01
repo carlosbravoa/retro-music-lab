@@ -15,7 +15,10 @@ pub struct RollView {
     pub row_h: f32,
     pub scroll_x: f32,
     pub scroll_pitch: f32,
+    /// Runtime flag: scroll with the playhead now (a manual time scroll clears it).
     pub follow: bool,
+    /// The user's choice (transport Follow button); restores `follow` on play.
+    pub follow_pref: bool,
     /// Selected note indices in the selected track.
     pub selection: HashSet<usize>,
     /// Active loop range, drawn in the header.
@@ -69,7 +72,7 @@ pub fn notes_in_rect(notes: &[Note], t0: Tick, t1: Tick, p_lo: u8, p_hi: u8) -> 
 
 impl Default for RollView {
     fn default() -> Self {
-        RollView { px_per_beat: 48.0, row_h: 10.0, scroll_x: 0.0, scroll_pitch: 84.0, follow: true, selection: HashSet::new(), loop_range: None, drag: None, ctx_note: None, ctx_empty: None, can_paste: false, select_mode: false, key: None, shade_scale: true }
+        RollView { px_per_beat: 48.0, row_h: 10.0, scroll_x: 0.0, scroll_pitch: 84.0, follow: true, follow_pref: true, selection: HashSet::new(), loop_range: None, drag: None, ctx_note: None, ctx_empty: None, can_paste: false, select_mode: false, key: None, shade_scale: true }
     }
 }
 

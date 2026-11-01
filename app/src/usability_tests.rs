@@ -184,3 +184,17 @@ fn start_jamming_sets_up_a_loop_to_play_over() {
     assert!(app.uist.show_keys && !app.metronome);
     assert_eq!(app.doc.undo_labels().collect::<Vec<_>>(), vec!["start jamming"]);
 }
+
+#[test]
+fn follow_comes_back_when_play_starts() {
+    let mut app = app("nes");
+    with_notes(&mut app);
+    app.roll.follow = false; // as after a manual time scroll
+    app.toggle_play();
+    assert!(app.roll.follow, "play start restores the user's choice");
+    app.roll.follow_pref = false;
+    app.roll.follow = false;
+    app.handle.send(engine::Command::Stop);
+    app.toggle_play();
+    assert!(!app.roll.follow, "Follow off stays off");
+}

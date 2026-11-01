@@ -449,7 +449,9 @@ impl App {
                     ui.checkbox(&mut self.uist.show_scope, "Oscilloscope");
                     ui.checkbox(&mut self.uist.hints, "Hints").on_hover_text("When the last message is a few seconds old, the status bar suggests what to do next");
                     ui.checkbox(&mut self.uist.key_rows, "Shade scale rows").on_hover_text("Tint the roll rows of the notes in the song key; the tonic is a little stronger");
-                    ui.checkbox(&mut self.roll.follow, "Follow playhead");
+                    if ui.checkbox(&mut self.roll.follow_pref, "Follow playhead").changed() {
+                        self.roll.follow = self.roll.follow_pref;
+                    }
                     ui.separator();
                     if ui.button(sc("Zoom in", "Ctrl+wheel")).clicked() {
                         self.roll.px_per_beat = (self.roll.px_per_beat * 1.25).min(400.0);
@@ -583,6 +585,10 @@ impl App {
                 if ui.add(egui::Button::selectable(!roll, "Grid")).on_hover_text("Tab").clicked() {
                     self.view = View::Grid;
                     self.grid.scroll_to_cursor = true;
+                }
+                if ui.add(egui::Button::selectable(self.roll.follow_pref, "Follow")).on_hover_text("Scroll the roll with the playhead").clicked() {
+                    self.roll.follow_pref = !self.roll.follow_pref;
+                    self.roll.follow = self.roll.follow_pref;
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     // peak meter
@@ -782,14 +788,17 @@ impl App {
                     RollAction::None => {}
                 }
             }
-            View::Grid => match self.grid.show(ui, self.doc.song(), pos, self.quant.ticks(), self.selected) {
-                GridAction::SetCursor(r, c) => {
-                    self.grid.row = r;
-                    self.grid.col = c;
-                    self.selected = Some(c);
+            View::Grid => {
+                self.grid.follow_play = playing && self.roll.follow_pref;
+                match self.grid.show(ui, self.doc.song(), pos, self.quant.ticks(), self.selected) {
+                    GridAction::SetCursor(r, c) => {
+                        self.grid.row = r;
+                        self.grid.col = c;
+                        self.selected = Some(c);
+                    }
+                    GridAction::None => {}
                 }
-                GridAction::None => {}
-            },
+            }
         });
         }
 

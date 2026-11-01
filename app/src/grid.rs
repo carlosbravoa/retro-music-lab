@@ -11,11 +11,15 @@ pub struct GridView {
     /// Rows to advance after entering a note.
     pub step: usize,
     pub scroll_to_cursor: bool,
+    /// Keep the play row in view; set by the caller every frame (playing and Follow on).
+    pub follow_play: bool,
+    /// Row to scroll to on the next frame (the play row left the view).
+    scroll_to_row: Option<usize>,
 }
 
 impl Default for GridView {
     fn default() -> Self {
-        GridView { row: 0, col: 0, step: 1, scroll_to_cursor: true }
+        GridView { row: 0, col: 0, step: 1, scroll_to_cursor: true, follow_play: false, scroll_to_row: None }
     }
 }
 
@@ -58,8 +62,13 @@ impl GridView {
         if self.scroll_to_cursor {
             area = area.vertical_scroll_offset((self.row as f32 * row_h - ui.available_height() * 0.4).max(0.0));
             self.scroll_to_cursor = false;
+        } else if let Some(r) = self.scroll_to_row.take() {
+            area = area.vertical_scroll_offset((r as f32 * row_h - ui.available_height() * 0.1).max(0.0));
         }
+        let follow = self.follow_play;
+        let mut lost_play_row = false;
         area.show_rows(ui, row_h, total_rows, |ui, range| {
+            lost_play_row = follow && !range.contains(&play_row);
             for r in range {
                 let tick = r as Tick * step_ticks;
                 let (bar, beat) = song.bar_beat(tick);
@@ -105,6 +114,10 @@ impl GridView {
                 });
             }
         });
+        if lost_play_row && play_row < total_rows {
+            self.scroll_to_row = Some(play_row);
+            ui.ctx().request_repaint();
+        }
         action
     }
 }
