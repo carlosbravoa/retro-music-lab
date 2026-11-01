@@ -126,7 +126,7 @@ impl App {
         let style = self.assist.drum_style.clone();
         self.replace_range(ti, self.assist.bars, notes, &format!("drums: {style}"));
         self.selected = Some(ti);
-        self.status_line = format!("Wrote {} drums into bars {}-{}", style, self.assist.bars.0, self.assist.bars.1);
+        self.set_status(format!("Wrote {} drums into bars {}-{}", style, self.assist.bars.0, self.assist.bars.1));
     }
 
     /// One-bar fill before the next section (or in the current bar).
@@ -139,7 +139,7 @@ impl App {
         let ti = self.role_track("drums", 0, "kit");
         self.replace_range(ti, (bar, bar), notes, &format!("fill in bar {bar}"));
         self.selected = Some(ti);
-        self.status_line = format!("Fill (variant {}) written in bar {bar}", self.assist.fill_variant + 1);
+        self.set_status(format!("Fill (variant {}) written in bar {bar}", self.assist.fill_variant + 1));
         self.assist.fill_variant = (self.assist.fill_variant + 1) % 3;
     }
 
@@ -148,7 +148,7 @@ impl App {
         let prog = match assist::parse_progression(&self.assist.progression, key.as_ref(), self.doc.song(), self.assist.bars) {
             Ok(p) => p,
             Err(e) => {
-                self.status_line = format!("Progression: {e}");
+                self.set_status(format!("Progression: {e}"));
                 return;
             }
         };
@@ -157,12 +157,12 @@ impl App {
         let ct = self.role_track("comp", 81, if self.assist.comp_style == "pad" { "pad" } else { "arp" });
         self.replace_range(bt, self.assist.bars, acc.bass, "accompaniment: bass");
         self.replace_range(ct, self.assist.bars, acc.comp, "accompaniment: comp");
-        self.status_line = format!("Accompaniment for '{}' in bars {}-{}", self.assist.progression, self.assist.bars.0, self.assist.bars.1);
+        self.set_status(format!("Accompaniment for '{}' in bars {}-{}", self.assist.progression, self.assist.bars.0, self.assist.bars.1));
     }
 
     fn with_target_notes(&mut self, label: &str, f: impl FnOnce(&mut Vec<Note>)) {
         let Some(ti) = self.selected else {
-            self.status_line = "Select a track first".into();
+            self.set_status("Select a track first");
             return;
         };
         let sel = self.roll.selection.clone();
@@ -210,7 +210,7 @@ impl App {
         let Some(h) = self.assist.harmony.as_ref() else { return };
         let clashes = assist::strong_beat_clashes(self.doc.song(), &self.doc.song().tracks[ti], &h.chords);
         if clashes.is_empty() {
-            self.status_line = "No strong-beat clashes on this track".into();
+            self.set_status("No strong-beat clashes on this track");
             return;
         }
         let n = clashes.len();
@@ -219,7 +219,7 @@ impl App {
                 s.tracks[ti].notes[i].pitch = p;
             }
         });
-        self.status_line = format!("Moved {n} strong-beat notes to chord tones");
+        self.set_status(format!("Moved {n} strong-beat notes to chord tones"));
     }
 }
 
@@ -318,7 +318,7 @@ pub fn assist_panel(ui: &mut egui::Ui, app: &mut App) {
             if let Some((k, conf)) = assist::detect_key(app.doc.song()) {
                 let name = k.name();
                 app.doc.edit("detect key", |s| s.key = Some(name.clone()));
-                app.status_line = format!("Key: {} (confidence {:.2})", k.name(), conf);
+                app.set_status(format!("Key: {} (confidence {:.2})", k.name(), conf));
             }
         }
         ui.checkbox(&mut app.assist.show_harmony, "show chords");

@@ -132,3 +132,35 @@ fn undo_history_steps_several_at_once() {
     assert!(!app.doc.can_undo());
     assert_eq!(app.doc.undo_n(1), None, "nothing left");
 }
+
+#[test]
+fn hints_follow_the_state() {
+    let mut app = app("nes");
+    app.selected = None;
+    assert_eq!(app.hint().as_deref(), Some("Click a track on the left to edit it"));
+    app.selected = Some(0);
+    assert!(app.hint().unwrap().starts_with("Click in the roll to add a note"));
+    with_notes(&mut app);
+    assert_eq!(app.hint(), None, "nothing to suggest: the last message stays");
+    app.recording = true;
+    app.looping = false;
+    assert!(app.hint().unwrap().starts_with("Loop is off"));
+    app.recording = false;
+    app.roll.selection = [0, 1, 2].into_iter().collect();
+    assert!(app.hint().unwrap().starts_with("3 notes"), "{:?}", app.hint());
+    app.roll.selection.clear();
+    app.scale_lock = true;
+    app.doc.edit("set key", |s| s.key = None);
+    assert!(app.hint().unwrap().starts_with("Scale lock is on"));
+    app.scale_lock = false;
+    app.looping = true;
+    app.loop_custom = Some((0, app.doc.song().ticks_per_bar()));
+    assert!(app.hint().unwrap().starts_with("Looping bars 1-1"), "{:?}", app.hint());
+    // a fresh message wins over the hint, an old one does not
+    app.set_status("Saved x");
+    assert_eq!(app.status_text(), ("Saved x".to_string(), false));
+    app.status_set_at = std::time::Instant::now() - std::time::Duration::from_secs(9);
+    assert!(app.status_text().1);
+    app.uist.hints = false;
+    assert_eq!(app.status_text().0, "Saved x");
+}

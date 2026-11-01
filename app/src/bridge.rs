@@ -521,9 +521,9 @@ impl App {
             let label = format!("{:?}", c.req).chars().take(40).collect::<String>();
             let res = self.handle_mcp(c.req);
             if let Err(e) = &res {
-                self.status_line = format!("agent: {label}... failed: {e}");
+                self.set_status(format!("agent: {label}... failed: {e}"));
             } else if label.starts_with("Song") || label.starts_with("Track") || label.starts_with("Notes") || label.starts_with("Instrument") {
-                self.status_line = format!("agent: {label}");
+                self.set_status(format!("agent: {label}"));
             }
             let _ = c.reply.send(res);
         }

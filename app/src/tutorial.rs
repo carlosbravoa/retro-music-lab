@@ -399,7 +399,7 @@ impl App {
             self.settings.save();
         }
         self.tut.active = None;
-        self.status_line = "Tutorial complete. Help > Tutorials has the others.".into();
+        self.set_status("Tutorial complete. Help > Tutorials has the others.");
     }
 
     pub fn tutorial_window(&mut self, ctx: &egui::Context) {
@@ -460,7 +460,7 @@ impl App {
         drop(tuts);
         if !open {
             self.tut.active = None;
-            self.status_line = "Tutorial closed (Help > Tutorials to resume)".into();
+            self.set_status("Tutorial closed (Help > Tutorials to resume)");
             return;
         }
         if back && si > 0 {

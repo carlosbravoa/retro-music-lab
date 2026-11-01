@@ -154,10 +154,10 @@ pub fn instrument_editor(ui: &mut egui::Ui, app: &mut App, id: u32) {
             let name = if app.editor.preset_name.trim().is_empty() { inst.name.clone() } else { app.editor.preset_name.trim().to_string() };
             match crate::library::save_preset(&name, &inst.params) {
                 Ok(p) => {
-                    app.status_line = format!("Preset saved: {}", p.display());
+                    app.set_status(format!("Preset saved: {}", p.display()));
                     app.reload_presets();
                 }
-                Err(e) => app.status_line = format!("Save preset failed: {e}"),
+                Err(e) => app.set_status(format!("Save preset failed: {e}")),
             }
         }
     });

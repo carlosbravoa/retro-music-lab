@@ -28,6 +28,8 @@ pub struct UiState {
     pub big_keys: bool,
     /// Tint the roll rows of the song key's scale.
     pub key_rows: bool,
+    /// Show context hints in the status bar once the last message is old.
+    pub hints: bool,
     pub template_dialog: Option<(String, bool)>,
     pub templates: Vec<(String, PathBuf)>,
     pub mcp_url: String,
@@ -93,7 +95,7 @@ impl App {
         self.handle.send(Command::Seek(lo));
         let (b0, _) = self.doc.song().bar_beat(lo);
         let (b1, _) = self.doc.song().bar_beat(hi - 1);
-        self.status_line = format!("Looping bars {b0}-{b1}");
+        self.set_status(format!("Looping bars {b0}-{b1}"));
     }
 
     pub fn tab(&self) -> RightTab {
@@ -158,11 +160,11 @@ impl App {
         let p = if p.extension().is_none() { p.with_extension("score") } else { p };
         match self.doc.save_as(&p) {
             Ok(()) => {
-                self.status_line = format!("Saved {}", p.display());
+                self.set_status(format!("Saved {}", p.display()));
                 self.path_field = p.display().to_string();
                 self.settings.push_recent(&p.display().to_string());
             }
-            Err(e) => self.status_line = format!("Save failed: {e}"),
+            Err(e) => self.set_status(format!("Save failed: {e}")),
         }
     }
 
@@ -183,10 +185,10 @@ impl App {
     pub fn export_midi_to(&mut self, p: PathBuf) {
         match score::midi::export_midi(self.doc.song()).map_err(|e| e.to_string()).and_then(|b| std::fs::write(&p, b).map_err(|e| e.to_string())) {
             Ok(()) => {
-                self.status_line = format!("Exported {}", p.display());
+                self.set_status(format!("Exported {}", p.display()));
                 self.tut.exported = true;
             }
-            Err(e) => self.status_line = format!("MIDI export failed: {e}"),
+            Err(e) => self.set_status(format!("MIDI export failed: {e}")),
         }
     }
 
@@ -202,10 +204,10 @@ impl App {
     pub fn export_wav_to(&mut self, p: PathBuf) {
         match crate::render::render_song(self.doc.song(), None).and_then(|buf| crate::render::write_wav(&p, &buf, crate::render::SAMPLE_RATE)) {
             Ok(()) => {
-                self.status_line = format!("Rendered {}", p.display());
+                self.set_status(format!("Rendered {}", p.display()));
                 self.tut.exported = true;
             }
-            Err(e) => self.status_line = format!("WAV export failed: {e}"),
+            Err(e) => self.set_status(format!("WAV export failed: {e}")),
         }
     }
 
@@ -221,7 +223,7 @@ impl App {
     pub fn set_soundfont(&mut self, p: PathBuf) {
         self.settings.soundfont = p.display().to_string();
         self.settings.save();
-        self.status_line = format!("SoundFont set to {} (restart Chipsmith to load it)", p.display());
+        self.set_status(format!("SoundFont set to {} (restart Chipsmith to load it)", p.display()));
     }
 
     pub fn ui(&mut self, ctx: &egui::Context) {
@@ -287,7 +289,7 @@ impl App {
                             if ui.button(&name).clicked() {
                                 match crate::library::load_template(&path) {
                                     Ok(song) => self.load_song(song, None, format!("New song from template {name}")),
-                                    Err(e) => self.status_line = format!("Template failed: {e}"),
+                                    Err(e) => self.set_status(format!("Template failed: {e}")),
                                 }
                                 ui.close();
                             }
@@ -440,6 +442,7 @@ impl App {
                     ui.checkbox(&mut self.uist.show_keys, "Keyboard strip");
                     ui.checkbox(&mut self.uist.big_keys, "Big piano keys (touch)");
                     ui.checkbox(&mut self.uist.show_scope, "Oscilloscope");
+                    ui.checkbox(&mut self.uist.hints, "Hints").on_hover_text("When the last message is a few seconds old, the status bar suggests what to do next");
                     ui.checkbox(&mut self.uist.key_rows, "Shade scale rows").on_hover_text("Tint the roll rows of the notes in the song key; the tonic is a little stronger");
                     ui.checkbox(&mut self.roll.follow, "Follow playhead");
                     ui.separator();
@@ -631,10 +634,16 @@ impl App {
                         }
                     }
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                        ui.add(egui::Label::new(RichText::new(&self.status_line).color(TEXT_DIM)).truncate());
-                        if !self.roll.selection.is_empty() {
-                            let how = if crate::platform::touch_first() { "Edit menu: copy, paste, quantize, delete" } else { "Ctrl+C copies, Ctrl+D duplicates, Ctrl+Shift+L loops them" };
-                            ui.add(egui::Label::new(RichText::new(format!("· {} notes selected ({how})", self.roll.selection.len())).small().color(ACCENT)).truncate());
+                        let (text, is_hint) = self.status_text();
+                        if is_hint {
+                            ui.add(egui::Label::new(RichText::new(format!("? {text}")).color(TEXT_DIM)).truncate());
+                        } else {
+                            ui.add(egui::Label::new(RichText::new(text).color(theme::TEXT)).truncate());
+                            // repaint when the message expires so the hint appears without input
+                            let left = crate::hints::STATUS_SECS - self.status_set_at.elapsed().as_secs_f32();
+                            if left > 0.0 && self.uist.hints {
+                                ctx.request_repaint_after(std::time::Duration::from_secs_f32(left + 0.05));
+                            }
                         }
                     });
                 });
@@ -877,7 +886,7 @@ impl App {
                             self.load_song(song, None, "Recovered the autosave; use Save as… to keep it".into());
                             self.doc.dirty = true;
                         }
-                        Err(e) => self.status_line = format!("Autosave unreadable: {e}"),
+                        Err(e) => self.set_status(format!("Autosave unreadable: {e}")),
                     }
                 }
             }
@@ -1240,8 +1249,8 @@ impl App {
             ui.horizontal(|ui| {
                 if ui.button("Save").clicked() && !name.trim().is_empty() {
                     match crate::library::save_template(name.trim(), self.doc.song(), notes) {
-                        Ok(p) => self.status_line = format!("Template saved: {}", p.display()),
-                        Err(e) => self.status_line = format!("Template failed: {e}"),
+                        Ok(p) => self.set_status(format!("Template saved: {}", p.display())),
+                        Err(e) => self.set_status(format!("Template failed: {e}")),
                     }
                     self.uist.templates.clear();
                     close = true;

@@ -38,19 +38,19 @@ impl App {
 
     pub fn apply_variation(&mut self, v: Variation, label: &str) {
         let Some(ti) = self.selected else {
-            self.status_line = "Select a track to vary".into();
+            self.set_status("Select a track to vary");
             return;
         };
         let bars = self.section_bars().unwrap_or(self.assist.bars);
         let key = self.key();
         self.doc.edit(format!("{label} (track {ti}, bars {}-{})", bars.0, bars.1), |s| arrange::vary(s, ti, bars, v, key.as_ref()));
-        self.status_line = format!("{label} applied to track {ti}, bars {}-{}", bars.0, bars.1);
+        self.set_status(format!("{label} applied to track {ti}, bars {}-{}", bars.0, bars.1));
     }
 
     pub fn add_counter_line(&mut self) {
         let Some(ti) = self.selected else { return };
         let Some(key) = self.key().or_else(|| self.assist.harmony.as_ref().map(|h| h.key)) else {
-            self.status_line = "Set or detect a key first".into();
+            self.set_status("Set or detect a key first");
             return;
         };
         let bars = self.section_bars().unwrap_or(self.assist.bars);

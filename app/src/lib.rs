@@ -12,6 +12,7 @@ mod bridge;
 mod clipboard;
 mod filebrowser;
 mod grid;
+mod hints;
 mod inst_editor;
 mod keyboard_strip;
 mod keys;
@@ -146,7 +147,10 @@ pub struct App {
     pub midi_out: Option<midi::MidiOut>,
     pub midi_ports: Vec<String>,
     pub gm_to_midi: bool,
+    /// Last event message; read it, but write it with [`App::set_status`].
     pub status_line: String,
+    /// When `status_line` was last set; after a while the context hint shows instead.
+    pub status_set_at: Instant,
     pub sf2_name: String,
     pub path_field: String,
     pub last_sent_revision: u64,
@@ -164,7 +168,7 @@ impl App {
             roll: RollView::default(),
             grid: GridView::default(),
             view: View::Roll,
-            uist: ui::UiState { show_keys: true, show_scope: true, key_rows: true, ..Default::default() },
+            uist: ui::UiState { show_keys: true, show_scope: true, key_rows: true, hints: true, ..Default::default() },
             editor: inst_editor::EditorState::default(),
             tracks_ui: tracks_ui::TracksState::default(),
             quit: false,
@@ -199,12 +203,19 @@ impl App {
             midi_ports: Vec::new(),
             gm_to_midi: false,
             status_line: if platform::touch_first() { "New or Demo to start, or open a .score/.mid. Tap the piano to play, ● records.".into() } else { "New or Demo to start, or open a .score/.mid. Space plays, Z-/ and Q-] play notes, Ctrl+R records.".into() },
+            status_set_at: Instant::now(),
             sf2_name,
             path_field: String::new(),
             last_sent_revision: u64::MAX,
             clip: None,
             clipboard_out: None,
         }
+    }
+
+    /// Show an event message in the status bar (it gives way to the context hint after a while).
+    pub fn set_status(&mut self, msg: impl Into<String>) {
+        self.status_line = msg.into();
+        self.status_set_at = Instant::now();
     }
 
     /// Apply loaded settings to the live state.
@@ -220,6 +231,7 @@ impl App {
         self.uist.show_scope = s.show_scope;
         self.uist.big_keys = s.big_keys;
         self.uist.key_rows = s.key_rows;
+        self.uist.hints = s.hints;
         if !s.midi_port.is_empty() {
             self.open_midi_port(&s.midi_port);
         }
@@ -230,7 +242,7 @@ impl App {
         self.ui_scale = scale.clamp(0.75, 4.0);
         self.settings.ui_scale = if (self.ui_scale - self.auto_scale).abs() < 0.01 { 0.0 } else { self.ui_scale };
         self.rescale = true;
-        self.status_line = format!("UI scale {}x (Ctrl+= / Ctrl+- / Ctrl+0 auto)", self.ui_scale);
+        self.set_status(format!("UI scale {}x (Ctrl+= / Ctrl+- / Ctrl+0 auto)", self.ui_scale));
     }
 
     fn snapshot_settings(&mut self) {
@@ -245,6 +257,7 @@ impl App {
         self.settings.show_scope = self.uist.show_scope;
         self.settings.big_keys = self.uist.big_keys;
         self.settings.key_rows = self.uist.key_rows;
+        self.settings.hints = self.uist.hints;
     }
 
     pub fn save_settings(&mut self) {
@@ -257,11 +270,11 @@ impl App {
         let (tx, rx) = rtrb::RingBuffer::new(4096);
         match midi::MidiOut::open(name, rx) {
             Ok(m) => {
-                self.status_line = format!("MIDI out: {}", m.name);
+                self.set_status(format!("MIDI out: {}", m.name));
                 self.midi_out = Some(m);
                 self.handle.send(Command::SetMidiOut(Some(tx)));
             }
-            Err(e) => self.status_line = format!("MIDI out: {e}"),
+            Err(e) => self.set_status(format!("MIDI out: {e}")),
         }
     }
 
@@ -306,12 +319,12 @@ impl App {
                 let msg = format!("Loaded {} ({} tracks, {} notes, {:.0} bpm)", path.display(), song.tracks.len(), n, song.initial_bpm());
                 self.load_song(song, Some(path), msg);
             }
-            Err(e) => self.status_line = format!("Open failed: {e}"),
+            Err(e) => self.set_status(format!("Open failed: {e}")),
         }
     }
 
     pub fn load_song(&mut self, song: Song, path: Option<PathBuf>, msg: String) {
-        self.status_line = msg;
+        self.set_status(msg);
         if let Some(p) = &path {
             self.settings.push_recent(&p.display().to_string());
         }
@@ -334,14 +347,14 @@ impl App {
         }
         match self.doc.save() {
             Ok(p) => {
-                self.status_line = format!("Saved {}", p.display());
+                self.set_status(format!("Saved {}", p.display()));
                 self.path_field = p.display().to_string();
                 self.settings.push_recent(&p.display().to_string());
                 if let Some(a) = library::autosave_path() {
                     let _ = std::fs::remove_file(a);
                 }
             }
-            Err(e) => self.status_line = format!("Save failed: {e}"),
+            Err(e) => self.set_status(format!("Save failed: {e}")),
         }
     }
 
@@ -366,11 +379,11 @@ impl App {
         let n = self.commit_take("record");
         self.recording = false;
         self.handle.send(Command::FreeRun(false));
-        self.status_line = if n == 0 {
-            "Nothing recorded: play the keys (Z-M, Q-P rows) while the playhead runs, then press ● again".into()
+        self.set_status(if n == 0 {
+            "Nothing recorded: play the keys (Z-M, Q-P rows) while the playhead runs, then press ● again".to_string()
         } else {
             format!("Recorded {n} notes into track {} (Ctrl+Z undoes)", self.selected.map(|i| i + 1).unwrap_or(1))
-        };
+        });
     }
 
     /// Record button / Ctrl+R. With the loop on, every pass over the loop is
@@ -382,7 +395,7 @@ impl App {
             return;
         }
         if self.doc.song().tracks.is_empty() {
-            self.status_line = "Add a track first (+ Add track)".into();
+            self.set_status("Add a track first (+ Add track)");
             return;
         }
         if self.selected.is_none() {
@@ -396,15 +409,15 @@ impl App {
             let bar = self.doc.song().ticks_per_bar();
             if self.looping {
                 self.handle.send(Command::PlayCountIn(bar));
-                self.status_line = format!("Count-in, then recording track {track} over the loop; every pass adds notes. ● or Space stops");
+                self.set_status(format!("Count-in, then recording track {track} over the loop; every pass adds notes. ● or Space stops"));
             } else {
                 self.handle.send(Command::FreeRun(true));
                 self.handle.send(Command::PlayCountIn(bar));
-                self.status_line = format!("Count-in, then recording track {track} from the playhead. Play the keys; ● or Space stops");
+                self.set_status(format!("Count-in, then recording track {track} from the playhead. Play the keys; ● or Space stops"));
             }
         } else {
             self.handle.send(Command::FreeRun(true));
-            self.status_line = format!("Recording track {track}");
+            self.set_status(format!("Recording track {track}"));
         }
     }
 
@@ -728,7 +741,7 @@ impl App {
     pub fn undo_steps(&mut self, n: usize) {
         if let Some(l) = self.doc.undo_n(n) {
             self.roll.selection.clear();
-            self.status_line = if n == 1 { format!("Undo {l}") } else { format!("Undid {n} steps to before \"{l}\"") };
+            self.set_status(if n == 1 { format!("Undo {l}") } else { format!("Undid {n} steps to before \"{l}\"") });
         }
     }
 
@@ -736,7 +749,7 @@ impl App {
     pub fn redo_steps(&mut self, n: usize) {
         if let Some(l) = self.doc.redo_n(n) {
             self.roll.selection.clear();
-            self.status_line = if n == 1 { format!("Redo {l}") } else { format!("Redid {n} steps up to \"{l}\"") };
+            self.set_status(if n == 1 { format!("Redo {l}") } else { format!("Redid {n} steps up to \"{l}\"") });
         }
     }
 
@@ -774,13 +787,13 @@ impl App {
         let song = self.doc.song();
         let perc = song.tracks.get(ti).map(|t| t.is_percussion()).unwrap_or(false);
         let Some(clip) = clipboard::Clip::from_notes(song, &notes, perc) else {
-            self.status_line = if self.view == View::Grid { "Nothing in this cell to copy".into() } else if platform::touch_first() { "Select notes first (long-press a note, or turn on Select and drag a box)".into() } else { "Select notes first (drag a box or Shift+click)".into() };
+            self.set_status(if self.view == View::Grid { "Nothing in this cell to copy".to_string() } else if platform::touch_first() { "Select notes first (long-press a note, or turn on Select and drag a box)".to_string() } else { "Select notes first (drag a box or Shift+click)".to_string() });
             return false;
         };
         let n = clip.notes.len();
         self.clipboard_out = Some(clip.as_score_lines(song));
         self.clip = Some(clip);
-        self.status_line = if platform::touch_first() { format!("Copied {n} notes (Paste in the Edit menu, or long-press the roll)") } else { format!("Copied {n} notes (Ctrl+V pastes at the playhead bar)") };
+        self.set_status(if platform::touch_first() { format!("Copied {n} notes (Paste in the Edit menu, or long-press the roll)") } else { format!("Copied {n} notes (Ctrl+V pastes at the playhead bar)") });
         true
     }
 
@@ -799,7 +812,7 @@ impl App {
                 self.doc.edit(format!("cut {n} notes"), |s| s.tracks[col].notes.retain(|n| !(n.start >= tick && n.start < tick + step)));
             }
         }
-        self.status_line = format!("Cut {n} notes (Ctrl+V pastes them, Ctrl+Z puts them back)");
+        self.set_status(format!("Cut {n} notes (Ctrl+V pastes them, Ctrl+Z puts them back)"));
     }
 
     /// Start of the bar holding the playhead.
@@ -815,7 +828,7 @@ impl App {
     pub fn paste(&mut self, anchor: Option<Tick>) {
         let anchor = anchor.unwrap_or_else(|| self.playhead_bar_start());
         let Some(clip) = &self.clip else {
-            self.status_line = "Nothing to paste".into();
+            self.set_status("Nothing to paste");
             return;
         };
         let notes = clip.paste_at(anchor);
@@ -834,7 +847,7 @@ impl App {
     /// Grid: paste with the clip's first note on the cursor row.
     pub fn paste_in_grid(&mut self) {
         let Some(clip) = &self.clip else {
-            self.status_line = "Nothing to paste".into();
+            self.set_status("Nothing to paste");
             return;
         };
         let tick = self.grid.row as Tick * self.quant.ticks();
@@ -845,7 +858,7 @@ impl App {
 
     fn paste_notes(&mut self, notes: Vec<Note>, at: Tick) {
         let Some(ti) = self.selected.filter(|t| *t < self.doc.song().tracks.len()) else {
-            self.status_line = "Select a track to paste into".into();
+            self.set_status("Select a track to paste into");
             return;
         };
         let Some(clip) = &self.clip else { return };
@@ -857,7 +870,7 @@ impl App {
         self.doc.edit(format!("paste {n} notes"), |s| s.tracks[ti].notes.extend(notes.iter().cloned()));
         let t = &self.doc.song().tracks[ti];
         self.roll.selection = t.notes.iter().enumerate().filter(|(_, x)| notes.contains(x)).map(|(i, _)| i).collect();
-        self.status_line = if mixed { format!("Pasted {n} notes into {name} (pitches kept)") } else { format!("Pasted {n} notes into {name} at bar {bar}") };
+        self.set_status(if mixed { format!("Pasted {n} notes into {name} (pitches kept)") } else { format!("Pasted {n} notes into {name} at bar {bar}") });
     }
 
     fn key_down(&mut self, sc: Scancode, keycode: Option<Keycode>, m: Mod, repeat: bool) {
@@ -885,19 +898,19 @@ impl App {
             Some(Keycode::Delete) | Some(Keycode::Backspace) => return self.delete_selection(),
             Some(Keycode::Z) if ctrl && shift => {
                 if let Some(l) = self.doc.redo() {
-                    self.status_line = format!("Redo {l}");
+                    self.set_status(format!("Redo {l}"));
                 }
                 return;
             }
             Some(Keycode::Z) if ctrl => {
                 if let Some(l) = self.doc.undo() {
-                    self.status_line = format!("Undo {l}");
+                    self.set_status(format!("Undo {l}"));
                 }
                 return;
             }
             Some(Keycode::Y) if ctrl => {
                 if let Some(l) = self.doc.redo() {
-                    self.status_line = format!("Redo {l}");
+                    self.set_status(format!("Redo {l}"));
                 }
                 return;
             }
@@ -1017,7 +1030,7 @@ impl App {
         self.doc.edit(format!("duplicate {count} notes"), |s| s.tracks[ti].notes.extend(copies.clone()));
         let t = &self.doc.song().tracks[ti];
         self.roll.selection = t.notes.iter().enumerate().filter(|(_, n)| n.start >= lo + span && n.start < hi + span).map(|(i, _)| i).collect();
-        self.status_line = format!("Duplicated {count} notes one phrase later (Ctrl+D)");
+        self.set_status(format!("Duplicated {count} notes one phrase later (Ctrl+D)"));
     }
 
     pub fn select_all(&mut self) {
