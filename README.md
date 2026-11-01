@@ -18,7 +18,8 @@ to standard MIDI. Full scope and milestones: `SCOPE.md`.
   arpeggio and duty macros, per-note effects (`arp=`, `slide=`, `duty=`...).
   Not bound to the hardware by default: extra chip units are added when a chip
   runs out of voices, any sound takes chords (up to 8 notes, or its `poly=`)
-  and drums ring together. `strict: 1` in the header (Song tab: Hardware
+  and drums ring together; the mix of several chips goes through a peak
+  limiter, so it is turned down rather than clipped when it passes full scale. `strict: 1` in the header (Song tab: Hardware
   accurate) keeps one real chip, with one note per sound unless `poly=` says
   otherwise, voice stealing and drums cutting each other on the shared
   channel.

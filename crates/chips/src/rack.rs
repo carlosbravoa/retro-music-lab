@@ -40,11 +40,23 @@ pub struct Rack {
     /// (narrow duties and poly noise sit off-centre on the real chips).
     mix: Vec<f32>,
     dc: [(f32, f32); 2],
+    /// Peak limiter on the mix (after the DC blockers): several units summed
+    /// can pass full scale, which the sequencer would hard-clip. On by default;
+    /// off only to compare in tests.
+    pub limit: bool,
+    /// Limiter envelope: the recent absolute peak, instant attack, ~200 ms
+    /// release. The gain is 1 / env while env is above 1.0, else exactly 1.
+    env: f32,
+    /// Per-sample release factor of `env`.
+    env_release: f32,
 }
+
+/// Limiter release time constant in seconds.
+const LIMIT_RELEASE_S: f32 = 0.2;
 
 impl Rack {
     pub fn new(sample_rate: u32) -> Self {
-        Rack { sample_rate, units: Vec::new(), defs: HashMap::new(), max_units: 16, accurate: false, frame_acc: 0.0, age: 0, silent: VoiceState::default(), mix: Vec::new(), dc: [(0.0, 0.0); 2] }
+        Rack { sample_rate, units: Vec::new(), defs: HashMap::new(), max_units: 16, accurate: false, frame_acc: 0.0, age: 0, silent: VoiceState::default(), mix: Vec::new(), dc: [(0.0, 0.0); 2], limit: true, env: 0.0, env_release: (-1.0 / (LIMIT_RELEASE_S * sample_rate.max(1) as f32)).exp() }
     }
 
     /// Replace the instrument set. Units stay (and keep sounding notes).
@@ -57,6 +69,11 @@ impl Rack {
                 }
             }
         }
+    }
+
+    /// Gain the limiter applies right now (1.0 when the mix is below full scale).
+    pub fn limiter_gain(&self) -> f32 {
+        if self.env > 1.0 { 1.0 / self.env } else { 1.0 }
     }
 
     pub fn has_instrument(&self, id: u32) -> bool {
@@ -338,7 +355,9 @@ impl Rack {
             }
             if self.units.iter().all(|u| u.idle_ticks > IDLE_TICKS) {
                 // nothing sounds: skip the emulation (the DC blockers have
-                // settled too, so there is nothing to add)
+                // settled too, so there is nothing to add); the limiter
+                // still recovers as if it had been fed silence
+                self.env *= self.env_release.powi(n as i32);
                 done += n;
                 self.frame_acc -= n as f64;
                 continue;
@@ -351,12 +370,26 @@ impl Rack {
                 }
             }
             for (i, f) in mix.chunks_exact(2).enumerate() {
+                let mut y = [0.0f32; 2];
                 for ch in 0..2 {
                     let (px, py) = self.dc[ch];
-                    let y = f[ch] - px + 0.9995 * py;
-                    self.dc[ch] = (f[ch], y);
-                    out[(done + i) * 2 + ch] += y;
+                    y[ch] = f[ch] - px + 0.9995 * py;
+                    self.dc[ch] = (f[ch], y[ch]);
                 }
+                if self.limit {
+                    // instant attack (the gain is right for this very sample, so
+                    // nothing passes 1.0), exponential release; below full scale
+                    // the samples pass untouched
+                    let peak = y[0].abs().max(y[1].abs());
+                    self.env = if peak > self.env { peak } else { self.env * self.env_release };
+                    if self.env > 1.0 {
+                        let g = 1.0 / self.env;
+                        y[0] *= g;
+                        y[1] *= g;
+                    }
+                }
+                out[(done + i) * 2] += y[0];
+                out[(done + i) * 2 + 1] += y[1];
             }
             done += n;
             self.frame_acc -= n as f64;
@@ -528,5 +561,70 @@ mod tests {
         r.note_on(1, 62, 100, &[]);
         assert_eq!(r.active_voices("gameboy"), 1);
         assert_eq!(r.unit_count("gameboy"), 1);
+    }
+
+    fn render(r: &mut Rack, frames: usize) -> Vec<f32> {
+        let mut buf = vec![0f32; frames * 2];
+        // in 256-frame blocks like the audio callback
+        for chunk in buf.chunks_mut(512) {
+            r.render_add(chunk);
+        }
+        buf
+    }
+
+    #[test]
+    fn limiter_leaves_a_mix_below_full_scale_untouched() {
+        let mut out = Vec::new();
+        for limit in [true, false] {
+            let mut r = Rack::new(48000);
+            r.limit = limit;
+            r.configure(vec![def(1, &[("chip", "nes"), ("voice", "pulse"), ("duty", "50")])]);
+            r.note_on(1, 60, 127, &[]);
+            let a = render(&mut r, 24000);
+            r.note_off(1, 60);
+            let b = render(&mut r, 24000);
+            out.push([a, b].concat());
+        }
+        assert!(out[0].iter().any(|x| x.abs() > 0.05), "the note sounds");
+        assert!(out[0].iter().all(|x| x.abs() < 1.0));
+        assert_eq!(out[0], out[1], "bit-identical with and without the limiter");
+    }
+
+    #[test]
+    fn limiter_keeps_stacked_units_under_full_scale_and_recovers() {
+        // Two NES units with both pulses at full volume only reach about 0.5;
+        // stack enough unison notes (one sound with chords) to pass full scale.
+        let notes = [48u8, 48, 48, 48, 48, 48, 48, 48, 55, 55, 55, 55];
+        let setup = |limit: bool| {
+            let mut r = Rack::new(48000);
+            r.limit = limit;
+            r.configure(vec![def(1, &[("chip", "nes"), ("voice", "pulse"), ("duty", "50"), ("poly", "16"), ("env", "organ")])]);
+            for k in notes {
+                r.note_on(1, k, 127, &[]);
+            }
+            r
+        };
+        let mut raw = setup(false);
+        let unlimited = render(&mut raw, 12000);
+        let peak_raw = unlimited.iter().fold(0f32, |a, x| a.max(x.abs()));
+        assert!(peak_raw > 1.0, "the test mix must pass full scale (peak {peak_raw})");
+        let mut r = setup(true);
+        assert!(r.unit_count("nes") >= 2);
+        let limited = render(&mut r, 12000);
+        let peak = limited.iter().fold(0f32, |a, x| a.max(x.abs()));
+        assert!(peak <= 1.0, "peak {peak}");
+        // the sequencer clamps at 1.0 after its 0.8 master gain: nothing reaches it
+        assert!(limited.iter().all(|x| (x * 0.8).abs() < 1.0));
+        assert!(r.limiter_gain() < 1.0, "limiting while the chord holds");
+        for k in notes {
+            r.note_off(1, k);
+        }
+        render(&mut r, 48000); // 1 s: release, idle, and five release time constants
+        assert_eq!(r.limiter_gain(), 1.0, "gain recovers after the notes end");
+        // a quiet note afterwards is untouched again
+        r.note_on(1, 72, 40, &[]);
+        let after = render(&mut r, 4800);
+        assert!(after.iter().all(|x| x.abs() < 0.5));
+        assert_eq!(r.limiter_gain(), 1.0);
     }
 }
