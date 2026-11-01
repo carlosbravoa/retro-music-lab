@@ -24,6 +24,8 @@ pub struct UiState {
     pub show_help: bool,
     pub show_keys: bool,
     pub show_scope: bool,
+    /// Two octaves of finger-sized keys with octave buttons (touch screens).
+    pub big_keys: bool,
     pub template_dialog: Option<(String, bool)>,
     pub templates: Vec<(String, PathBuf)>,
     pub mcp_url: String,
@@ -373,6 +375,7 @@ impl App {
                     }
                     ui.separator();
                     ui.checkbox(&mut self.uist.show_keys, "Keyboard strip");
+                    ui.checkbox(&mut self.uist.big_keys, "Big piano keys (touch)");
                     ui.checkbox(&mut self.uist.show_scope, "Oscilloscope");
                     ui.checkbox(&mut self.roll.follow, "Follow playhead");
                     ui.separator();
@@ -829,7 +832,7 @@ impl App {
             }
 
             ui.add_space(28.0);
-            let hint = if crate::platform::touch_first() { "Tap the piano at the bottom to play (several fingers for chords), ▶ plays, ● records. Songs live in Android/data/com.cbravo.chipsmith/files." } else { "Play with the computer keyboard (Z–M and Q–P rows), Space plays, Ctrl+R records, F1 lists every shortcut." };
+            let hint = if crate::platform::touch_first() { "Tap the piano at the bottom to play (several fingers for chords; swipe with two fingers or tap ◀ ▶ for other octaves), ▶ plays, ● records. Songs live in Android/data/com.cbravo.chipsmith/files." } else { "Play with the computer keyboard (Z–M and Q–P rows), Space plays, Ctrl+R records, F1 lists every shortcut." };
             ui.label(RichText::new(hint).small().color(TEXT_DIM));
             ui.add_space(16.0);
         });

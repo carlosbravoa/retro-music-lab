@@ -112,6 +112,8 @@ pub struct App {
     pub key_hits: Vec<(u8, egui::Rect)>,
     /// Last touch event; the strip ignores SDL's emulated mouse click meanwhile.
     pub last_touch: Option<Instant>,
+    /// On-screen piano geometry and the fingers on it (octave swipe).
+    pub strip: keyboard_strip::StripState,
     /// In-app file browser (Android), when open.
     pub browser: Option<filebrowser::FileBrowser>,
     pub assist: assist_ui::AssistState,
@@ -165,6 +167,7 @@ impl App {
             held: HashMap::new(),
             key_hits: Vec::new(),
             last_touch: None,
+            strip: keyboard_strip::StripState::default(),
             browser: None,
             assist: assist_ui::AssistState::default(),
             tut: tutorial::TutorialState::default(),
@@ -206,6 +209,7 @@ impl App {
         self.tut.completed = s.tutorials_done.clone();
         self.uist.show_keys = s.show_keys;
         self.uist.show_scope = s.show_scope;
+        self.uist.big_keys = s.big_keys;
         if !s.midi_port.is_empty() {
             self.open_midi_port(&s.midi_port);
         }
@@ -229,6 +233,7 @@ impl App {
         self.settings.last_file = self.doc.path.as_ref().map(|p| p.display().to_string()).unwrap_or_default();
         self.settings.show_keys = self.uist.show_keys;
         self.settings.show_scope = self.uist.show_scope;
+        self.settings.big_keys = self.uist.big_keys;
     }
 
     pub fn save_settings(&mut self) {
@@ -448,6 +453,112 @@ impl App {
 
     pub fn touch_up(&mut self, finger: i64) {
         self.release(HeldKey::Finger(finger));
+    }
+
+    /// Move the PC keyboard and the on-screen piano by `d` octaves.
+    pub fn shift_octave(&mut self, d: i32) {
+        self.keymap.octave = (self.keymap.octave + d).clamp(-4, 4);
+    }
+
+    /// A two-finger swipe on the piano is in progress: every half octave of
+    /// travel scrolls the keys one octave the way the fingers drag them
+    /// (fingers moving right reveal lower notes).
+    fn strip_swipe_update(&mut self) {
+        let (ids, mut anchor) = match &self.strip.swipe {
+            Some(sw) => (sw.ids.clone(), sw.anchor),
+            None => return,
+        };
+        let xs: Vec<f32> = ids.iter().filter_map(|id| self.strip.fingers.get(id)).map(|(_, x)| *x).collect();
+        if xs.is_empty() {
+            return;
+        }
+        let avg = xs.iter().sum::<f32>() / xs.len() as f32;
+        let step = (self.strip.octave_w * 0.5).max(40.0);
+        let mut shift = 0;
+        while avg - anchor >= step {
+            anchor += step;
+            shift -= 1;
+        }
+        while anchor - avg >= step {
+            anchor -= step;
+            shift += 1;
+        }
+        if shift != 0 {
+            self.shift_octave(shift);
+        }
+        if let Some(sw) = &mut self.strip.swipe {
+            sw.anchor = anchor;
+        }
+    }
+
+    /// A finger on the screen: play the on-screen piano (several fingers at
+    /// once, gliding along the keys), tap an octave button, or swipe sideways
+    /// with two fingers to scroll octaves.
+    pub fn finger(&mut self, phase: egui::TouchPhase, finger_id: i64, pos: egui::Pos2) {
+        use egui::TouchPhase;
+        let key = self.key_hits.iter().find(|(_, r)| r.contains(pos)).map(|(k, _)| *k);
+        match phase {
+            TouchPhase::Start => {
+                let nav = self.strip.nav;
+                if nav[0].contains(pos) || nav[1].contains(pos) {
+                    self.shift_octave(if nav[0].contains(pos) { -1 } else { 1 });
+                    self.strip.nav_fingers.insert(finger_id);
+                    return;
+                }
+                if self.strip.rect.contains(pos) {
+                    self.strip.fingers.insert(finger_id, (pos.x, pos.x));
+                }
+                if self.strip.swipe.is_some() {
+                    return; // no new notes while scrolling octaves
+                }
+                if let Some(k) = key {
+                    self.touch_down(finger_id, k);
+                }
+            }
+            TouchPhase::Move => {
+                if self.strip.nav_fingers.contains(&finger_id) {
+                    return;
+                }
+                if let Some(f) = self.strip.fingers.get_mut(&finger_id) {
+                    f.1 = pos.x;
+                }
+                if self.strip.swipe.is_some() {
+                    self.strip_swipe_update();
+                    return;
+                }
+                // two or more fingers moving sideways together: octave swipe, not a chord
+                if self.strip.fingers.len() >= 2 {
+                    let dx: Vec<f32> = self.strip.fingers.values().map(|(s, x)| x - s).collect();
+                    if dx.iter().all(|d| *d > SWIPE_START) || dx.iter().all(|d| *d < -SWIPE_START) {
+                        let ids: Vec<i64> = self.strip.fingers.keys().copied().collect();
+                        for id in &ids {
+                            self.touch_up(*id);
+                        }
+                        let anchor = self.strip.fingers.values().map(|(_, x)| *x).sum::<f32>() / ids.len() as f32;
+                        self.strip.swipe = Some(keyboard_strip::Swipe { ids, anchor });
+                        return;
+                    }
+                }
+                // glide along the keys; leaving the strip releases the note
+                if self.held.contains_key(&HeldKey::Finger(finger_id)) {
+                    match key {
+                        Some(k) => self.touch_down(finger_id, k),
+                        None => self.touch_up(finger_id),
+                    }
+                }
+            }
+            TouchPhase::End | TouchPhase::Cancel => {
+                self.strip.nav_fingers.remove(&finger_id);
+                self.strip.fingers.remove(&finger_id);
+                if let Some(sw) = &mut self.strip.swipe {
+                    sw.ids.retain(|id| *id != finger_id);
+                    if sw.ids.is_empty() {
+                        self.strip.swipe = None;
+                    }
+                }
+                self.touch_up(finger_id);
+            }
+        }
     }
 
     /// Sound `pitches`, record them if recording, step-enter them if stopped.
@@ -693,14 +804,8 @@ impl App {
                 }
                 return self.apply_loop();
             }
-            Some(Keycode::PageUp) => {
-                self.keymap.octave = (self.keymap.octave + 1).min(4);
-                return;
-            }
-            Some(Keycode::PageDown) => {
-                self.keymap.octave = (self.keymap.octave - 1).max(-4);
-                return;
-            }
+            Some(Keycode::PageUp) => return self.shift_octave(1),
+            Some(Keycode::PageDown) => return self.shift_octave(-1),
             Some(Keycode::Up) if self.view == View::Grid => {
                 self.grid.row = self.grid.row.saturating_sub(if ctrl { 4 } else { 1 });
                 self.grid.scroll_to_cursor = true;
@@ -1189,9 +1294,14 @@ pub fn run() -> Result<()> {
     Ok(())
 }
 
+/// A finger has to travel this far sideways (points) before two of them count
+/// as an octave swipe rather than a chord.
+const SWIPE_START: f32 = 16.0;
+
 /// Finger events: fed to egui as touches (pinch zoom, long press) and matched
-/// against the on-screen piano so several fingers can play at once. Returns
-/// true when the event was a finger event.
+/// against the on-screen piano so several fingers can play at once. On the
+/// piano, a tap on an octave button or a two-finger sideways swipe scrolls
+/// octaves instead of playing. Returns true when the event was a finger event.
 fn finger_event(app: &mut App, state: &mut egui_sdl2_gl::EguiStateHandler, ev: &Event, drawable: (u32, u32), ppp: f32) -> bool {
     use egui::TouchPhase;
     let (phase, touch_id, finger_id, x, y, pressure) = match *ev {
@@ -1203,24 +1313,7 @@ fn finger_event(app: &mut App, state: &mut egui_sdl2_gl::EguiStateHandler, ev: &
     app.last_touch = Some(Instant::now());
     let pos = egui::pos2(x * drawable.0 as f32 / ppp, y * drawable.1 as f32 / ppp);
     state.input.events.push(egui::Event::Touch { device_id: egui::TouchDeviceId(touch_id as u64), id: egui::TouchId(finger_id as u64), phase, pos, force: Some(pressure) });
-    let key = app.key_hits.iter().find(|(_, r)| r.contains(pos)).map(|(k, _)| *k);
-    match phase {
-        TouchPhase::Start => {
-            if let Some(k) = key {
-                app.touch_down(finger_id, k);
-            }
-        }
-        TouchPhase::Move => {
-            // glide along the keys; leaving the strip releases the note
-            if app.held.contains_key(&HeldKey::Finger(finger_id)) {
-                match key {
-                    Some(k) => app.touch_down(finger_id, k),
-                    None => app.touch_up(finger_id),
-                }
-            }
-        }
-        TouchPhase::End | TouchPhase::Cancel => app.touch_up(finger_id),
-    }
+    app.finger(phase, finger_id, pos);
     true
 }
 
@@ -1230,6 +1323,67 @@ mod tests {
 
     /// Drive the engine by hand (no audio device) and check the recording path:
     /// count-in, quantized note capture, commit on loop wrap, scale lock, chords.
+    /// Two fingers sliding sideways on the on-screen piano scroll octaves and
+    /// stop sounding; a still two-finger chord, and the octave buttons, work.
+    #[test]
+    fn two_finger_swipe_scrolls_octaves_instead_of_playing() {
+        use egui::{pos2, Rect, TouchPhase::*};
+        let (_eng, handle) = engine::create(48000, 256, None);
+        let mut app = App::new(handle, "none".into());
+        app.load_song(engine::presets::new_song("nes"), None, String::new());
+        app.selected = Some(0);
+        // as if the big strip had been drawn: keys from x=48 to 952, 350 pt per octave
+        let r = |x0: f32, x1: f32| Rect::from_min_max(pos2(x0, 700.0), pos2(x1, 800.0));
+        app.strip.rect = r(0.0, 1000.0);
+        app.strip.nav = [r(0.0, 48.0), r(952.0, 1000.0)];
+        app.strip.octave_w = 350.0;
+        app.key_hits = vec![(60, r(100.0, 150.0)), (64, r(200.0, 250.0))];
+
+        app.finger(Start, 1, pos2(120.0, 750.0));
+        app.finger(Start, 2, pos2(220.0, 750.0));
+        assert_eq!(app.held.len(), 2, "two fingers play two notes");
+        // both slide right past the threshold: a swipe, the notes stop
+        app.finger(Move, 1, pos2(140.0, 750.0));
+        app.finger(Move, 2, pos2(240.0, 750.0));
+        assert!(app.strip.swipe.is_some());
+        assert!(app.held.is_empty());
+        assert_eq!(app.keymap.octave, 0);
+        // half an octave of travel: one octave down (keys dragged right show lower notes)
+        app.finger(Move, 1, pos2(320.0, 750.0));
+        app.finger(Move, 2, pos2(420.0, 750.0));
+        assert_eq!(app.keymap.octave, -1);
+        // a third finger landing mid-swipe does not play
+        app.finger(Start, 3, pos2(120.0, 750.0));
+        assert!(app.held.is_empty());
+        app.finger(End, 1, pos2(320.0, 750.0));
+        app.finger(End, 2, pos2(420.0, 750.0));
+        app.finger(End, 3, pos2(120.0, 750.0));
+        assert!(app.strip.swipe.is_none());
+        assert!(app.held.is_empty());
+
+        // octave buttons
+        app.finger(Start, 4, pos2(970.0, 750.0));
+        app.finger(End, 4, pos2(970.0, 750.0));
+        assert_eq!(app.keymap.octave, 0);
+        assert!(app.held.is_empty());
+        app.finger(Start, 5, pos2(20.0, 750.0));
+        app.finger(Move, 5, pos2(120.0, 750.0)); // sliding off the button onto a key plays nothing
+        app.finger(End, 5, pos2(120.0, 750.0));
+        assert_eq!(app.keymap.octave, -1);
+        assert!(app.held.is_empty());
+
+        // a chord with a little finger wobble is not a swipe
+        app.finger(Start, 6, pos2(120.0, 750.0));
+        app.finger(Start, 7, pos2(220.0, 750.0));
+        app.finger(Move, 6, pos2(126.0, 750.0));
+        app.finger(Move, 7, pos2(214.0, 750.0));
+        assert!(app.strip.swipe.is_none());
+        assert_eq!(app.held.len(), 2);
+        app.finger(End, 6, pos2(126.0, 750.0));
+        app.finger(End, 7, pos2(214.0, 750.0));
+        assert!(app.held.is_empty());
+    }
+
     #[test]
     fn records_quantized_notes_over_the_loop() {
         let (mut eng, handle) = engine::create(48000, 256, None);

@@ -18,6 +18,8 @@ pub struct Settings {
     pub recent: Vec<String>,
     pub show_keys: bool,
     pub show_scope: bool,
+    /// Finger-sized on-screen piano; defaults to on for touch screens.
+    pub big_keys: bool,
     pub tutorials_done: Vec<String>,
 }
 
@@ -28,7 +30,7 @@ fn path() -> Option<PathBuf> {
 
 impl Settings {
     pub fn load() -> Settings {
-        let mut s = Settings { quant_div: 4, velocity: 100, show_keys: true, show_scope: true, ..Default::default() };
+        let mut s = Settings { quant_div: 4, velocity: 100, show_keys: true, show_scope: true, big_keys: crate::platform::touch_first(), ..Default::default() };
         let Some(p) = path() else { return s };
         let Ok(text) = std::fs::read_to_string(p) else { return s };
         let map: BTreeMap<&str, &str> = text.lines().filter_map(|l| l.split_once('=')).map(|(k, v)| (k.trim(), v.trim())).collect();
@@ -65,6 +67,9 @@ impl Settings {
         if let Some(v) = get("show_scope") {
             s.show_scope = v == "1";
         }
+        if let Some(v) = get("big_keys") {
+            s.big_keys = v == "1";
+        }
         if let Some(v) = get("tutorials") {
             s.tutorials_done = v.split('|').filter(|x| !x.is_empty()).map(str::to_string).collect();
         }
@@ -83,7 +88,7 @@ impl Settings {
             let _ = std::fs::create_dir_all(dir);
         }
         let text = format!(
-            "midi_port={}\nquant_div={}\nquant_triplet={}\nmetronome={}\nvelocity={}\noctave={}\nsoundfont={}\nlast_file={}\nui_scale={}\nrecent={}\nshow_keys={}\nshow_scope={}\ntutorials={}\n",
+            "midi_port={}\nquant_div={}\nquant_triplet={}\nmetronome={}\nvelocity={}\noctave={}\nsoundfont={}\nlast_file={}\nui_scale={}\nrecent={}\nshow_keys={}\nshow_scope={}\nbig_keys={}\ntutorials={}\n",
             self.midi_port,
             self.quant_div,
             self.quant_triplet as u8,
@@ -96,6 +101,7 @@ impl Settings {
             self.recent.join("|"),
             self.show_keys as u8,
             self.show_scope as u8,
+            self.big_keys as u8,
             self.tutorials_done.join("|")
         );
         let _ = std::fs::write(p, text);
