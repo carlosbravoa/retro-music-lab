@@ -30,6 +30,20 @@ and delete items as they land.
   larger chevron, and give the header the touch row height (40 pt or so)
   with the ✕ the same size. Same treatment for any later accordion section.
 
+- **One-tap undo and redo.** On the tablet undo means opening the Edit menu
+  and finding the item; put ↶ ↷ buttons in the transport (touch builds at
+  least, desktop too if the bar has room at 1280), disabled when there is
+  nothing to undo, with the step's label as hover text.
+- **Undo, redo and rewind move the view to where it happened.** After an
+  undo or redo the roll and grid should scroll so the changed notes are on
+  screen, and select the track they are on. `Document::undo` returns only
+  the label today (`crates/engine/src/document.rs`); have the undo stack
+  record the affected track and tick range (compare the songs before and
+  after, or store it with the edit) and return it, then scroll to it the
+  way Follow does. Likewise ◀◀ (to start) and any seek should bring the
+  playhead into view even when Follow is off: the bar moves but the roll
+  stays where it was, which looks like nothing happened.
+
 ## Engine
 
 - **Limiter at the rack output.** Chip units sum linearly and the sequencer
