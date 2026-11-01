@@ -643,12 +643,15 @@ impl App {
                     // takes what the bar leaves (at 1280 wide the undo buttons
                     // use most of the room it had), so it never overlaps Follow
                     let rec_w = if self.recording { 34.0 } else { 0.0 };
-                    let meter_w = (ui.available_width() - rec_w - 8.0).clamp(24.0, 90.0);
-                    let (r, p) = ui.allocate_painter(Vec2::new(meter_w, 10.0), Sense::hover());
-                    p.rect_filled(r.rect, CornerRadius::same(3), theme::BG);
-                    let w = r.rect.width() * peak.min(1.0);
-                    let c = if peak > 0.95 { REC } else if peak > 0.7 { ACCENT } else { theme::OK };
-                    p.rect_filled(Rect::from_min_size(r.rect.min, Vec2::new(w, r.rect.height())), CornerRadius::same(3), c);
+                    // (left out when even 20 points are not there)
+                    let meter_w = (ui.available_width() - rec_w - 8.0).min(90.0);
+                    if meter_w >= 20.0 {
+                        let (r, p) = ui.allocate_painter(Vec2::new(meter_w, 10.0), Sense::hover());
+                        p.rect_filled(r.rect, CornerRadius::same(3), theme::BG);
+                        let w = r.rect.width() * peak.min(1.0);
+                        let c = if peak > 0.95 { REC } else if peak > 0.7 { ACCENT } else { theme::OK };
+                        p.rect_filled(Rect::from_min_size(r.rect.min, Vec2::new(w, r.rect.height())), CornerRadius::same(3), c);
+                    }
                     if self.recording {
                         ui.label(RichText::new("REC").color(REC).strong());
                     }
@@ -747,21 +750,20 @@ impl App {
         self.pad_hits.clear();
         self.pads.follow_track(self.selected_is_percussion());
         if self.uist.show_pads {
-            // header row, the spacing under it and the panel frame's margins
-            let chrome = crate::pads_ui::header_height() + ctx.style().spacing.item_spacing.y + egui::Frame::side_top_panel(&ctx.style()).total_margin().sum().y;
-            if self.uist.pads_open {
-                // the top edge drags to resize; the pads scale to the height
-                let min_h = crate::pads_ui::MIN_HEIGHT + chrome;
-                let max_h = (ctx.content_rect().height() * 0.6).max(min_h);
-                egui::TopBottomPanel::bottom("pads").resizable(true).default_height(crate::pads_ui::height() + chrome).height_range(min_h..=max_h).show(ctx, |ui| {
-                    crate::pads_ui::header(ui, self);
-                    crate::pads_ui::pads_panel(ui, self);
-                });
-            } else {
-                egui::TopBottomPanel::bottom("pads_closed").resizable(false).exact_height(chrome - ctx.style().spacing.item_spacing.y).show(ctx, |ui| {
-                    crate::pads_ui::header(ui, self);
-                });
-            }
+            let (mut open, mut show) = (self.uist.pads_open, self.uist.show_pads);
+            let bank = self.pads.current().name.clone();
+            let was_open = open;
+            crate::dock::section(ctx, "pads", "Pads", &mut open, &mut show, crate::pads_ui::height(), crate::pads_ui::MIN_HEIGHT, |ui, part| match part {
+                crate::dock::Part::Header => {
+                    if !was_open {
+                        ui.add(egui::Label::new(RichText::new(format!("· {bank} bank")).color(TEXT_DIM)).selectable(false));
+                    }
+                }
+                // the pads scale to the height the panel gets
+                crate::dock::Part::Body => crate::pads_ui::pads_panel(ui, self),
+            });
+            self.uist.pads_open = open;
+            self.uist.show_pads = show;
         }
 
         // ---------------------------------------------------------- side panels

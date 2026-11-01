@@ -20,6 +20,7 @@ mod library;
 mod midi;
 mod midi_in;
 mod pads;
+mod dock;
 mod pads_ui;
 mod platform;
 mod settings;

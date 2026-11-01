@@ -1,5 +1,6 @@
 //! The on-screen pads panel (View > Pads): a bank selector, a 4x4 grid laid
-//! out like the numeric keypad, and the sound menu of each pad. The mouse
+//! out like the numeric keypad, and the sound menu of each pad (the header
+//! and the resizable panel are a `dock::section`). The mouse
 //! plays a pad while pressed; fingers are handled by `App::finger` through
 //! [`App::pad_hits`] so several pads can sound at once. Right-click a pad,
 //! or turn on Edit (the touch answer) and tap it, to assign a sound.
@@ -26,36 +27,6 @@ pub fn height() -> f32 {
 
 /// Smallest grid height the panel can be dragged to.
 pub const MIN_HEIGHT: f32 = 32.0 * 4.0 + GAP * 3.0 + 2.0;
-
-/// Height of the panel header (collapse chevron, title, hide button): one
-/// interact row, so the content height is the same every frame (an egui
-/// panel takes the height of its content, so any excess would make it grow).
-pub fn header_height() -> f32 {
-    if crate::platform::touch_first() { 30.0 } else { 22.0 }
-}
-
-/// The header line of the pads panel: `▾ Pads` collapses the panel to this
-/// line and `▸ Pads` opens it again; `✕` hides it (View > Pads brings it
-/// back). Lets the pads give their room to the roll when they are not needed.
-pub fn header(ui: &mut egui::Ui, app: &mut App) {
-    let h = header_height();
-    let touch = crate::platform::touch_first();
-    ui.horizontal(|ui| {
-        ui.spacing_mut().button_padding.y = 1.0;
-        let open = app.uist.pads_open;
-        let bank = app.pads.current().name.clone();
-        let title = if open { "▾ Pads".to_string() } else { format!("▸ Pads · {bank} bank") };
-        let tip = if open { "Collapse the pads to this line (drag the panel's top edge to resize them)" } else if touch { "Tap to open the pads" } else { "Open the pads" };
-        if ui.add(egui::Button::new(RichText::new(title).strong()).frame(false).min_size(Vec2::new(0.0, h))).on_hover_text(tip).clicked() {
-            app.uist.pads_open = !open;
-        }
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui.add(egui::Button::new(RichText::new("✕").small().color(TEXT_DIM)).frame(false).min_size(Vec2::new(h, h))).on_hover_text("Hide the pads (View > Pads shows them again)").clicked() {
-                app.uist.show_pads = false;
-            }
-        });
-    });
-}
 
 pub fn pads_panel(ui: &mut egui::Ui, app: &mut App) {
     let touch = crate::platform::touch_first();
