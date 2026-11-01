@@ -569,19 +569,6 @@ impl App {
                     self.doc.edit("set key", |s| s.key = if k.is_empty() { None } else { Some(k) });
                 }
                 ui.separator();
-                // PC keyboard / piano octave and velocity
-                let h = if crate::platform::touch_first() { 30.0 } else { 0.0 };
-                ui.label(RichText::new("Oct").color(TEXT_DIM));
-                if ui.add(egui::Button::new("-").min_size(Vec2::new(if h > 0.0 { 30.0 } else { 0.0 }, h))).on_hover_text("Octave down (PageDown)").clicked() {
-                    self.shift_octave(-1);
-                }
-                ui.label(RichText::new(format!("{:+}", self.keymap.octave)).monospace());
-                if ui.add(egui::Button::new("+").min_size(Vec2::new(if h > 0.0 { 30.0 } else { 0.0 }, h))).on_hover_text("Octave up (PageUp)").clicked() {
-                    self.shift_octave(1);
-                }
-                ui.label(RichText::new("Vel").color(TEXT_DIM));
-                ui.add(egui::DragValue::new(&mut self.keymap.velocity).range(1..=127).speed(0.5)).on_hover_text("Velocity of played and added notes (F2 / F3)");
-                ui.separator();
                 egui::ComboBox::from_id_salt("quant").selected_text(format!("Grid {}", self.quant.label())).show_ui(ui, |ui| {
                     for (q, l) in Quant::CHOICES {
                         ui.selectable_value(&mut self.quant, q, l);
@@ -656,6 +643,16 @@ impl App {
                                 }
                             }
                         }
+                    }
+                    // keyboard / on-screen piano velocity and octave (right-to-left: vel sits right of oct)
+                    let h = if crate::platform::touch_first() { 26.0 } else { 0.0 };
+                    ui.add(egui::DragValue::new(&mut self.keymap.velocity).range(1..=127).speed(0.5).prefix("vel ")).on_hover_text("Velocity of played and added notes (F2 / F3)");
+                    if ui.add(egui::Button::new(RichText::new("+").small()).min_size(Vec2::new(h, h))).on_hover_text("Octave up (PageUp)").clicked() {
+                        self.shift_octave(1);
+                    }
+                    ui.label(RichText::new(format!("oct {:+}", self.keymap.octave)).small().color(TEXT_DIM));
+                    if ui.add(egui::Button::new(RichText::new("-").small()).min_size(Vec2::new(h, h))).on_hover_text("Octave down (PageDown)").clicked() {
+                        self.shift_octave(-1);
                     }
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                         let (text, is_hint) = self.status_text();
@@ -1247,7 +1244,7 @@ impl App {
                         ("Ctrl+Z / Ctrl+Y", "undo / redo"),
                         ("Edit > History", "jump back or forward several steps at once"),
                         ("Follow (transport)", "scroll the roll with the playhead; play turns it back on after you scroll"),
-                        ("Oct - + / Vel (transport)", "octave and velocity of the keyboard and on-screen piano"),
+                        ("oct - + / vel (status bar)", "octave and velocity of the keyboard and on-screen piano"),
                         ("Ctrl+S", "save"),
                         ("Wheel / Shift+wheel / Ctrl+wheel", "roll: scroll pitch / scroll time / zoom"),
                         ("Ctrl+= / Ctrl+- / Ctrl+0", "UI scale"),

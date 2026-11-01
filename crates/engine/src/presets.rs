@@ -9,9 +9,7 @@ fn instrument(id: u32, name: &str, params: &[(&str, &str)]) -> Instrument {
 
 /// Lead, bass and drum instruments for a chip (or GM), with empty tracks.
 pub fn new_song(preset: &str) -> Song {
-    let mut song = Song::default();
-    song.preset = preset.to_string();
-    song.key = Some("A minor".into());
+    let mut song = Song { preset: preset.to_string(), key: Some("A minor".into()), ..Default::default() };
     if preset == "gm" {
         song.tracks.push(Track::new("Lead", 0, 80));
         song.tracks.push(Track::new("Bass", 1, 38));
