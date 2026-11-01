@@ -559,6 +559,15 @@ impl App {
                 if rec.on_hover_text("Record the keyboard into the selected track after a 1-bar count-in (Ctrl+R). With Loop on, every pass adds notes").clicked() {
                     self.toggle_record();
                 }
+                // one-tap undo / redo (the Edit menu is two taps away on a tablet)
+                let undo_tip = self.doc.undo_labels().next().map(|l| format!("Undo {l}")).unwrap_or_else(|| "Nothing to undo".to_string());
+                if ui.add_enabled(self.doc.can_undo(), egui::Button::new(big("↶")).min_size(Vec2::new(34.0, 30.0))).on_hover_text(undo_tip).on_disabled_hover_text("Nothing to undo").clicked() {
+                    self.undo_steps(1);
+                }
+                let redo_tip = self.doc.redo_labels().next().map(|l| format!("Redo {l}")).unwrap_or_else(|| "Nothing to redo".to_string());
+                if ui.add_enabled(self.doc.can_redo(), egui::Button::new(big("↷")).min_size(Vec2::new(34.0, 30.0))).on_hover_text(redo_tip).on_disabled_hover_text("Nothing to redo").clicked() {
+                    self.redo_steps(1);
+                }
                 let mut lp = self.looping;
                 if ui.add(egui::Button::selectable(lp, RichText::new("⟲ Loop")).min_size(Vec2::new(0.0, 30.0))).on_hover_text("Ctrl+L").clicked() {
                     lp = !lp;
@@ -631,7 +640,11 @@ impl App {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     // peak meter
                     let peak = self.handle.status.peak.load(Ordering::Relaxed) as f32 / 1000.0;
-                    let (r, p) = ui.allocate_painter(Vec2::new(90.0, 10.0), Sense::hover());
+                    // takes what the bar leaves (at 1280 wide the undo buttons
+                    // use most of the room it had), so it never overlaps Follow
+                    let rec_w = if self.recording { 34.0 } else { 0.0 };
+                    let meter_w = (ui.available_width() - rec_w - 8.0).clamp(24.0, 90.0);
+                    let (r, p) = ui.allocate_painter(Vec2::new(meter_w, 10.0), Sense::hover());
                     p.rect_filled(r.rect, CornerRadius::same(3), theme::BG);
                     let w = r.rect.width() * peak.min(1.0);
                     let c = if peak > 0.95 { REC } else if peak > 0.7 { ACCENT } else { theme::OK };
@@ -1387,7 +1400,7 @@ impl App {
                             ("Ctrl+V", "paste at the start of the playhead's bar (grid: at the cursor)"),
                             ("Ctrl+Shift+V", "paste after the last note of the track"),
                             ("Right-click empty roll", "Paste here / Select all in this bar"),
-                            ("Ctrl+Z / Ctrl+Y", "undo / redo"),
+                            ("Ctrl+Z / Ctrl+Y", "undo / redo (also ↶ ↷ in the transport)"),
                             ("Edit > History", "jump back or forward several steps at once"),
                             ("Follow (transport)", "scroll the roll with the playhead; play turns it back on after you scroll"),
                             ("oct - + / vel (status bar)", "octave and velocity of the keyboard and on-screen piano"),

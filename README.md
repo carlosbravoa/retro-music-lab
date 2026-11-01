@@ -25,7 +25,8 @@ to standard MIDI. Full scope and milestones: `SCOPE.md`.
 - Piano roll with mouse editing (click adds, drag moves, edge resizes, drag a
   box on empty space to select, Delete), copy / cut / paste of notes (also as
   `.score` lines on the system clipboard), scale rows shaded in the song key,
-  undo history (Edit > History), context hints in the status bar, tracker
+  one-tap undo / redo buttons (↶ ↷ in the transport) and an undo history
+  (Edit > History), context hints in the status bar, tracker
   grid view (Tab), live recording over the loop with count-in and grid
   quantize (Ctrl+R), scale lock and chord mode on the PC keyboard.
 - Assist panel: drum patterns per style and a Fill button, chord progression
@@ -158,7 +159,8 @@ step-records at the playhead. Ctrl+Shift+L loops the selected bars.
 
 Keys (F1 in the app lists them): Space play/stop · Home to start · Ctrl+R record · Ctrl+L loop ·
 Ctrl+M metronome · Ctrl+K scale lock · Ctrl+H chord mode · Tab roll/grid ·
-Ctrl+S save · Ctrl+O open · Ctrl+Z / Ctrl+Y undo/redo · Ctrl+A select all ·
+Ctrl+S save · Ctrl+O open · Ctrl+Z / Ctrl+Y undo/redo (or ↶ ↷ in the
+transport) · Ctrl+A select all ·
 Ctrl+C / Ctrl+X / Ctrl+V copy, cut, paste (at the playhead's bar) ·
 Ctrl+Shift+V paste after the track's last note · Ctrl+D duplicate selection ·
 Delete remove selection · F2/F3 velocity · PageUp/PageDown octave (also oct
