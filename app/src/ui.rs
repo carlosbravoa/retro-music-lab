@@ -1159,6 +1159,8 @@ impl App {
                         ("Tab", "piano roll / pattern grid"),
                         ("Click", "roll: add a note on the selected track"),
                         ("Drag / edge drag", "roll: move / resize selected notes"),
+                        ("Drag on empty space", "roll: box-select notes (Shift adds, Ctrl toggles; touch: Select toggle in the header)"),
+                        ("Alt+drag / middle-drag", "roll: pan"),
                         ("Right-click", "roll: note menu (delete, arpeggio, slide, duty, vibrato)"),
                         ("Ctrl+E", "step record: keys write at the playhead and advance"),
                         ("Ctrl+Shift+L", "loop the bars of the selection"),
@@ -1171,7 +1173,7 @@ impl App {
                         ("Ctrl+S", "save"),
                         ("Wheel / Shift+wheel / Ctrl+wheel", "roll: scroll pitch / scroll time / zoom"),
                         ("Ctrl+= / Ctrl+- / Ctrl+0", "UI scale"),
-                        ("Esc", "all notes off"),
+                        ("Esc", "all notes off; with no key held, clears the selection"),
                         ("F1", "this window"),
                     ] {
                         ui.label(RichText::new(k).monospace().color(ACCENT));

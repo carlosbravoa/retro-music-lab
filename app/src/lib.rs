@@ -851,7 +851,14 @@ impl App {
         match keycode {
             Some(Keycode::Space) => return self.toggle_play(),
             Some(Keycode::Home) => return self.handle.send(Command::Seek(0)),
-            Some(Keycode::Escape) => return self.handle.send(Command::Panic),
+            Some(Keycode::Escape) => {
+                // all notes off; with nothing held, also drop the roll selection
+                self.handle.send(Command::Panic);
+                if self.held.is_empty() {
+                    self.roll.selection.clear();
+                }
+                return;
+            }
             Some(Keycode::Tab) => {
                 self.view = if self.view == View::Roll { View::Grid } else { View::Roll };
                 self.grid.scroll_to_cursor = true;

@@ -1,6 +1,9 @@
 //! Piano roll: time on X (ticks), pitch on Y. Mouse: click empty space adds a
 //! note on the selected track, click a note selects it (Shift adds), drag
-//! moves, drag the right edge resizes, click the bar header seeks.
+//! moves, drag the right edge resizes, click the bar header seeks. Drag on
+//! empty space draws a selection box (Shift adds, Ctrl toggles); middle-drag
+//! or Alt+drag pans. On a touch screen one finger on empty space pans unless
+//! the Select toggle in the header is on, which makes it draw the box.
 
 use egui::{Align2, Color32, CornerRadius, FontId, Pos2, Rect, Sense, Stroke, Vec2};
 use score::{Note, Song, Tick, PPQ};
@@ -23,6 +26,9 @@ pub struct RollView {
     ctx_empty: Option<Tick>,
     /// The app has a clip to paste; set by the caller every frame.
     pub can_paste: bool,
+    /// Drag on empty space draws a selection box (the header's Select toggle).
+    /// Always the case with a mouse; on a touch screen it replaces panning.
+    pub select_mode: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -30,19 +36,36 @@ enum DragKind {
     Pan,
     Move,
     Resize,
+    /// Selection box; how it combines with the current selection.
+    Marquee(Combine),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Combine {
+    Replace,
+    Add,
+    Toggle,
 }
 
 #[derive(Clone, Copy)]
 struct Drag {
     kind: DragKind,
     origin: Pos2,
+    /// Pointer now (selection box corner).
+    cur: Pos2,
     dt: i64,
     dp: i32,
 }
 
+/// Indices of the notes that overlap ticks `t0..t1` (any overlap) with a pitch
+/// in `p_lo..=p_hi`.
+pub fn notes_in_rect(notes: &[Note], t0: Tick, t1: Tick, p_lo: u8, p_hi: u8) -> Vec<usize> {
+    notes.iter().enumerate().filter(|(_, n)| n.start < t1 && n.end().max(n.start + 1) > t0 && n.pitch >= p_lo && n.pitch <= p_hi).map(|(i, _)| i).collect()
+}
+
 impl Default for RollView {
     fn default() -> Self {
-        RollView { px_per_beat: 48.0, row_h: 10.0, scroll_x: 0.0, scroll_pitch: 84.0, follow: true, selection: HashSet::new(), loop_range: None, drag: None, ctx_note: None, ctx_empty: None, can_paste: false }
+        RollView { px_per_beat: 48.0, row_h: 10.0, scroll_x: 0.0, scroll_pitch: 84.0, follow: true, selection: HashSet::new(), loop_range: None, drag: None, ctx_note: None, ctx_empty: None, can_paste: false, select_mode: false }
     }
 }
 
@@ -94,6 +117,7 @@ impl RollView {
 
         // input: scroll / zoom
         let (scroll, zoom, ctrl, shift) = ui.input(|i| (i.smooth_scroll_delta, i.zoom_delta(), i.modifiers.ctrl, i.modifiers.shift));
+        let (alt, middle) = ui.input(|i| (i.modifiers.alt, i.pointer.middle_down()));
         if resp.hovered() {
             if ctrl && scroll.y != 0.0 {
                 self.px_per_beat = (self.px_per_beat * (1.0 + scroll.y * 0.01)).clamp(8.0, 400.0);
@@ -160,16 +184,20 @@ impl RollView {
         // --- mouse: drag
         if resp.drag_started() && !vel_drag {
             if let Some(pos) = resp.interact_pointer_pos() {
-                if pos.x < grid.min.x || pos.y < grid.min.y {
-                    self.drag = Some(Drag { kind: DragKind::Pan, origin: pos, dt: 0, dp: 0 });
+                let drag = |kind| Some(Drag { kind, origin: pos, cur: pos, dt: 0, dp: 0 });
+                if pos.x < grid.min.x || pos.y < grid.min.y || middle || alt {
+                    self.drag = drag(DragKind::Pan);
                 } else if let Some((i, edge)) = note_at(pos) {
                     if !self.selection.contains(&i) {
                         self.selection.clear();
                         self.selection.insert(i);
                     }
-                    self.drag = Some(Drag { kind: if edge { DragKind::Resize } else { DragKind::Move }, origin: pos, dt: 0, dp: 0 });
+                    self.drag = drag(if edge { DragKind::Resize } else { DragKind::Move });
+                } else if track.is_some() && (self.select_mode || !crate::platform::touch_first()) {
+                    let how = if shift { Combine::Add } else if ctrl { Combine::Toggle } else { Combine::Replace };
+                    self.drag = drag(DragKind::Marquee(how));
                 } else {
-                    self.drag = Some(Drag { kind: DragKind::Pan, origin: pos, dt: 0, dp: 0 });
+                    self.drag = drag(DragKind::Pan);
                 }
             }
         }
@@ -182,6 +210,11 @@ impl RollView {
                         self.scroll_pitch = (self.scroll_pitch + delta.y / self.row_h).clamp(12.0, 127.0);
                         if delta.x != 0.0 {
                             self.follow = false;
+                        }
+                    }
+                    DragKind::Marquee(_) => {
+                        if let Some(pos) = resp.interact_pointer_pos() {
+                            d.cur = pos;
                         }
                     }
                     DragKind::Move | DragKind::Resize => {
@@ -199,6 +232,24 @@ impl RollView {
                 match d.kind {
                     DragKind::Move if d.dt != 0 || d.dp != 0 => action = RollAction::MoveSelected { dt: d.dt, dp: d.dp },
                     DragKind::Resize if d.dt != 0 => action = RollAction::ResizeSelected { ddur: d.dt },
+                    DragKind::Marquee(how) => {
+                        if let Some(tr) = track {
+                            let (x0, x1) = (d.origin.x.min(d.cur.x), d.origin.x.max(d.cur.x));
+                            let (y0, y1) = (d.origin.y.min(d.cur.y).max(grid.min.y), d.origin.y.max(d.cur.y).min(grid.max.y - 0.5));
+                            let hits = notes_in_rect(&tr.notes, tick_at(x0) as Tick, tick_at(x1).ceil() as Tick, pitch_at(y1), pitch_at(y0));
+                            match how {
+                                Combine::Replace => self.selection = hits.into_iter().collect(),
+                                Combine::Add => self.selection.extend(hits),
+                                Combine::Toggle => {
+                                    for i in hits {
+                                        if !self.selection.remove(&i) {
+                                            self.selection.insert(i);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -510,7 +561,7 @@ impl RollView {
                     (true, Some(d)) => match d.kind {
                         DragKind::Move => Some((d.dt, d.dp, false)),
                         DragKind::Resize => Some((d.dt, 0, true)),
-                        DragKind::Pan => None,
+                        DragKind::Pan | DragKind::Marquee(_) => None,
                     },
                     _ => None,
                 };
@@ -563,11 +614,53 @@ impl RollView {
             }
         }
 
+        // selection box
+        if let Some(d) = self.drag.filter(|d| matches!(d.kind, DragKind::Marquee(_))) {
+            let r = Rect::from_two_pos(d.origin, d.cur).intersect(grid);
+            if r.width() > 0.0 || r.height() > 0.0 {
+                painter.rect_filled(r, CornerRadius::ZERO, crate::theme::faint(crate::theme::ACCENT, 40));
+                painter.rect_stroke(r, CornerRadius::ZERO, Stroke::new(1.0_f32, crate::theme::ACCENT), egui::StrokeKind::Inside);
+            }
+        }
+
         // playhead
         let px = x_of(playhead as f32);
         if px >= grid.min.x && px <= grid.max.x {
             painter.line_segment([Pos2::new(px, rect.min.y), Pos2::new(px, rect.max.y)], Stroke::new(2.0_f32, Color32::from_rgb(255, 80, 80)));
         }
+
+        // Select toggle at the right end of the bar header
+        let touch = crate::platform::touch_first();
+        let bw = if touch { 64.0 } else { 52.0 };
+        let brect = Rect::from_min_size(Pos2::new(rect.max.x - bw - 2.0, rect.min.y + 1.0), Vec2::new(bw, HEADER_H - 2.0));
+        let tip = if touch { "On: dragging a finger on empty space draws a selection box instead of scrolling" } else { "Dragging on empty space always draws a selection box with a mouse (Shift adds, Ctrl toggles); Alt+drag or middle-drag pans" };
+        let b = egui::Button::selectable(self.select_mode, egui::RichText::new("⬚ Select").size(11.0));
+        if ui.put(brect, b).on_hover_text(tip).clicked() {
+            self.select_mode = !self.select_mode;
+        }
         action
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn notes_in_rect_overlap_and_pitch_bounds() {
+        let notes = vec![
+            Note::new(0, 100, 60, 100),   // ends at 100: touches t0=100 only at the edge -> out
+            Note::new(50, 100, 62, 100),  // 50..150 overlaps 100..200
+            Note::new(190, 50, 64, 100),  // starts inside
+            Note::new(200, 10, 62, 100),  // starts at t1 -> out
+            Note::new(120, 10, 59, 100),  // below the pitch range
+            Note::new(120, 10, 65, 100),  // above
+            Note::new(120, 10, 61, 100),  // inside
+        ];
+        assert_eq!(notes_in_rect(&notes, 100, 200, 61, 64), vec![1, 2, 6]);
+        // pitch bounds are inclusive at both ends
+        assert_eq!(notes_in_rect(&notes, 100, 200, 59, 65), vec![1, 2, 4, 5, 6]);
+        assert!(notes_in_rect(&notes, 1000, 2000, 0, 127).is_empty());
+        assert_eq!(notes_in_rect(&notes, 0, 1, 60, 60), vec![0]);
     }
 }

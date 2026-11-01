@@ -99,3 +99,17 @@ fn grid_copy_and_paste_use_the_cursor() {
     assert_eq!(t.notes[0].start, 3 * step);
     assert_eq!(t.notes[0].pitch, 60);
 }
+
+#[test]
+fn escape_clears_the_selection_when_nothing_is_held() {
+    use sdl2::keyboard::{Keycode, Mod, Scancode};
+    let mut app = app("nes");
+    with_notes(&mut app);
+    app.roll.selection = [0, 1].into_iter().collect();
+    app.note_down(Scancode::Q);
+    app.key_down(Scancode::Escape, Some(Keycode::Escape), Mod::NOMOD, false);
+    assert_eq!(app.roll.selection.len(), 2, "a held key keeps the selection");
+    app.note_up(Scancode::Q);
+    app.key_down(Scancode::Escape, Some(Keycode::Escape), Mod::NOMOD, false);
+    assert!(app.roll.selection.is_empty());
+}
