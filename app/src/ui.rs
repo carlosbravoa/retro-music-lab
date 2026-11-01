@@ -230,6 +230,7 @@ impl App {
         if let Some(text) = self.clipboard_out.take() {
             ctx.copy_text(text);
         }
+        self.poll_midi_in();
         self.poll_audition();
         self.poll_autosave();
         self.poll_tutorial();
@@ -646,6 +647,17 @@ impl App {
                     }
                     // keyboard / on-screen piano velocity and octave (right-to-left: vel sits right of oct)
                     let h = if crate::platform::touch_first() { 26.0 } else { 0.0 };
+                    if !self.midi_in.is_empty() {
+                        // MIDI activity: lit for a moment after each message
+                        let lit = self.midi_in_activity.map(|t| t.elapsed().as_millis() < 120).unwrap_or(false);
+                        let (r, p) = ui.allocate_painter(Vec2::new(12.0, 12.0), Sense::hover());
+                        p.circle_filled(r.rect.center(), 4.0, if lit { ACCENT } else { Color32::from_gray(70) });
+                        let names: Vec<&str> = self.midi_in.iter().map(|m| m.name.as_str()).collect();
+                        r.on_hover_text(format!("MIDI in: {}", names.join(", ")));
+                        if lit {
+                            ctx.request_repaint_after(std::time::Duration::from_millis(130));
+                        }
+                    }
                     ui.add(egui::DragValue::new(&mut self.keymap.velocity).range(1..=127).speed(0.5).prefix("vel ")).on_hover_text("Velocity of played and added notes (F2 / F3)");
                     if ui.add(egui::Button::new(RichText::new("+").small()).min_size(Vec2::new(h, h))).on_hover_text("Octave up (PageUp)").clicked() {
                         self.shift_octave(1);
@@ -1131,6 +1143,48 @@ impl App {
         }
         if let Some(p) = &self.doc.path {
             ui.label(RichText::new(p.display().to_string()).small().color(TEXT_DIM));
+        }
+
+        theme::section(ui, "Input");
+        ui.horizontal(|ui| {
+            ui.label("MIDI in");
+            let chosen = self.midi_in.iter().find(|m| !m.is_virtual).map(|m| m.name.clone());
+            let choice = self.midi_in_choice.clone();
+            let ports = self.midi_in_ports.clone();
+            let mut action: Option<String> = None;
+            let shown = match (&chosen, choice.as_str()) {
+                (_, "all") => "all inputs".to_string(),
+                (Some(n), _) => n.clone(),
+                (None, "") => "none".to_string(),
+                (None, c) => format!("{c} (not found)"),
+            };
+            egui::ComboBox::from_id_salt("midi_in_port").selected_text(shown).width(200.0).show_ui(ui, |ui| {
+                if ui.selectable_label(choice.is_empty(), "none").clicked() {
+                    action = Some(String::new());
+                }
+                if ui.selectable_label(choice == "all", "all inputs").clicked() {
+                    action = Some("all".into());
+                }
+                for p in &ports {
+                    if ui.selectable_label(chosen.as_deref() == Some(p.as_str()), p).clicked() {
+                        action = Some(p.clone());
+                    }
+                }
+            });
+            if ui.small_button("⟳").on_hover_text("Rescan ports").clicked() {
+                self.midi_in_ports = crate::midi::list_input_ports();
+            }
+            match action {
+                Some(p) if p.is_empty() => self.close_midi_in(),
+                Some(p) => self.open_midi_in(&p),
+                None => {}
+            }
+        });
+        ui.checkbox(&mut self.midi_ch10_drums, "Channel 10 plays the drum track").on_hover_text("Notes on MIDI channel 10 (the General MIDI drum channel) play and record into the song's drum track, whatever track is selected");
+        if self.midi_in.iter().any(|m| m.is_virtual) {
+            ui.label(RichText::new(format!("Virtual port \"{}\" is open", crate::midi::VIRTUAL_IN)).small().color(TEXT_DIM));
+        } else if let Some(e) = &self.midi_virtual_err {
+            ui.label(RichText::new(format!("Virtual port: {e}")).small().color(TEXT_DIM));
         }
 
         theme::section(ui, "Output");

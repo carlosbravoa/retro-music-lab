@@ -64,11 +64,13 @@ pub enum View {
     Grid,
 }
 
-/// What is holding a note down: a PC key or a finger on the on-screen piano.
+/// What is holding a note down: a PC key, a finger on the on-screen piano or
+/// a key of a MIDI controller (by key number; channels are not told apart).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum HeldKey {
     Key(Scancode),
     Finger(i64),
+    Midi(u8),
 }
 
 /// Quantize grid: divisions per beat, optionally triplet.
@@ -146,6 +148,22 @@ pub struct App {
     pub rescale: bool,
     pub midi_out: Option<midi::MidiOut>,
     pub midi_ports: Vec<String>,
+    /// Open MIDI inputs: the virtual "Chipsmith in" port and the chosen device(s).
+    pub midi_in: Vec<midi::MidiIn>,
+    /// Shared ring the inputs push into (None until [`App::init_midi_in`]).
+    pub midi_in_sink: Option<std::sync::Arc<midi::MidiInSink>>,
+    pub midi_in_rx: Option<rtrb::Consumer<midi::MidiInMsg>>,
+    pub midi_in_ports: Vec<String>,
+    /// The input the user chose: "" none, "all", or a port name.
+    pub midi_in_choice: String,
+    /// Why the virtual input port could not be created, if it could not.
+    pub midi_virtual_err: Option<String>,
+    /// When the last MIDI message arrived (status bar indicator).
+    pub midi_in_activity: Option<Instant>,
+    /// MIDI channel 10 plays the drum track (Song tab checkbox).
+    pub midi_ch10_drums: bool,
+    /// CHIPSMITH_MIDI_LOG is set: print every MIDI message to stderr.
+    pub midi_log: bool,
     pub gm_to_midi: bool,
     /// Last event message; read it, but write it with [`App::set_status`].
     pub status_line: String,
@@ -201,6 +219,15 @@ impl App {
             rescale: false,
             midi_out: None,
             midi_ports: Vec::new(),
+            midi_in: Vec::new(),
+            midi_in_sink: None,
+            midi_in_rx: None,
+            midi_in_ports: Vec::new(),
+            midi_in_choice: String::new(),
+            midi_virtual_err: None,
+            midi_in_activity: None,
+            midi_ch10_drums: true,
+            midi_log: std::env::var_os("CHIPSMITH_MIDI_LOG").is_some(),
             gm_to_midi: false,
             status_line: if platform::touch_first() { "New or Demo to start, or open a .score/.mid. Tap the piano to play, ● records.".into() } else { "New or Demo to start, or open a .score/.mid. Space plays, Z-/ and Q-] play notes, Ctrl+R records.".into() },
             status_set_at: Instant::now(),
@@ -232,8 +259,12 @@ impl App {
         self.uist.big_keys = s.big_keys;
         self.uist.key_rows = s.key_rows;
         self.uist.hints = s.hints;
+        self.midi_ch10_drums = s.midi_ch10_drums;
         if !s.midi_port.is_empty() {
             self.open_midi_port(&s.midi_port);
+        }
+        if !s.midi_in_port.is_empty() {
+            self.open_midi_in(&s.midi_in_port);
         }
     }
 
@@ -252,6 +283,8 @@ impl App {
         self.settings.velocity = self.keymap.velocity;
         self.settings.octave = self.keymap.octave;
         self.settings.midi_port = self.midi_out.as_ref().map(|m| m.name.clone()).unwrap_or_default();
+        self.settings.midi_in_port = self.midi_in_choice.clone();
+        self.settings.midi_ch10_drums = self.midi_ch10_drums;
         self.settings.last_file = self.doc.path.as_ref().map(|p| p.display().to_string()).unwrap_or_default();
         self.settings.show_keys = self.uist.show_keys;
         self.settings.show_scope = self.uist.show_scope;
@@ -282,6 +315,97 @@ impl App {
         if self.midi_out.is_some() {
             self.handle.send(Command::SetMidiOut(None));
             self.midi_out = None;
+        }
+    }
+
+    /// Create the MIDI input ring; `wake` is called (on midir's thread) after
+    /// every message so an idle main loop wakes at once. On the desktop this
+    /// also opens the virtual "Chipsmith in" port (a failure is only shown in
+    /// the Song tab).
+    pub fn init_midi_in(&mut self, wake: Box<dyn Fn() + Send + Sync>, open_virtual: bool) {
+        let (sink, rx) = midi::MidiInSink::new(1024, wake);
+        self.midi_in_rx = Some(rx);
+        self.midi_in_sink = Some(sink.clone());
+        self.midi_in_ports = midi::list_input_ports();
+        if open_virtual {
+            match midi::MidiIn::open_virtual(sink) {
+                Ok(m) => self.midi_in.push(m),
+                Err(e) => self.midi_virtual_err = Some(e.to_string()),
+            }
+        }
+    }
+
+    /// Open the MIDI input whose name contains `name` ("all" = every input),
+    /// replacing the previously chosen one; the virtual port stays open.
+    pub fn open_midi_in(&mut self, name: &str) {
+        self.close_midi_in();
+        self.midi_in_choice = name.to_string();
+        let Some(sink) = self.midi_in_sink.clone() else { return };
+        match midi::MidiIn::open(name, sink) {
+            Ok(m) => {
+                self.set_status(format!("MIDI in: {}", m.name));
+                self.midi_in.push(m);
+            }
+            Err(e) => self.set_status(format!("MIDI in: {e}")),
+        }
+    }
+
+    /// Close the chosen MIDI input (the virtual port stays open).
+    pub fn close_midi_in(&mut self) {
+        self.midi_in.retain(|m| m.is_virtual);
+        self.midi_in_choice.clear();
+        self.release_midi_keys();
+    }
+
+    /// Release every note held from a MIDI controller.
+    fn release_midi_keys(&mut self) {
+        let ids: Vec<HeldKey> = self.held.keys().copied().filter(|k| matches!(k, HeldKey::Midi(_))).collect();
+        for id in ids {
+            self.release(id);
+        }
+    }
+
+    /// Called every frame: handle the MIDI messages that arrived since the last one.
+    pub fn poll_midi_in(&mut self) {
+        let Some(rx) = &mut self.midi_in_rx else { return };
+        let mut msgs = Vec::new();
+        while let Ok(m) = rx.pop() {
+            msgs.push(m);
+        }
+        if msgs.is_empty() {
+            return;
+        }
+        self.midi_in_activity = Some(Instant::now());
+        for m in msgs {
+            self.midi_message(m);
+        }
+    }
+
+    /// One MIDI message from a controller: notes play like the keyboard.
+    pub fn midi_message(&mut self, msg: midi::MidiInMsg) {
+        let (b, n) = msg;
+        let bytes = &b[..n as usize];
+        let (status, ch) = (bytes[0] & 0xF0, bytes[0] & 0x0F);
+        if self.midi_log {
+            let kind = match status {
+                0x80 => "note-off",
+                0x90 => "note-on",
+                0xB0 => "control",
+                0xC0 => "program",
+                0xE0 => "pitch-bend",
+                _ => "other",
+            };
+            eprintln!("midi in: ch {} {kind} {bytes:02x?}", ch + 1);
+        }
+        match (status, bytes.get(1), bytes.get(2)) {
+            (0x90, Some(&key), Some(&vel)) if vel > 0 => {
+                self.tut.keys_played = true;
+                self.release(HeldKey::Midi(key));
+                let pitches = self.pitches_for_raw(key, true);
+                self.press(HeldKey::Midi(key), pitches);
+            }
+            (0x80 | 0x90, Some(&key), _) => self.release(HeldKey::Midi(key)),
+            _ => {}
         }
     }
 
@@ -1135,6 +1259,7 @@ struct Cli {
     grid: bool,
     no_mcp: bool,
     midi_out: Option<String>,
+    midi_in: Option<String>,
     midi_all: bool,
     scale: Option<f32>,
     size: (u32, u32),
@@ -1144,7 +1269,7 @@ struct Cli {
 }
 
 fn parse_cli() -> Result<Cli> {
-    let mut cli = Cli { path: None, render: None, seconds: None, screenshot: None, frames: 30, play: false, demo: None, grid: false, no_mcp: false, midi_out: None, midi_all: false, scale: None, size: (1280, 760), check: false, save: None, tutorial: None };
+    let mut cli = Cli { path: None, render: None, seconds: None, screenshot: None, frames: 30, play: false, demo: None, grid: false, no_mcp: false, midi_out: None, midi_in: None, midi_all: false, scale: None, size: (1280, 760), check: false, save: None, tutorial: None };
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -1166,9 +1291,10 @@ fn parse_cli() -> Result<Cli> {
                 cli.size = (w.parse()?, h.parse()?);
             }
             "--midi-out" => cli.midi_out = Some(args.next().context("--midi-out needs a port name substring")?),
+            "--midi-in" => cli.midi_in = Some(args.next().context("--midi-in needs a port name substring or all")?),
             "--demo" => cli.demo = Some(args.next().context("--demo needs a chip: nes|gameboy|c64|atari|gm")?),
             "-h" | "--help" => {
-                println!("chipsmith [song.score|song.mid] [--demo nes|gameboy|c64|atari|gm] [--play] [--check] [--save out.score] [--render out.wav [--seconds N]] [--grid] [--tutorial id] [--no-mcp] [--midi-out name] [--scale N] [--size WxH (UI points)] [--screenshot out.ppm [--frames N]]");
+                println!("chipsmith [song.score|song.mid] [--demo nes|gameboy|c64|atari|gm] [--play] [--check] [--save out.score] [--render out.wav [--seconds N]] [--grid] [--tutorial id] [--no-mcp] [--midi-out name] [--midi-in name|all] [--scale N] [--size WxH (UI points)] [--screenshot out.ppm [--frames N]]");
                 std::process::exit(0);
             }
             other if !other.starts_with('-') => cli.path = Some(PathBuf::from(other)),
@@ -1320,9 +1446,15 @@ pub fn run() -> Result<()> {
     app.ui_scale = pre_scale;
     app.auto_scale = auto_scale;
     app.midi_ports = midi::list_ports();
+    // MIDI input wakes the idle loop like an MCP call does
+    let midi_wake = UiWaker::new(&sdl);
+    app.init_midi_in(Box::new(move || if let Some(w) = &midi_wake { w.wake() }), !platform::ANDROID);
     app.apply_settings();
     if let Some(p) = &cli.midi_out {
         app.open_midi_port(p);
+    }
+    if let Some(p) = &cli.midi_in {
+        app.open_midi_in(p);
     }
     if cli.midi_all {
         app.gm_to_midi = true;
@@ -1350,8 +1482,7 @@ pub fn run() -> Result<()> {
         // so the agent never waits for the idle timeout.
         let (tx, rx) = std::sync::mpsc::channel::<mcp::Call>();
         let (tx_ui, rx_ui) = std::sync::mpsc::channel::<mcp::Call>();
-        // register_event is unsafe only because the type id must come from SDL
-        let wake = sdl.event().ok().and_then(|ev| unsafe { ev.register_event() }.ok().map(|ty| (ev.event_sender(), ty)));
+        let wake = UiWaker::new(&sdl);
         std::thread::Builder::new()
             .name("chipsmith-mcp-wake".into())
             .spawn(move || {
@@ -1359,8 +1490,8 @@ pub fn run() -> Result<()> {
                     if tx_ui.send(c).is_err() {
                         break;
                     }
-                    if let Some((sender, ty)) = &wake {
-                        let _ = sender.push_event(Event::User { timestamp: 0, window_id: 0, type_: *ty, code: 0, data1: std::ptr::null_mut(), data2: std::ptr::null_mut() });
+                    if let Some(w) = &wake {
+                        w.wake();
                     }
                 }
             })
@@ -1514,7 +1645,26 @@ pub fn run() -> Result<()> {
     }
     app.save_settings();
     app.close_midi_port();
+    app.midi_in.clear();
     Ok(())
+}
+
+/// Wakes the UI thread from `wait_event_timeout` by pushing an SDL user
+/// event; usable from any thread (MCP calls, MIDI input).
+struct UiWaker {
+    sender: sdl2::event::EventSender,
+    ty: u32,
+}
+
+impl UiWaker {
+    fn new(sdl: &sdl2::Sdl) -> Option<UiWaker> {
+        // register_event is unsafe only because the type id must come from SDL
+        sdl.event().ok().and_then(|ev| unsafe { ev.register_event() }.ok().map(|ty| UiWaker { sender: ev.event_sender(), ty }))
+    }
+
+    fn wake(&self) {
+        let _ = self.sender.push_event(Event::User { timestamp: 0, window_id: 0, type_: self.ty, code: 0, data1: std::ptr::null_mut(), data2: std::ptr::null_mut() });
+    }
 }
 
 /// A finger has to travel this far sideways (points) before two of them count
@@ -1616,6 +1766,24 @@ mod tests {
         assert_eq!(app.held.len(), 2);
         app.finger(End, 6, pos2(126.0, 750.0));
         app.finger(End, 7, pos2(234.0, 750.0));
+        assert!(app.held.is_empty());
+    }
+
+    /// A note-on pushed into the MIDI input ring plays when the frame polls it.
+    #[test]
+    fn midi_ring_delivers_notes_to_press() {
+        let (_eng, handle) = engine::create(48000, 256, None);
+        let mut app = App::new(handle, "none".into());
+        app.load_song(engine::presets::new_song("nes"), None, String::new());
+        app.init_midi_in(Box::new(|| {}), false);
+        let sink = app.midi_in_sink.clone().unwrap();
+        sink.push(&[0x90, 60, 100]);
+        app.poll_midi_in();
+        assert_eq!(app.held.get(&HeldKey::Midi(60)), Some(&vec![60]));
+        assert!(app.midi_in_activity.is_some());
+        sink.push(&[0x80, 60, 0]);
+        sink.push(&[0xF0, 1, 2]); // SysEx is dropped
+        app.poll_midi_in();
         assert!(app.held.is_empty());
     }
 

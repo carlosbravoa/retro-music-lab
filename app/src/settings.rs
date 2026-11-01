@@ -6,6 +6,10 @@ use std::path::PathBuf;
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Settings {
     pub midi_port: String,
+    /// MIDI input: "" none, "all" every input, otherwise a port name.
+    pub midi_in_port: String,
+    /// MIDI channel 10 plays the song's drum track whatever track is selected.
+    pub midi_ch10_drums: bool,
     pub quant_div: u32,
     pub quant_triplet: bool,
     pub metronome: bool,
@@ -34,13 +38,19 @@ fn path() -> Option<PathBuf> {
 
 impl Settings {
     pub fn load() -> Settings {
-        let mut s = Settings { quant_div: 4, velocity: 100, show_keys: true, show_scope: true, big_keys: crate::platform::touch_first(), key_rows: true, hints: true, ..Default::default() };
+        let mut s = Settings { quant_div: 4, velocity: 100, show_keys: true, show_scope: true, big_keys: crate::platform::touch_first(), key_rows: true, hints: true, midi_ch10_drums: true, ..Default::default() };
         let Some(p) = path() else { return s };
         let Ok(text) = std::fs::read_to_string(p) else { return s };
         let map: BTreeMap<&str, &str> = text.lines().filter_map(|l| l.split_once('=')).map(|(k, v)| (k.trim(), v.trim())).collect();
         let get = |k: &str| map.get(k).copied();
         if let Some(v) = get("midi_port") {
             s.midi_port = v.to_string();
+        }
+        if let Some(v) = get("midi_in_port") {
+            s.midi_in_port = v.to_string();
+        }
+        if let Some(v) = get("midi_ch10_drums") {
+            s.midi_ch10_drums = v == "1";
         }
         if let Some(v) = get("quant_div").and_then(|v| v.parse().ok()) {
             s.quant_div = v;
@@ -98,8 +108,10 @@ impl Settings {
             let _ = std::fs::create_dir_all(dir);
         }
         let text = format!(
-            "midi_port={}\nquant_div={}\nquant_triplet={}\nmetronome={}\nvelocity={}\noctave={}\nsoundfont={}\nlast_file={}\nui_scale={}\nrecent={}\nshow_keys={}\nshow_scope={}\nbig_keys={}\nkey_rows={}\nhints={}\ntutorials={}\n",
+            "midi_port={}\nmidi_in_port={}\nmidi_ch10_drums={}\nquant_div={}\nquant_triplet={}\nmetronome={}\nvelocity={}\noctave={}\nsoundfont={}\nlast_file={}\nui_scale={}\nrecent={}\nshow_keys={}\nshow_scope={}\nbig_keys={}\nkey_rows={}\nhints={}\ntutorials={}\n",
             self.midi_port,
+            self.midi_in_port,
+            self.midi_ch10_drums as u8,
             self.quant_div,
             self.quant_triplet as u8,
             self.metronome as u8,
