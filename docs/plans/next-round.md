@@ -23,6 +23,13 @@ and delete items as they land.
   since a pinch over notes competes with the two-finger pan. Keep the
   desktop default as it is; it is not a problem with a mouse.
 
+- **Pads header too small to tap.** The `▾ Pads` collapse control
+  (`header()` in `app/src/pads_ui.rs`) is a frameless small-text button; on
+  the tablet its hit area is barely the glyph. Make the whole header line the
+  tap target (one `interact` over the row, as the track rows do), draw a
+  larger chevron, and give the header the touch row height (40 pt or so)
+  with the ✕ the same size. Same treatment for any later accordion section.
+
 ## Engine
 
 - **Limiter at the rack output.** Chip units sum linearly and the sequencer
