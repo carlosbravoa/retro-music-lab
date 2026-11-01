@@ -657,10 +657,10 @@ impl RollView {
 
         // Select toggle at the right end of the bar header
         let touch = crate::platform::touch_first();
-        let bw = if touch { 64.0 } else { 52.0 };
+        let bw = if touch { 78.0 } else { 66.0 };
         let brect = Rect::from_min_size(Pos2::new(rect.max.x - bw - 2.0, rect.min.y + 1.0), Vec2::new(bw, HEADER_H - 2.0));
         let tip = if touch { "On: dragging a finger on empty space draws a selection box instead of scrolling" } else { "Dragging on empty space always draws a selection box with a mouse (Shift adds, Ctrl toggles); Alt+drag or middle-drag pans" };
-        let b = egui::Button::selectable(self.select_mode, egui::RichText::new("⬚ Select").size(11.0));
+        let b = egui::Button::selectable(self.select_mode, egui::RichText::new("⬚ Select").size(11.0)).wrap_mode(egui::TextWrapMode::Extend);
         if ui.put(brect, b).on_hover_text(tip).clicked() {
             self.select_mode = !self.select_mode;
         }
