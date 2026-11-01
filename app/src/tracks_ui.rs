@@ -45,6 +45,12 @@ pub fn track_list(ui: &mut egui::Ui, app: &mut App) {
             let color = track_color(i);
 
             let frame = egui::Frame::new().fill(if selected { theme::faint(color, 28) } else { Color32::TRANSPARENT }).corner_radius(CornerRadius::same(6)).inner_margin(egui::Margin::symmetric(6, 4));
+            // The row's own click target (select, context menu) is registered
+            // before its content, so the buttons and the sound menu inside stay
+            // on top of it; egui gives a click to the last widget under the
+            // pointer, which with a target added after the content was the row.
+            let row_id = ui.id().with(("track_row", i));
+            ui.interact(egui::Rect::from_min_size(ui.cursor().min, Vec2::new(ui.available_width(), 0.0)), row_id, Sense::click());
             let resp = frame.show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
@@ -130,7 +136,7 @@ pub fn track_list(ui: &mut egui::Ui, app: &mut App) {
                 app.tracks_ui.scroll_to_selected = false;
                 resp.response.scroll_to_me(Some(egui::Align::Center));
             }
-            let r = resp.response.interact(Sense::click());
+            let r = ui.interact(resp.response.rect, row_id, Sense::click());
             if r.clicked() && app.tracks_ui.renaming != Some(i) {
                 select = Some(i);
             }
