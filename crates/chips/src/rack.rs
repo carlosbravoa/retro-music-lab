@@ -162,6 +162,25 @@ impl Rack {
                 self.free(ui, v);
             }
         }
+        if def.poly == 0 && !self.accurate && def.kit.is_none() {
+            // Automatic polyphony: a note of this sound that is only ringing out
+            // gives its voice to the new one, as a mono voice would. Held notes
+            // keep theirs, so a chord still sounds; a melody does not leave a
+            // trail of release tails that would each need another chip.
+            let mut releasing: Option<(usize, usize, u64)> = None;
+            for (ui, u) in self.units.iter().enumerate() {
+                for (v, s) in u.slots.iter().enumerate() {
+                    if let Some(n) = s {
+                        if n.inst == inst && !n.gate && releasing.map(|o| n.age < o.2).unwrap_or(true) {
+                            releasing = Some((ui, v, n.age));
+                        }
+                    }
+                }
+            }
+            if let Some((ui, v, _)) = releasing {
+                self.free(ui, v);
+            }
+        }
         let kit_sound = def.kit.as_ref().and_then(|k| k.sound(key)).cloned();
         if def.kit.is_some() && kit_sound.is_none() {
             return; // unmapped drum key
@@ -480,6 +499,25 @@ mod tests {
             r.note_on(0, k, 100, &[]);
         }
         assert_eq!(r.active_voices("nes"), 1, "hardware accurate: one note per channel instrument");
+    }
+
+    #[test]
+    fn auto_poly_reuses_a_releasing_voice_but_keeps_held_ones() {
+        let mut r = Rack::new(48000);
+        r.configure(vec![def(0, &[("chip", "nes"), ("voice", "tri"), ("env", "lead")])]);
+        // a melody: each note released before the next starts, tails overlap
+        for k in [57u8, 60, 64, 67, 69, 72] {
+            r.note_on(0, k, 100, &[]);
+            r.note_off(0, k);
+        }
+        assert_eq!(r.unit_count("nes"), 1, "release tails do not spawn chips");
+        assert_eq!(r.active_voices("nes"), 1);
+        // a held chord still takes a voice per note (one triangle per chip)
+        for k in [57u8, 60, 64] {
+            r.note_on(0, k, 100, &[]);
+        }
+        assert_eq!(r.active_voices("nes"), 3);
+        assert_eq!(r.unit_count("nes"), 3);
     }
 
     #[test]
