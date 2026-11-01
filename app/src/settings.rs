@@ -31,6 +31,8 @@ pub struct Settings {
     pub hints: bool,
     /// On-screen pads (View > Pads); defaults to on for touch screens.
     pub show_pads: bool,
+    /// Pads panel open; collapsed to its header when false.
+    pub pads_open: bool,
     /// Pad banks, as written by `Pads::to_setting`.
     pub pads: String,
 }
@@ -42,7 +44,7 @@ fn path() -> Option<PathBuf> {
 
 impl Settings {
     pub fn load() -> Settings {
-        let mut s = Settings { quant_div: 4, velocity: 100, show_keys: true, show_scope: true, big_keys: crate::platform::touch_first(), key_rows: true, hints: true, midi_ch10_drums: true, show_pads: crate::platform::touch_first(), ..Default::default() };
+        let mut s = Settings { quant_div: 4, velocity: 100, show_keys: true, show_scope: true, big_keys: crate::platform::touch_first(), key_rows: true, hints: true, midi_ch10_drums: true, show_pads: crate::platform::touch_first(), pads_open: true, ..Default::default() };
         let Some(p) = path() else { return s };
         let Ok(text) = std::fs::read_to_string(p) else { return s };
         let map: BTreeMap<&str, &str> = text.lines().filter_map(|l| l.split_once('=')).map(|(k, v)| (k.trim(), v.trim())).collect();
@@ -97,6 +99,9 @@ impl Settings {
         if let Some(v) = get("show_pads") {
             s.show_pads = v == "1";
         }
+        if let Some(v) = get("pads_open") {
+            s.pads_open = v == "1";
+        }
         if let Some(v) = get("pads") {
             s.pads = v.to_string();
         }
@@ -118,7 +123,7 @@ impl Settings {
             let _ = std::fs::create_dir_all(dir);
         }
         let text = format!(
-            "midi_port={}\nmidi_in_port={}\nmidi_ch10_drums={}\nquant_div={}\nquant_triplet={}\nmetronome={}\nvelocity={}\noctave={}\nsoundfont={}\nlast_file={}\nui_scale={}\nrecent={}\nshow_keys={}\nshow_scope={}\nbig_keys={}\nkey_rows={}\nhints={}\nshow_pads={}\npads={}\ntutorials={}\n",
+            "midi_port={}\nmidi_in_port={}\nmidi_ch10_drums={}\nquant_div={}\nquant_triplet={}\nmetronome={}\nvelocity={}\noctave={}\nsoundfont={}\nlast_file={}\nui_scale={}\nrecent={}\nshow_keys={}\nshow_scope={}\nbig_keys={}\nkey_rows={}\nhints={}\nshow_pads={}\npads_open={}\npads={}\ntutorials={}\n",
             self.midi_port,
             self.midi_in_port,
             self.midi_ch10_drums as u8,
@@ -137,6 +142,7 @@ impl Settings {
             self.key_rows as u8,
             self.hints as u8,
             self.show_pads as u8,
+            self.pads_open as u8,
             self.pads,
             self.tutorials_done.join("|")
         );

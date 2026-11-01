@@ -13,25 +13,65 @@ use engine::theory::Key;
 /// Gap between pads, in points.
 const GAP: f32 = 4.0;
 
-/// Pad height in points: finger-sized on touch screens.
-fn pad_h() -> f32 {
+/// Default pad height in points: finger-sized on touch screens.
+fn default_pad_h() -> f32 {
     if crate::platform::touch_first() { 64.0 } else { 44.0 }
 }
 
-/// Panel content height: the 4x4 grid and a little margin.
+/// Default grid height: the 4x4 grid and a little margin. The panel is
+/// resizable; `pads_panel` fits the pads to whatever height it gets.
 pub fn height() -> f32 {
-    pad_h() * 4.0 + GAP * 3.0 + 6.0
+    default_pad_h() * 4.0 + GAP * 3.0 + 2.0
+}
+
+/// Smallest grid height the panel can be dragged to.
+pub const MIN_HEIGHT: f32 = 32.0 * 4.0 + GAP * 3.0 + 2.0;
+
+/// Height of the panel header (collapse chevron, title, hide button): one
+/// interact row, so the content height is the same every frame (an egui
+/// panel takes the height of its content, so any excess would make it grow).
+pub fn header_height() -> f32 {
+    if crate::platform::touch_first() { 30.0 } else { 22.0 }
+}
+
+/// The header line of the pads panel: `▾ Pads` collapses the panel to this
+/// line and `▸ Pads` opens it again; `✕` hides it (View > Pads brings it
+/// back). Lets the pads give their room to the roll when they are not needed.
+pub fn header(ui: &mut egui::Ui, app: &mut App) {
+    let h = header_height();
+    let touch = crate::platform::touch_first();
+    ui.horizontal(|ui| {
+        ui.spacing_mut().button_padding.y = 1.0;
+        let open = app.uist.pads_open;
+        let bank = app.pads.current().name.clone();
+        let title = if open { "▾ Pads".to_string() } else { format!("▸ Pads · {bank} bank") };
+        let tip = if open { "Collapse the pads to this line (drag the panel's top edge to resize them)" } else if touch { "Tap to open the pads" } else { "Open the pads" };
+        if ui.add(egui::Button::new(RichText::new(title).strong()).frame(false).min_size(Vec2::new(0.0, h))).on_hover_text(tip).clicked() {
+            app.uist.pads_open = !open;
+        }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if ui.add(egui::Button::new(RichText::new("✕").small().color(TEXT_DIM)).frame(false).min_size(Vec2::new(h, h))).on_hover_text("Hide the pads (View > Pads shows them again)").clicked() {
+                app.uist.show_pads = false;
+            }
+        });
+    });
 }
 
 pub fn pads_panel(ui: &mut egui::Ui, app: &mut App) {
     let touch = crate::platform::touch_first();
-    let pad_h = pad_h();
-    let btn_h = if touch { 30.0 } else { 0.0 };
+    // the grid takes exactly the height the panel was given (its top edge
+    // resizes it): 2 pt above, nothing below, so the panel keeps its size
+    let grid_h = (ui.available_height() - 2.0).max(MIN_HEIGHT - 2.0);
+    let pad_h = ((grid_h - 3.0 * GAP) / 4.0).clamp(32.0, 96.0);
+    let cramped = grid_h < 180.0;
+    let row_gap = if cramped { 2.0 } else { ui.spacing().item_spacing.y };
+    let btn_h = if touch { ((grid_h - 5.0 * row_gap) / 6.0).clamp(18.0, 30.0) } else { 0.0 };
     ui.add_space(2.0);
     ui.horizontal_top(|ui| {
-        // left: bank selector, octave, edit
+        // left: bank selector, octave, edit (six rows, squeezed when the panel is low)
         ui.vertical(|ui| {
             ui.set_width(if touch { 104.0 } else { 92.0 });
+            ui.spacing_mut().item_spacing.y = row_gap;
             for i in 0..app.pads.banks.len() {
                 let name = app.pads.banks[i].name.clone();
                 if ui.add(egui::Button::selectable(app.pads.bank == i, name).min_size(Vec2::new(ui.available_width(), btn_h))).on_hover_text("Pad bank (NumLock cycles)").clicked() {
@@ -118,8 +158,11 @@ pub fn pads_panel(ui: &mut egui::Ui, app: &mut App) {
             popup.show(|ui| assign_menu(ui, app, i, key.as_ref(), base));
         }
 
-        // right: how to play them
+        // right: how to play them (dropped when the panel is low)
         ui.add_space(8.0);
+        if pad_h < 40.0 {
+            return;
+        }
         ui.vertical(|ui| {
             let bank = app.pads.current().name.clone();
             ui.label(RichText::new(format!("{bank} pads")).strong());
@@ -135,7 +178,6 @@ pub fn pads_panel(ui: &mut egui::Ui, app: &mut App) {
             }
         });
     });
-    ui.add_space(2.0);
 }
 
 #[allow(clippy::too_many_arguments)]

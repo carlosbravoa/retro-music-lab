@@ -140,6 +140,7 @@ pub fn apply(ctx: &egui::Context) {
         style.spacing.scroll.handle_min_length = 36.0;
         style.spacing.combo_height = 320.0;
         style.spacing.menu_width = 220.0;
+        style.interaction.resize_grab_radius_side = 12.0;
     }
     use egui::{FontId, TextStyle};
     style.text_styles.insert(TextStyle::Heading, FontId::proportional(16.0));

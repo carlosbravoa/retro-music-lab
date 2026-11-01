@@ -17,9 +17,11 @@ to standard MIDI. Full scope and milestones: `SCOPE.md`.
 - Instruments: per-chip templates and drum kits, 60 Hz envelopes, vibrato,
   arpeggio and duty macros, per-note effects (`arp=`, `slide=`, `duty=`...).
   Not bound to the hardware by default: extra chip units are added when a chip
-  runs out of voices and drums ring together. `strict: 1` in the header (Song
-  tab: Hardware accurate) keeps one real chip, with voice stealing and drums
-  cutting each other on the shared channel.
+  runs out of voices, any sound takes chords (up to 8 notes, or its `poly=`)
+  and drums ring together. `strict: 1` in the header (Song tab: Hardware
+  accurate) keeps one real chip, with one note per sound unless `poly=` says
+  otherwise, voice stealing and drums cutting each other on the shared
+  channel.
 - Piano roll with mouse editing (click adds, drag moves, edge resizes, drag a
   box on empty space to select, Delete), copy / cut / paste of notes (also as
   `.score` lines on the system clipboard), scale rows shaded in the song key,
@@ -124,7 +126,9 @@ accented (velocity 127) or `-` for soft (55) hits, and Shift with a pad for
 note repeat on the grid. View > Pads (`--pads`) shows them on screen above
 the piano; there several fingers can play at once, Accent and Soft latch,
 `⟳ Repeat` turns on note repeat, and right-click (or `✎ Edit`, then tap) a
-pad gives it another sound. Pads record like keys.
+pad gives it another sound. Pads record like keys. The panel's header
+collapses it to one line (`▸ Pads`) or hides it (`✕`), and its top edge
+drags to resize it.
 
 ## Learning the app
 

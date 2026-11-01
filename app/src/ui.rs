@@ -32,6 +32,8 @@ pub struct UiState {
     pub hints: bool,
     /// On-screen pads above the piano (View > Pads).
     pub show_pads: bool,
+    /// Pads panel open; collapsed to its header when false.
+    pub pads_open: bool,
     /// Pads edit mode: a tap or click on a pad opens its sound menu.
     pub pads_edit: bool,
     /// Pad held with the mouse.
@@ -119,6 +121,7 @@ impl App {
             s.tracks.push(t);
         });
         self.selected = Some(n);
+        self.tracks_ui.scroll_to_selected = true;
     }
 
     /// Push effective mute/solo state without resetting the audio snapshot.
@@ -701,9 +704,21 @@ impl App {
         self.pad_hits.clear();
         self.pads.follow_track(self.selected_is_percussion());
         if self.uist.show_pads {
-            egui::TopBottomPanel::bottom("pads").resizable(false).exact_height(crate::pads_ui::height()).show(ctx, |ui| {
-                crate::pads_ui::pads_panel(ui, self);
-            });
+            // header row, the spacing under it and the panel frame's margins
+            let chrome = crate::pads_ui::header_height() + ctx.style().spacing.item_spacing.y + egui::Frame::side_top_panel(&ctx.style()).total_margin().sum().y;
+            if self.uist.pads_open {
+                // the top edge drags to resize; the pads scale to the height
+                let min_h = crate::pads_ui::MIN_HEIGHT + chrome;
+                let max_h = (ctx.content_rect().height() * 0.6).max(min_h);
+                egui::TopBottomPanel::bottom("pads").resizable(true).default_height(crate::pads_ui::height() + chrome).height_range(min_h..=max_h).show(ctx, |ui| {
+                    crate::pads_ui::header(ui, self);
+                    crate::pads_ui::pads_panel(ui, self);
+                });
+            } else {
+                egui::TopBottomPanel::bottom("pads_closed").resizable(false).exact_height(chrome - ctx.style().spacing.item_spacing.y).show(ctx, |ui| {
+                    crate::pads_ui::header(ui, self);
+                });
+            }
         }
 
         // ---------------------------------------------------------- side panels
@@ -1164,7 +1179,7 @@ impl App {
             }
         });
         let mut strict = score::is_strict(self.doc.song());
-        if ui.checkbox(&mut strict, "Hardware accurate").on_hover_text("One real chip per type: its voice limits apply (extra notes steal voices instead of adding a chip) and drum hits cut each other on the shared channel, as on the console. Off by default: chips are added as needed and drums ring together.").changed() {
+        if ui.checkbox(&mut strict, "Hardware accurate").on_hover_text("One real chip per type: its voice limits apply (extra notes steal voices instead of adding a chip), a chip sound plays one note at a time unless its poly= says otherwise, and drum hits cut each other on the shared channel, as on the console. Off by default: chips are added as needed, chords work on any sound and drums ring together.").changed() {
             self.doc.edit("strict", |s| {
                 if strict {
                     score::set_attr(&mut s.extra_header, "strict", "1");

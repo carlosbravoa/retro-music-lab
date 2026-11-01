@@ -8,6 +8,8 @@ use egui::{Color32, CornerRadius, RichText, Sense, Stroke, Vec2};
 pub struct TracksState {
     pub renaming: Option<usize>,
     pub rename_buf: String,
+    /// Scroll the selected track into view on the next frame (set by Add track).
+    pub scroll_to_selected: bool,
 }
 
 pub fn track_list(ui: &mut egui::Ui, app: &mut App) {
@@ -20,6 +22,8 @@ pub fn track_list(ui: &mut egui::Ui, app: &mut App) {
     let mut rename_commit: Option<(usize, String)> = None;
     let mut remove: Option<usize> = None;
     let mut move_track: Option<(usize, i32)> = None;
+    let mut sound_pick: Option<(usize, Option<u32>)> = None;
+    let mut open_sound: Option<usize> = None;
 
     egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
         for i in 0..n {
@@ -77,7 +81,29 @@ pub fn track_list(ui: &mut egui::Ui, app: &mut App) {
                             });
                         });
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new(format!("{inst} · {notes}")).small().color(TEXT_DIM));
+                            // the sound line is a menu: another sound of the song, or the Sound tab
+                            let r = ui.add(egui::Button::new(RichText::new(format!("{inst} · {notes} ▾")).small().color(TEXT_DIM)).frame(false)).on_hover_text("Change this track's sound");
+                            egui::Popup::menu(&r).show(|ui| {
+                                ui.label(RichText::new("Sound of this track").small().weak());
+                                let song = app.doc.song();
+                                let current = song.tracks[i].instrument;
+                                for ins in &song.instruments {
+                                    let text = format!("{}  ·  {}", ins.name, ins.chip().map(chips::presets::chip_display_name).unwrap_or(if ins.get("midi").is_some() { "MIDI out" } else { "SoundFont" }));
+                                    if ui.selectable_label(current == Some(ins.id), text).clicked() {
+                                        sound_pick = Some((i, Some(ins.id)));
+                                        ui.close();
+                                    }
+                                }
+                                if ui.selectable_label(current.is_none(), "General MIDI (track program)").clicked() {
+                                    sound_pick = Some((i, None));
+                                    ui.close();
+                                }
+                                ui.separator();
+                                if ui.button("New sound, or edit this one…").on_hover_text("Opens the Sound tab for this track").clicked() {
+                                    open_sound = Some(i);
+                                    ui.close();
+                                }
+                            });
                         });
                         ui.horizontal(|ui| {
                             let mut v = vol;
@@ -100,6 +126,10 @@ pub fn track_list(ui: &mut egui::Ui, app: &mut App) {
                     });
                 });
             });
+            if selected && app.tracks_ui.scroll_to_selected {
+                app.tracks_ui.scroll_to_selected = false;
+                resp.response.scroll_to_me(Some(egui::Align::Center));
+            }
             let r = resp.response.interact(Sense::click());
             if r.clicked() && app.tracks_ui.renaming != Some(i) {
                 select = Some(i);
@@ -108,6 +138,10 @@ pub fn track_list(ui: &mut egui::Ui, app: &mut App) {
                 if ui.button("Rename").clicked() {
                     app.tracks_ui.renaming = Some(i);
                     app.tracks_ui.rename_buf = name.clone();
+                    ui.close();
+                }
+                if ui.button("Change sound…").clicked() {
+                    open_sound = Some(i);
                     ui.close();
                 }
                 if ui.button("Move up").clicked() {
@@ -135,6 +169,14 @@ pub fn track_list(ui: &mut egui::Ui, app: &mut App) {
         }
     });
 
+    if let Some((i, p)) = sound_pick {
+        app.doc.edit("set track sound", |s| s.tracks[i].instrument = p);
+        select = Some(i);
+    }
+    if let Some(i) = open_sound {
+        select = Some(i);
+        app.uist.tab = Some(crate::ui::RightTab::Sound);
+    }
     if let Some(i) = select {
         app.selected = Some(i);
         app.grid.col = i;

@@ -309,6 +309,7 @@ impl App {
         self.uist.hints = s.hints;
         self.midi_ch10_drums = s.midi_ch10_drums;
         self.uist.show_pads = s.show_pads;
+        self.uist.pads_open = s.pads_open;
         self.pads.load_setting(&s.pads);
         if !s.midi_port.is_empty() {
             self.open_midi_port(&s.midi_port);
@@ -338,6 +339,7 @@ impl App {
         self.settings.midi_in_port = self.midi_in_choice.clone();
         self.settings.midi_ch10_drums = self.midi_ch10_drums;
         self.settings.show_pads = self.uist.show_pads;
+        self.settings.pads_open = self.uist.pads_open;
         self.settings.pads = self.pads.to_setting();
         self.settings.last_file = self.doc.path.as_ref().map(|p| p.display().to_string()).unwrap_or_default();
         self.settings.show_keys = self.uist.show_keys;
@@ -2038,6 +2040,13 @@ fn finger_event(app: &mut App, state: &mut egui_sdl2_gl::EguiStateHandler, ev: &
     app.last_touch = Some(Instant::now());
     let pos = egui::pos2(x * drawable.0 as f32 / ppp, y * drawable.1 as f32 / ppp);
     state.input.events.push(egui::Event::Touch { device_id: egui::TouchDeviceId(touch_id as u64), id: egui::TouchId(finger_id as u64), phase, pos, force: Some(pressure) });
+    if phase == TouchPhase::End {
+        // SDL has already reported the lift as a mouse release. Without this the
+        // pointer stays where the finger left, so the next tap elsewhere reads as
+        // a drag from there, which a scroll area applies as a jump (eframe does
+        // the same for touch screens).
+        state.input.events.push(egui::Event::PointerGone);
+    }
     app.finger(phase, finger_id, pos);
     true
 }
