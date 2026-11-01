@@ -8,9 +8,11 @@
 //! once. Besides the ports the user picks, the desktop build opens a virtual
 //! ALSA input "Chipsmith in" that other programs and `aconnect` can route to.
 //!
-//! `midir` has no Android backend, so the Android build gets a stub that lists
-//! no ports and refuses to open one; the UI then shows "MIDI out: ..." in the
-//! status line and the rest of the app is unaffected.
+//! `midir` has no Android backend, so the Android build talks to the host's
+//! `android.media.midi` wrapper through the C shim instead: USB MIDI devices
+//! (OTG, through a hub for several) are listed and opened by name like ALSA
+//! ports, and plugging one in or out raises [`take_devices_changed`] so the
+//! app can refresh its lists and reopen the saved ports.
 
 use std::sync::{Arc, Mutex};
 
@@ -197,45 +199,253 @@ mod imp {
     }
 }
 
+/// Android: the host's Java side (ChipsmithMidi.java in `../chipsmith-android`)
+/// wraps `android.media.midi.MidiManager`; the C shim (chipsmith_glue.c) turns
+/// the calls below into JNI and Java's callbacks into the `chipsmith_midi_*`
+/// functions here. Opening a device is asynchronous there: `open` returns as
+/// soon as the device was found, and the outcome (and later an unplug) arrives
+/// as a state event that [`super::take_state_events`] hands to the UI thread.
 #[cfg(target_os = "android")]
 mod imp {
     use super::MidiInSink;
-    use anyhow::Result;
+    use anyhow::{Context, Result};
     use engine::MidiMsg;
-    use std::sync::Arc;
+    use std::ffi::CString;
+    use std::os::raw::{c_char, c_int};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
+    use std::thread::JoinHandle;
 
+    extern "C" {
+        /// Provided by the Android host's C shim (app/jni/src/chipsmith_glue.c).
+        fn chipsmith_platform_midi_available() -> c_int;
+        fn chipsmith_platform_midi_list(inputs: c_int, buf: *mut c_char, cap: c_int) -> c_int;
+        fn chipsmith_platform_midi_open_in(name: *const c_char) -> c_int;
+        fn chipsmith_platform_midi_close_in();
+        fn chipsmith_platform_midi_open_out(name: *const c_char) -> c_int;
+        fn chipsmith_platform_midi_close_out();
+        fn chipsmith_platform_midi_send(msg: *const u8, len: c_int) -> c_int;
+    }
+
+    /// Where Java's input callbacks deliver while an input is open.
+    static SINK: Mutex<Option<Arc<MidiInSink>>> = Mutex::new(None);
+    /// A device was plugged in or out since the UI last looked.
+    static DEVICES_CHANGED: AtomicBool = AtomicBool::new(false);
+    /// Asynchronous open results and unplugs: (input, device name, open).
+    static STATES: Mutex<Vec<(bool, String, bool)>> = Mutex::new(Vec::new());
+
+    /// One complete MIDI message from an open input (Java thread).
+    ///
+    /// # Safety
+    /// `ptr` points to `len` readable bytes (or is null).
+    #[no_mangle]
+    pub unsafe extern "C" fn chipsmith_midi_in_bytes(ptr: *const u8, len: c_int) {
+        if ptr.is_null() || len <= 0 {
+            return;
+        }
+        let bytes = std::slice::from_raw_parts(ptr, len as usize);
+        let sink = SINK.lock().ok().and_then(|s| s.clone());
+        if let Some(s) = sink {
+            s.push(bytes);
+        }
+    }
+
+    /// A MIDI device was added or removed (Java thread).
+    #[no_mangle]
+    pub extern "C" fn chipsmith_midi_devices_changed() {
+        DEVICES_CHANGED.store(true, Ordering::Relaxed);
+    }
+
+    fn push_state(input: bool, name: *const c_char, open: c_int) {
+        let name = if name.is_null() { String::new() } else { unsafe { std::ffi::CStr::from_ptr(name) }.to_string_lossy().into_owned() };
+        if let Ok(mut v) = STATES.lock() {
+            v.push((input, name, open != 0));
+        }
+    }
+
+    /// An input device finished opening (`open` = 1), failed or went away (0).
+    ///
+    /// # Safety
+    /// `name` is a NUL-terminated string (or null).
+    #[no_mangle]
+    pub unsafe extern "C" fn chipsmith_midi_in_state(name: *const c_char, open: c_int) {
+        push_state(true, name, open);
+    }
+
+    /// Same for the output device.
+    ///
+    /// # Safety
+    /// `name` is a NUL-terminated string (or null).
+    #[no_mangle]
+    pub unsafe extern "C" fn chipsmith_midi_out_state(name: *const c_char, open: c_int) {
+        push_state(false, name, open);
+    }
+
+    /// True once after a MIDI device was plugged in or out.
+    pub fn take_devices_changed() -> bool {
+        DEVICES_CHANGED.swap(false, Ordering::Relaxed)
+    }
+
+    /// Asynchronous open results and unplugs since the last call, as
+    /// `(input, device name, open)`.
+    pub fn take_state_events() -> Vec<(bool, String, bool)> {
+        STATES.lock().map(|mut v| std::mem::take(&mut *v)).unwrap_or_default()
+    }
+
+    /// The device has the MIDI feature and service.
+    pub fn available() -> bool {
+        unsafe { chipsmith_platform_midi_available() != 0 }
+    }
+
+    fn list(inputs: bool) -> Vec<String> {
+        let mut buf = vec![0u8; 16 * 1024];
+        let n = unsafe { chipsmith_platform_midi_list(inputs as c_int, buf.as_mut_ptr() as *mut c_char, buf.len() as c_int) };
+        if n <= 0 {
+            return Vec::new();
+        }
+        buf.truncate((n as usize).min(buf.len()));
+        String::from_utf8_lossy(&buf).lines().filter(|l| !l.is_empty()).map(str::to_string).collect()
+    }
+
+    /// Device ports we can send to, as "Manufacturer Name [n]".
     pub fn list_ports() -> Vec<String> {
-        Vec::new()
+        list(false)
     }
 
+    /// Device ports we can receive from.
     pub fn list_input_ports() -> Vec<String> {
-        Vec::new()
+        list(true)
     }
 
+    /// An open (or opening) input device, or every one for "all"; dropping it closes them.
     pub struct MidiIn {
         pub name: String,
+        /// Always false: Android has no virtual port.
         pub is_virtual: bool,
     }
 
     impl MidiIn {
-        pub fn open(_name: &str, _sink: Arc<MidiInSink>) -> Result<MidiIn> {
-            anyhow::bail!("MIDI in is not available on Android")
+        /// Open the input whose name contains `name`, or every input when
+        /// `name` is "all". Messages go to `sink` once Java has the port.
+        pub fn open(name: &str, sink: Arc<MidiInSink>) -> Result<MidiIn> {
+            let ports = list_input_ports();
+            let all = name == "all";
+            let full = if all {
+                anyhow::ensure!(!ports.is_empty(), "no MIDI input ports");
+                format!("all inputs ({})", ports.join(", "))
+            } else {
+                ports.into_iter().find(|p| p.contains(name)).with_context(|| format!("no MIDI input port matching '{name}'"))?
+            };
+            if let Ok(mut s) = SINK.lock() {
+                *s = Some(sink);
+            }
+            let c = CString::new(if all { "all" } else { full.as_str() }).context("port name")?;
+            if unsafe { chipsmith_platform_midi_open_in(c.as_ptr()) } == 0 {
+                if let Ok(mut s) = SINK.lock() {
+                    *s = None;
+                }
+                anyhow::bail!("could not open '{full}'");
+            }
+            Ok(MidiIn { name: full, is_virtual: false })
         }
 
+        /// Always fails: there is no ALSA on Android.
         pub fn open_virtual(_sink: Arc<MidiInSink>) -> Result<MidiIn> {
-            anyhow::bail!("MIDI in is not available on Android")
+            anyhow::bail!("Android has no virtual MIDI port")
         }
     }
 
+    impl Drop for MidiIn {
+        fn drop(&mut self) {
+            unsafe { chipsmith_platform_midi_close_in() };
+            if let Ok(mut s) = SINK.lock() {
+                *s = None;
+            }
+        }
+    }
+
+    fn send(m: &[u8]) {
+        unsafe { chipsmith_platform_midi_send(m.as_ptr(), m.len() as c_int) };
+    }
+
+    /// An open (or opening) output device and the thread that feeds it.
     pub struct MidiOut {
         pub name: String,
+        stop: Arc<AtomicBool>,
+        thread: Option<JoinHandle<()>>,
     }
 
     impl MidiOut {
-        pub fn open(_name: &str, _rx: rtrb::Consumer<MidiMsg>) -> Result<MidiOut> {
-            anyhow::bail!("MIDI out is not available on Android")
+        /// Open the port whose name contains `name` and start the sender
+        /// thread (messages sent before Java has the port are dropped).
+        pub fn open(name: &str, rx: rtrb::Consumer<MidiMsg>) -> Result<MidiOut> {
+            let full = list_ports().into_iter().find(|p| p.contains(name)).with_context(|| format!("no MIDI output port matching '{name}'"))?;
+            let c = CString::new(full.as_str()).context("port name")?;
+            if unsafe { chipsmith_platform_midi_open_out(c.as_ptr()) } == 0 {
+                anyhow::bail!("could not open '{full}'");
+            }
+            let stop = Arc::new(AtomicBool::new(false));
+            let stop2 = stop.clone();
+            let thread = std::thread::Builder::new()
+                .name("midi-out".into())
+                .spawn(move || {
+                    let mut rx = rx;
+                    while !stop2.load(Ordering::Relaxed) {
+                        let mut sent = false;
+                        while let Ok(m) = rx.pop() {
+                            let status = m[0] & 0xF0;
+                            if status == 0xC0 || status == 0xD0 {
+                                send(&m[..2]);
+                            } else {
+                                send(&m);
+                            }
+                            sent = true;
+                        }
+                        if !sent {
+                            std::thread::sleep(std::time::Duration::from_millis(1));
+                        }
+                    }
+                    for ch in 0..16u8 {
+                        send(&[0xB0 | ch, 123, 0]);
+                    }
+                })
+                .context("spawn midi thread")?;
+            Ok(MidiOut { name: full, stop, thread: Some(thread) })
+        }
+    }
+
+    impl Drop for MidiOut {
+        fn drop(&mut self) {
+            self.stop.store(true, Ordering::Relaxed);
+            if let Some(t) = self.thread.take() {
+                let _ = t.join();
+            }
+            unsafe { chipsmith_platform_midi_close_out() };
         }
     }
 }
 
+/// Desktop: midir lists ports on demand (the ⟳ buttons) and opens
+/// synchronously, so there are no device or state events.
+#[cfg(not(target_os = "android"))]
+mod events {
+    /// True once after a MIDI device was plugged in or out (Android only).
+    pub fn take_devices_changed() -> bool {
+        false
+    }
+
+    /// Asynchronous open results and unplugs since the last call, as
+    /// `(input, device name, open)` (Android only).
+    pub fn take_state_events() -> Vec<(bool, String, bool)> {
+        Vec::new()
+    }
+
+    /// The platform can do MIDI at all.
+    pub fn available() -> bool {
+        true
+    }
+}
+
+#[cfg(not(target_os = "android"))]
+pub use events::*;
 pub use imp::*;

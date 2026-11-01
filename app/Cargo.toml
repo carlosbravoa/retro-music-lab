@@ -27,8 +27,9 @@ sdl2 = { version = "0.38", default-features = false }
 egui_sdl2_gl = { version = "0.33", default-features = false }
 egui = "0.33"
 
-# Native file dialogs and MIDI out have no Android backend; the Android build
-# gets an in-app file browser (filebrowser.rs) and a MIDI stub (midi.rs).
+# Native file dialogs and midir have no Android backend; the Android build
+# gets an in-app file browser (filebrowser.rs) and MIDI through the host's
+# android.media.midi wrapper (midi.rs).
 [target.'cfg(not(target_os = "android"))'.dependencies]
 midir = "0.10"
 rfd = "0.17"

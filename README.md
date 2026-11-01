@@ -58,7 +58,9 @@ The Android port lives next to this repo in `../chipsmith-android` (Gradle +
 vendored SDL2 + `cargo ndk`); it links this `app` crate as a library, so app
 changes here reach the APK on the next `./gradlew assembleRelease` there. See
 its README for the build, what differs on a tablet (file browser, multi-touch
-piano, no MIDI out) and how to verify it on the emulator.
+piano) and how to verify it on the emulator. MIDI in and out work there over
+USB OTG (a keyboard and an interface together through a hub), with hot-plug
+and the saved ports reconnecting when they show up.
 
 ## Install
 
@@ -106,8 +108,8 @@ the song's drum track whatever track is selected, and record there. The
 sustain pedal (CC 64) holds notes, CC 120/123 stop everything, and MIDI
 Start / Continue / Stop drive the transport. Program change, pitch bend and
 other controllers are ignored. A dot in the status bar flashes on MIDI
-activity; `CHIPSMITH_MIDI_LOG=1` prints every message to stderr. Android
-has no MIDI input.
+activity; `CHIPSMITH_MIDI_LOG=1` prints every message to stderr. On
+Android the ports are USB MIDI devices (OTG); there is no virtual port.
 
 ## Pads
 

@@ -238,6 +238,7 @@ impl App {
         if let Some(text) = self.clipboard_out.take() {
             ctx.copy_text(text);
         }
+        self.poll_midi_devices();
         self.poll_midi_in();
         self.poll_pads();
         self.poll_audition();
@@ -1124,6 +1125,18 @@ impl App {
         });
     }
 
+    /// Android: what to do when a MIDI port list is empty (devices come over USB OTG).
+    fn usb_midi_hint(&self, ui: &mut egui::Ui, empty: bool) {
+        if !crate::platform::ANDROID {
+            return;
+        }
+        if !self.midi_available {
+            ui.label(RichText::new("This device has no MIDI support").small().color(TEXT_DIM));
+        } else if empty {
+            ui.label(RichText::new("Plug a USB MIDI device in (OTG)").small().color(TEXT_DIM));
+        }
+    }
+
     fn song_tab(&mut self, ui: &mut egui::Ui) {
         theme::section(ui, "Song");
         let mut title = self.doc.song().title.clone();
@@ -1205,6 +1218,7 @@ impl App {
         } else if let Some(e) = &self.midi_virtual_err {
             ui.label(RichText::new(format!("Virtual port: {e}")).small().color(TEXT_DIM));
         }
+        self.usb_midi_hint(ui, self.midi_in_ports.is_empty());
 
         theme::section(ui, "Output");
         ui.horizontal(|ui| {
@@ -1212,7 +1226,12 @@ impl App {
             let open = self.midi_out.as_ref().map(|m| m.name.clone());
             let ports = self.midi_ports.clone();
             let mut action: Option<Option<String>> = None;
-            egui::ComboBox::from_id_salt("midi_port").selected_text(open.clone().unwrap_or_else(|| "none".into())).width(200.0).show_ui(ui, |ui| {
+            let shown = match (&open, &self.midi_out_wanted) {
+                (Some(n), _) => n.clone(),
+                (None, Some(w)) => format!("{w} (not found)"),
+                (None, None) => "none".to_string(),
+            };
+            egui::ComboBox::from_id_salt("midi_port").selected_text(shown).width(200.0).show_ui(ui, |ui| {
                 if ui.selectable_label(open.is_none(), "none").clicked() {
                     action = Some(None);
                 }
@@ -1231,6 +1250,7 @@ impl App {
                 None => {}
             }
         });
+        self.usb_midi_hint(ui, self.midi_ports.is_empty());
         if self.midi_out.is_some() {
             let mut all = self.gm_to_midi;
             if ui.checkbox(&mut all, "Play General MIDI tracks on the MIDI output").changed() {

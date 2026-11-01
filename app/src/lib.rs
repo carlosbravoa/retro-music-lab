@@ -183,6 +183,11 @@ pub struct App {
     pub rescale: bool,
     pub midi_out: Option<midi::MidiOut>,
     pub midi_ports: Vec<String>,
+    /// A chosen MIDI output that is not open (Android: unplugged, or not yet
+    /// plugged in at startup): reopened when it shows up, kept in the settings.
+    pub midi_out_wanted: Option<String>,
+    /// The platform can do MIDI at all (false on an Android device without the feature).
+    pub midi_available: bool,
     /// Open MIDI inputs: the virtual "Chipsmith in" port and the chosen device(s).
     pub midi_in: Vec<midi::MidiIn>,
     /// Shared ring the inputs push into (None until [`App::init_midi_in`]).
@@ -260,6 +265,8 @@ impl App {
             rescale: false,
             midi_out: None,
             midi_ports: Vec::new(),
+            midi_out_wanted: None,
+            midi_available: true,
             midi_in: Vec::new(),
             midi_in_sink: None,
             midi_in_rx: None,
@@ -325,7 +332,7 @@ impl App {
         self.settings.metronome = self.metronome;
         self.settings.velocity = self.keymap.velocity;
         self.settings.octave = self.keymap.octave;
-        self.settings.midi_port = self.midi_out.as_ref().map(|m| m.name.clone()).unwrap_or_default();
+        self.settings.midi_port = self.midi_out.as_ref().map(|m| m.name.clone()).or_else(|| self.midi_out_wanted.clone()).unwrap_or_default();
         self.settings.midi_in_port = self.midi_in_choice.clone();
         self.settings.midi_ch10_drums = self.midi_ch10_drums;
         self.settings.show_pads = self.uist.show_pads;
@@ -352,11 +359,18 @@ impl App {
                 self.midi_out = Some(m);
                 self.handle.send(Command::SetMidiOut(Some(tx)));
             }
-            Err(e) => self.set_status(format!("MIDI out: {e}")),
+            Err(e) => {
+                self.set_status(format!("MIDI out: {e}"));
+                // a USB device may be plugged in later: keep looking for it
+                if platform::ANDROID {
+                    self.midi_out_wanted = Some(name.to_string());
+                }
+            }
         }
     }
 
     pub fn close_midi_port(&mut self) {
+        self.midi_out_wanted = None;
         if self.midi_out.is_some() {
             self.handle.send(Command::SetMidiOut(None));
             self.midi_out = None;
@@ -408,6 +422,66 @@ impl App {
         for id in ids {
             self.release(id);
         }
+    }
+
+    /// Called every frame (hot-plug, Android only in practice): when a device
+    /// came or went, refresh both port lists and reopen the chosen ports that
+    /// are not open; apply the asynchronous open results and unplugs.
+    pub fn poll_midi_devices(&mut self) {
+        for (input, name, open) in midi::take_state_events() {
+            self.midi_device_state(input, &name, open);
+        }
+        if !midi::take_devices_changed() {
+            return;
+        }
+        self.midi_in_ports = midi::list_input_ports();
+        self.midi_ports = midi::list_ports();
+        self.set_status("MIDI devices changed");
+        let choice = self.midi_in_choice.clone();
+        if choice == "all" {
+            // reopen so the new set of devices is the one listening
+            if self.midi_in_ports.is_empty() {
+                self.drop_midi_in();
+            } else {
+                self.open_midi_in(&choice);
+            }
+        } else if !choice.is_empty() && !self.midi_in.iter().any(|m| !m.is_virtual) && self.midi_in_ports.iter().any(|p| p.contains(&choice)) {
+            self.open_midi_in(&choice);
+        }
+        if self.midi_out.is_none() {
+            if let Some(want) = self.midi_out_wanted.clone() {
+                if self.midi_ports.iter().any(|p| p.contains(&want)) {
+                    self.open_midi_port(&want);
+                }
+            }
+        }
+    }
+
+    /// A device finished opening (`open`), failed to, or was unplugged. A
+    /// closed device that is the open one is dropped but stays chosen, so it
+    /// reopens when it comes back.
+    fn midi_device_state(&mut self, input: bool, name: &str, open: bool) {
+        let dir = if input { "in" } else { "out" };
+        if open {
+            self.set_status(format!("MIDI {dir}: {name}"));
+            return;
+        }
+        self.set_status(format!("MIDI {dir} closed: {name}"));
+        if input {
+            if self.midi_in.iter().any(|m| !m.is_virtual && m.name == name) {
+                self.drop_midi_in();
+            }
+        } else if self.midi_out.as_ref().is_some_and(|m| m.name == name) {
+            self.handle.send(Command::SetMidiOut(None));
+            self.midi_out = None;
+            self.midi_out_wanted = Some(name.to_string());
+        }
+    }
+
+    /// Close the device input(s) but keep the choice (for a reconnect).
+    fn drop_midi_in(&mut self) {
+        self.midi_in.retain(|m| m.is_virtual);
+        self.release_midi_keys();
     }
 
     /// Called every frame: handle the MIDI messages that arrived since the last one.
@@ -1695,7 +1769,12 @@ pub fn run() -> Result<()> {
     app.settings = settings::Settings::load();
     app.ui_scale = pre_scale;
     app.auto_scale = auto_scale;
+    app.midi_available = midi::available();
     app.midi_ports = midi::list_ports();
+    if platform::ANDROID {
+        // logcat: shows the JNI path to ChipsmithMidi works before any device is plugged in
+        eprintln!("MIDI: {}, {} input(s), {} output(s)", if app.midi_available { "available" } else { "not supported" }, midi::list_input_ports().len(), app.midi_ports.len());
+    }
     // MIDI input wakes the idle loop like an MCP call does
     let midi_wake = UiWaker::new(&sdl);
     app.init_midi_in(Box::new(move || if let Some(w) = &midi_wake { w.wake() }), !platform::ANDROID);
@@ -2020,6 +2099,27 @@ mod tests {
         app.finger(End, 6, pos2(126.0, 750.0));
         app.finger(End, 7, pos2(234.0, 750.0));
         assert!(app.held.is_empty());
+    }
+
+    /// An unplugged output keeps its name as the wanted port (saved in the
+    /// settings, shown as not found); choosing "none" forgets it. A state event
+    /// for a device that is not open only touches the status line.
+    #[test]
+    fn unplugged_midi_out_stays_chosen() {
+        let (_eng, handle) = engine::create(48000, 256, None);
+        let mut app = App::new(handle, "none".into());
+        app.midi_device_state(false, "DOREMiDi MIDI-USB", false);
+        assert!(app.midi_out_wanted.is_none());
+        assert_eq!(app.status_line, "MIDI out closed: DOREMiDi MIDI-USB");
+        app.midi_out_wanted = Some("DOREMiDi MIDI-USB".into());
+        app.snapshot_settings();
+        assert_eq!(app.settings.midi_port, "DOREMiDi MIDI-USB");
+        app.close_midi_port();
+        app.snapshot_settings();
+        assert!(app.settings.midi_port.is_empty());
+        // desktop: no hot-plug events, polling is a no-op
+        app.poll_midi_devices();
+        assert_eq!(app.status_line, "MIDI out closed: DOREMiDi MIDI-USB");
     }
 
     /// A note-on pushed into the MIDI input ring plays when the frame polls it.
