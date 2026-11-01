@@ -313,8 +313,10 @@ impl App {
         if !s.midi_port.is_empty() {
             self.open_midi_port(&s.midi_port);
         }
-        if !s.midi_in_port.is_empty() {
+        if !s.midi_in_port.is_empty() && s.midi_in_port != "none" {
             self.open_midi_in(&s.midi_in_port);
+        } else {
+            self.midi_in_choice = s.midi_in_port.clone();
         }
     }
 
@@ -409,10 +411,12 @@ impl App {
         }
     }
 
-    /// Close the chosen MIDI input (the virtual port stays open).
+    /// Close the chosen MIDI input (the virtual port stays open). The choice
+    /// becomes "none", which, unlike never having chosen, stops a plugged-in
+    /// device from being opened automatically.
     pub fn close_midi_in(&mut self) {
         self.midi_in.retain(|m| m.is_virtual);
-        self.midi_in_choice.clear();
+        self.midi_in_choice = "none".to_string();
         self.release_midi_keys();
     }
 
@@ -438,7 +442,14 @@ impl App {
         self.midi_ports = midi::list_ports();
         self.set_status("MIDI devices changed");
         let choice = self.midi_in_choice.clone();
-        if choice == "all" {
+        if choice.is_empty() && !self.midi_in_ports.is_empty() {
+            // never chosen: a controller that just appeared is meant to be
+            // played, so listen to every input until the user picks one
+            self.open_midi_in("all");
+            if self.midi_in.iter().any(|m| !m.is_virtual) {
+                self.set_status("MIDI in connected automatically (Song > Input to change)");
+            }
+        } else if choice == "all" {
             // reopen so the new set of devices is the one listening
             if self.midi_in_ports.is_empty() {
                 self.drop_midi_in();

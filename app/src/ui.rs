@@ -1191,7 +1191,7 @@ impl App {
                 (None, c) => format!("{c} (not found)"),
             };
             egui::ComboBox::from_id_salt("midi_in_port").selected_text(shown).width(200.0).show_ui(ui, |ui| {
-                if ui.selectable_label(choice.is_empty(), "none").clicked() {
+                if ui.selectable_label(choice.is_empty() || choice == "none", "none").clicked() {
                     action = Some(String::new());
                 }
                 if ui.selectable_label(choice == "all", "all inputs").clicked() {
