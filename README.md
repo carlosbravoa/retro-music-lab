@@ -157,10 +157,10 @@ for `$CHIPSMITH_SF2`, then `assets/*.sf2`, then the usual system locations
 Right-click a note for chip effects (arpeggio, slide, duty, vibrato). Ctrl+E
 step-records at the playhead. Ctrl+Shift+L loops the selected bars.
 
-Keys (F1 in the app lists them): Space play/stop · Home to start · Ctrl+R record · Ctrl+L loop ·
+Keys (F1 in the app lists them): Space play/stop · Home / End to start / last bar · Ctrl+R record · Ctrl+L loop ·
 Ctrl+M metronome · Ctrl+K scale lock · Ctrl+H chord mode · Tab roll/grid ·
 Ctrl+S save · Ctrl+O open · Ctrl+Z / Ctrl+Y undo/redo (or ↶ ↷ in the
-transport) · Ctrl+A select all ·
+transport; the roll and grid scroll to the change) · Ctrl+A select all ·
 Ctrl+C / Ctrl+X / Ctrl+V copy, cut, paste (at the playhead's bar) ·
 Ctrl+Shift+V paste after the track's last note · Ctrl+D duplicate selection ·
 Delete remove selection · F2/F3 velocity · PageUp/PageDown octave (also oct

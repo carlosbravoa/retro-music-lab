@@ -120,7 +120,7 @@ fn undo_history_steps_several_at_once() {
     for i in 0..5u8 {
         app.doc.edit(format!("edit {i}"), |s| s.tracks[0].notes.push(Note::new(i as Tick * 10, 10, 60 + i, 100)));
     }
-    assert_eq!(app.doc.undo_n(3).as_deref(), Some("edit 2"));
+    assert_eq!(app.doc.undo_n(3).map(|(l, _)| l).as_deref(), Some("edit 2"));
     assert_eq!(app.doc.undo_labels().count(), 2);
     assert_eq!(app.doc.redo_labels().collect::<Vec<_>>(), vec!["edit 2", "edit 3", "edit 4"]);
     assert_eq!(app.doc.song().tracks[0].notes.len(), 2);
@@ -131,6 +131,37 @@ fn undo_history_steps_several_at_once() {
     assert_eq!(app.status_line, "Undid 4 steps to before \"edit 0\"");
     assert!(!app.doc.can_undo());
     assert_eq!(app.doc.undo_n(1), None, "nothing left");
+}
+
+#[test]
+fn undo_far_right_of_the_view_scrolls_the_roll_there() {
+    let mut app = app("nes");
+    let bar = app.doc.song().ticks_per_bar();
+    // an edit on the bass in bar 40, low down, while the roll shows bar 1 of the lead
+    let bass = 1;
+    app.doc.edit("add note", |s| s.tracks[bass].notes.push(Note::new(39 * bar, PPQ as Tick, 30, 100)));
+    app.selected = Some(0);
+    app.roll.scroll_x = 0.0;
+    app.roll.scroll_pitch = 84.0;
+    app.undo_steps(1);
+    assert!(app.roll.scroll_x > 30.0 * bar as f32, "scroll_x {} did not move to bar 40", app.roll.scroll_x);
+    assert!(app.roll.scroll_x <= 39.0 * bar as f32, "the note is on screen");
+    assert!(app.roll.scroll_pitch < 60.0, "pitch 30 brought into view (scroll_pitch {})", app.roll.scroll_pitch);
+    assert_eq!(app.selected, Some(bass), "the track of the change is selected");
+    assert_eq!(app.grid.col, bass);
+    assert_eq!(app.grid.row, (39 * bar / app.quant.ticks()) as usize);
+    // redo comes back to the same place; a tempo change moves nothing
+    app.roll.scroll_x = 0.0;
+    app.redo_steps(1);
+    assert!(app.roll.scroll_x > 30.0 * bar as f32);
+    let x = app.roll.scroll_x;
+    app.doc.edit("tempo", |s| s.tempos[0].bpm = 99.0);
+    app.undo_steps(1);
+    assert_eq!(app.roll.scroll_x, x);
+    // ◀◀ / Home reveal the playhead even with Follow off
+    app.roll.follow = false;
+    app.seek_reveal(0);
+    assert_eq!(app.roll.reveal_at, Some(0));
 }
 
 #[test]

@@ -549,7 +549,7 @@ impl App {
             ui.horizontal_wrapped(|ui| {
                 let big = |t: &str| RichText::new(t).size(17.0);
                 if ui.add(egui::Button::new(big("◀◀")).min_size(Vec2::new(34.0, 30.0))).on_hover_text("To start (Home)").clicked() {
-                    self.handle.send(Command::Seek(0));
+                    self.seek_reveal(0);
                 }
                 let play = ui.add(egui::Button::new(big(if playing { "■" } else { "▶" })).min_size(Vec2::new(44.0, 30.0)).fill(if playing { theme::faint(ACCENT, 90) } else { theme::PANEL_2 }));
                 if play.on_hover_text("Play / stop (Space)").clicked() {
@@ -1369,7 +1369,7 @@ impl App {
                             ("Space", "play / stop"),
                             ("Ctrl+R", "record into the selected track (1-bar count-in); with Loop on, every pass adds notes"),
                             ("Help > Tutorials", "step-by-step guides: first beat, melody, accompaniment, sounds, arranging"),
-                            ("Home", "to start"),
+                            ("Home / End", "to start / to the last bar with notes (the roll scrolls there)"),
                             ("Ctrl+L", "loop on/off"),
                             ("Ctrl+M", "metronome"),
                             ("Z … /  and  Q … ]", "play notes (two rows, from C3 and C4)"),
@@ -1400,7 +1400,7 @@ impl App {
                             ("Ctrl+V", "paste at the start of the playhead's bar (grid: at the cursor)"),
                             ("Ctrl+Shift+V", "paste after the last note of the track"),
                             ("Right-click empty roll", "Paste here / Select all in this bar"),
-                            ("Ctrl+Z / Ctrl+Y", "undo / redo (also ↶ ↷ in the transport)"),
+                            ("Ctrl+Z / Ctrl+Y", "undo / redo (also ↶ ↷ in the transport); the view scrolls to the change and selects its track"),
                             ("Edit > History", "jump back or forward several steps at once"),
                             ("Follow (transport)", "scroll the roll with the playhead; play turns it back on after you scroll"),
                             ("oct - + / vel (status bar)", "octave and velocity of the keyboard and on-screen piano"),

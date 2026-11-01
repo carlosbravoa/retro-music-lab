@@ -355,8 +355,8 @@ impl App {
                     "grid_cursor": {"row": self.grid.row, "track": self.grid.col},
                 }))
             }
-            Request::Undo => Ok(json!({"undone": self.doc.undo()})),
-            Request::Redo => Ok(json!({"redone": self.doc.redo()})),
+            Request::Undo => Ok(json!({"undone": self.doc.undo().map(|(l, _)| l)})),
+            Request::Redo => Ok(json!({"redone": self.doc.redo().map(|(l, _)| l)})),
             Request::AssistDrums { style, bars } => {
                 bar_range(self.doc.song(), bars)?;
                 let notes = engine::assist::drum_pattern(self.doc.song(), &style, bars).ok_or_else(|| format!("unknown style '{style}' (rock, funk, breakbeat, halftime, four, march, shuffle)"))?;

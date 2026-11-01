@@ -36,6 +36,11 @@ pub struct RollView {
     /// Song key and whether to tint its scale rows; set by the caller every frame.
     pub key: Option<Key>,
     pub shade_scale: bool,
+    /// A seek happened (◀◀, Home / End, a section): put this tick at 10 % from
+    /// the left on the next frame, even with Follow off. Taken by `show`.
+    pub reveal_at: Option<Tick>,
+    /// Size of the note area at the last frame, in points (for `reveal`).
+    view: Vec2,
 }
 
 #[derive(Clone, Copy)]
@@ -72,7 +77,7 @@ pub fn notes_in_rect(notes: &[Note], t0: Tick, t1: Tick, p_lo: u8, p_hi: u8) -> 
 
 impl Default for RollView {
     fn default() -> Self {
-        RollView { px_per_beat: 48.0, row_h: 10.0, scroll_x: 0.0, scroll_pitch: 84.0, follow: true, follow_pref: true, selection: HashSet::new(), loop_range: None, drag: None, ctx_note: None, ctx_empty: None, can_paste: false, select_mode: false, key: None, shade_scale: true }
+        RollView { px_per_beat: 48.0, row_h: 10.0, scroll_x: 0.0, scroll_pitch: 84.0, follow: true, follow_pref: true, selection: HashSet::new(), loop_range: None, drag: None, ctx_note: None, ctx_empty: None, can_paste: false, select_mode: false, key: None, shade_scale: true, reveal_at: None, view: Vec2::new(800.0, 500.0) }
     }
 }
 
@@ -121,6 +126,24 @@ pub const PALETTE: [Color32; 8] = crate::theme::TRACK_COLORS;
 const VEL_H: f32 = 56.0;
 
 impl RollView {
+    /// Scroll so ticks `lo..hi` and pitches `pitch_lo..=pitch_hi` are on screen
+    /// (after an undo or redo). A tick range already fully visible is left
+    /// alone; one that fits is centred, a longer one starts at 10 % of the
+    /// width. Pitches out of view are centred. Follow is not touched.
+    pub fn reveal(&mut self, lo: Tick, hi: Tick, pitch_lo: u8, pitch_hi: u8) {
+        let px_per_tick = self.px_per_beat / PPQ as f32;
+        let vis = self.view.x / px_per_tick;
+        let (lo, hi) = (lo as f32, hi.max(lo + 1) as f32);
+        if lo < self.scroll_x || hi > self.scroll_x + vis {
+            self.scroll_x = if hi - lo <= vis * 0.8 { (lo + hi) * 0.5 - vis * 0.5 } else { lo - vis * 0.1 }.max(0.0);
+        }
+        let rows = self.view.y / self.row_h;
+        let (plo, phi) = (pitch_lo.min(pitch_hi) as f32, pitch_lo.max(pitch_hi) as f32 + 1.0);
+        if phi > self.scroll_pitch || plo < self.scroll_pitch - rows {
+            self.scroll_pitch = ((plo + phi) * 0.5 + rows * 0.5).clamp(12.0, 127.0);
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn show(&mut self, ui: &mut egui::Ui, song: &Song, selected: Option<usize>, playhead: Tick, playing: bool, quant: Tick, extra: &[Note], ann: Option<&Annotations>) -> RollAction {
         let avail = ui.available_size();
@@ -152,6 +175,10 @@ impl RollView {
 
         let px_per_tick = self.px_per_beat / PPQ as f32;
         let visible_ticks = grid.width() / px_per_tick;
+        self.view = grid.size();
+        if let Some(t) = self.reveal_at.take() {
+            self.scroll_x = (t as f32 - visible_ticks * 0.1).max(0.0);
+        }
         if playing && self.follow && self.drag.is_none() {
             let ph = playhead as f32;
             if ph < self.scroll_x || ph > self.scroll_x + visible_ticks * 0.9 {

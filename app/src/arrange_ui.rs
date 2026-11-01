@@ -31,7 +31,7 @@ impl App {
             self.looping = true;
             self.apply_loop();
             if !self.handle.status.is_playing() {
-                self.handle.send(engine::Command::Seek(lo));
+                self.seek_reveal(lo);
             }
         }
     }

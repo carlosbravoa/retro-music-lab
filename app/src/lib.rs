@@ -1211,20 +1211,48 @@ impl App {
         self.set_status(if platform::touch_first() { "Tap the piano over the beat. ● records a pass." } else { "Play Z-/ or Q-] over the beat. Scale keeps you in key. ● records a pass." });
     }
 
-    /// Undo `n` steps at once (Edit > History) and say where that landed.
+    /// Undo `n` steps (Ctrl+Z, ↶, Edit > History), say where that landed and
+    /// bring the change into view.
     pub fn undo_steps(&mut self, n: usize) {
-        if let Some(l) = self.doc.undo_n(n) {
+        if let Some((l, span)) = self.doc.undo_n(n) {
             self.roll.selection.clear();
             self.set_status(if n == 1 { format!("Undo {l}") } else { format!("Undid {n} steps to before \"{l}\"") });
+            self.show_span(&span);
         }
     }
 
-    /// Redo `n` steps at once (Edit > History).
+    /// Redo `n` steps (Ctrl+Y, ↷, Edit > History) and bring the change into view.
     pub fn redo_steps(&mut self, n: usize) {
-        if let Some(l) = self.doc.redo_n(n) {
+        if let Some((l, span)) = self.doc.redo_n(n) {
             self.roll.selection.clear();
             self.set_status(if n == 1 { format!("Redo {l}") } else { format!("Redid {n} steps up to \"{l}\"") });
+            self.show_span(&span);
         }
+    }
+
+    /// Select the first track an undo step touched and scroll the roll and
+    /// the grid to its changed notes, so an undo never happens off screen.
+    fn show_span(&mut self, span: &engine::EditSpan) {
+        let n = self.doc.song().tracks.len();
+        let Some(&ti) = span.tracks.iter().find(|t| **t < n) else { return };
+        if self.selected != Some(ti) {
+            self.selected = Some(ti);
+            self.tracks_ui.scroll_to_selected = true;
+        }
+        self.grid.col = ti;
+        if span.notes > 0 {
+            self.roll.reveal(span.lo, span.hi, span.pitch_lo, span.pitch_hi);
+            self.grid.row = (span.lo / self.quant.ticks().max(1)) as usize;
+            self.grid.scroll_to_cursor = true;
+        }
+    }
+
+    /// Move the playhead and scroll the roll to it, Follow or not (◀◀, Home,
+    /// End, a section): otherwise the bar moves off screen and nothing seems
+    /// to happen.
+    pub fn seek_reveal(&mut self, t: Tick) {
+        self.handle.send(Command::Seek(t));
+        self.roll.reveal_at = Some(t);
     }
 
     // ------------------------------------------------------------ clipboard
@@ -1367,7 +1395,13 @@ impl App {
         }
         match keycode {
             Some(Keycode::Space) => return self.toggle_play(),
-            Some(Keycode::Home) => return self.handle.send(Command::Seek(0)),
+            Some(Keycode::Home) => return self.seek_reveal(0),
+            Some(Keycode::End) => {
+                // start of the last bar that has notes
+                let song = self.doc.song();
+                let (bar, _) = song.bar_beat(song.end_tick().saturating_sub(1));
+                return self.seek_reveal(song.tick_of_bar(bar));
+            }
             Some(Keycode::Escape) => {
                 // all notes off; with nothing held, also drop the roll selection
                 self.handle.send(Command::Panic);
@@ -1382,24 +1416,9 @@ impl App {
                 return;
             }
             Some(Keycode::Delete) | Some(Keycode::Backspace) => return self.delete_selection(),
-            Some(Keycode::Z) if ctrl && shift => {
-                if let Some(l) = self.doc.redo() {
-                    self.set_status(format!("Redo {l}"));
-                }
-                return;
-            }
-            Some(Keycode::Z) if ctrl => {
-                if let Some(l) = self.doc.undo() {
-                    self.set_status(format!("Undo {l}"));
-                }
-                return;
-            }
-            Some(Keycode::Y) if ctrl => {
-                if let Some(l) = self.doc.redo() {
-                    self.set_status(format!("Redo {l}"));
-                }
-                return;
-            }
+            Some(Keycode::Z) if ctrl && shift => return self.redo_steps(1),
+            Some(Keycode::Z) if ctrl => return self.undo_steps(1),
+            Some(Keycode::Y) if ctrl => return self.redo_steps(1),
             Some(Keycode::S) if ctrl => {
                 if self.doc.path.is_some() {
                     self.save();
