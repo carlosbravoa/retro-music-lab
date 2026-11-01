@@ -24,7 +24,7 @@ to standard MIDI. Full scope and milestones: `SCOPE.md`.
   otherwise, voice stealing and drums cutting each other on the shared
   channel.
 - Piano roll with mouse editing (click adds, drag moves, edge resizes, drag a
-  box on empty space to select, Delete), copy / cut / paste of notes (also as
+  box on empty space to select, Delete), time and row zoom (pinch on touch), copy / cut / paste of notes (also as
   `.score` lines on the system clipboard), scale rows shaded in the song key,
   one-tap undo / redo buttons (↶ ↷ in the transport) and an undo history
   (Edit > History), context hints in the status bar, tracker
@@ -54,7 +54,9 @@ to standard MIDI. Full scope and milestones: `SCOPE.md`.
   editor with envelope graph and chip-specific controls, user preset library
   and song templates (`File > Save as template`), on-screen keyboard with the
   key map (or two octaves of big touch keys with octave buttons and a
-  two-finger pan: View > Big piano keys), velocity lane, oscilloscope, native file dialogs, welcome screen.
+  two-finger pan: View > Big piano keys), velocity lane, oscilloscope, a
+  channel view of every chip (View > Channels), native file dialogs, welcome
+  screen.
 
 ## Android tablets
 
