@@ -37,6 +37,22 @@ and delete items as they land.
   on several tracks, drums ringing together) can distort. A soft knee or a
   simple peak limiter on the rack mix would keep it clean without changing
   the level of ordinary songs.
+- **NES DPCM voice.** The core has pulse 1, pulse 2, triangle and noise
+  (`crates/chips/src/cores/nes.rs`: "No DPCM yet"). Add the fifth channel as
+  a `voice=dpcm` kind: 1-bit delta samples at the 16 hardware rates, plus
+  7-bit direct PCM, with a kit mapping drum keys to samples. Sample sources
+  are the WAV pads planned for the sampler wave (encode WAV to DPCM at
+  import). The nonlinear mixer already has the `tnd` term for it.
+
+## Views
+
+- **Channel view per chip.** A tracker user expects to see the hardware
+  channels: for the NES, pulse 1, pulse 2, triangle, noise (and DPCM) as
+  columns, each showing which track/sound is on it and the note playing,
+  with the extra units in loose mode as further groups. Candidate places:
+  a Channels tab next to Sound/Assist/Song, or a strip under the pattern
+  grid. Read-only at first (it comes from the rack's voice states), later a
+  way to pin a sound to a channel in Hardware accurate mode.
 - **Triangle release.** The NES triangle has no volume, so a software release
   ends by switching the channel off at an arbitrary phase: a click. Ending
   on a zero crossing (or letting the linear counter run out) would remove it.
