@@ -15,7 +15,15 @@ struct Unit {
     slots: Vec<Option<ActiveNote>>,
     /// Voice reserved as the second half of a 16-bit POKEY pair.
     partner_of: Vec<Option<usize>>,
+    /// Consecutive macro ticks with no voice allocated. Past `IDLE_TICKS` the
+    /// core is not rendered: every voice has been set silent, so running the
+    /// cycle-exact emulation would only burn battery.
+    idle_ticks: u32,
 }
+
+/// Ticks a unit stays rendered after its last voice ends: one for the silent
+/// voice state to take effect, one more for the decimator to flush.
+const IDLE_TICKS: u32 = 2;
 
 pub struct Rack {
     sample_rate: u32,
@@ -69,7 +77,7 @@ impl Rack {
         }
         let core = new_core(chip, self.sample_rate)?;
         let n = core.voices().len();
-        let mut unit = Unit { chip: chip.to_string(), core, slots: (0..n).map(|_| None).collect(), partner_of: vec![None; n] };
+        let mut unit = Unit { chip: chip.to_string(), core, slots: (0..n).map(|_| None).collect(), partner_of: vec![None; n], idle_ticks: 0 };
         for d in self.defs.values().filter(|d| d.chip == chip) {
             for (k, v) in &d.chip_params {
                 unit.core.set_param(usize::MAX, k, v);
@@ -216,6 +224,7 @@ impl Rack {
         let st = note.frame(&def);
         unit.core.set_voice(v, &st);
         unit.slots[v] = Some(note);
+        unit.idle_ticks = 0;
     }
 
     pub fn note_off(&mut self, inst: u32, key: u8) {
@@ -257,6 +266,11 @@ impl Rack {
     fn tick(&mut self) {
         let defs = &self.defs;
         for u in &mut self.units {
+            if u.slots.iter().all(Option::is_none) {
+                u.idle_ticks = u.idle_ticks.saturating_add(1);
+            } else {
+                u.idle_ticks = 0;
+            }
             for v in 0..u.slots.len() {
                 let mut done = false;
                 if let Some(n) = u.slots[v].as_mut() {
@@ -303,10 +317,19 @@ impl Rack {
             if self.mix.len() < n * 2 {
                 self.mix.resize(n * 2, 0.0);
             }
+            if self.units.iter().all(|u| u.idle_ticks > IDLE_TICKS) {
+                // nothing sounds: skip the emulation (the DC blockers have
+                // settled too, so there is nothing to add)
+                done += n;
+                self.frame_acc -= n as f64;
+                continue;
+            }
             let mix = &mut self.mix[..n * 2];
             mix.fill(0.0);
             for u in &mut self.units {
-                u.core.render_add(mix);
+                if u.idle_ticks <= IDLE_TICKS {
+                    u.core.render_add(mix);
+                }
             }
             for (i, f) in mix.chunks_exact(2).enumerate() {
                 for ch in 0..2 {
@@ -351,6 +374,32 @@ mod tests {
         let mut buf = vec![0f32; 2 * 800]; // exactly one 60 Hz frame: tick runs first
         r.render_add(&mut buf);
         assert!(buf.iter().any(|x| x.abs() > 0.001), "closed hat rendered silence");
+    }
+
+    #[test]
+    fn idle_units_are_not_emulated_until_the_next_note() {
+        let mut r = Rack::new(48000);
+        r.configure(vec![def(1, &[("chip", "nes"), ("voice", "pulse")])]);
+        let frame = 2 * 800; // one 60 Hz macro frame
+        r.note_on(1, 60, 100, &[]);
+        let mut buf = vec![0f32; frame];
+        r.render_add(&mut buf);
+        assert!(buf.iter().any(|x| x.abs() > 0.001), "note rendered silence");
+        r.all_notes_off();
+        for _ in 0..IDLE_TICKS + 2 {
+            buf.fill(0.0);
+            r.render_add(&mut buf);
+        }
+        assert!(r.units.iter().all(|u| u.idle_ticks > IDLE_TICKS), "unit never went idle");
+        buf.fill(0.0);
+        r.render_add(&mut buf);
+        assert!(buf.iter().all(|x| *x == 0.0), "idle unit still wrote samples");
+        // a new note wakes it before the next tick
+        r.note_on(1, 64, 100, &[]);
+        assert_eq!(r.units[0].idle_ticks, 0);
+        let mut small = vec![0f32; 2 * 64];
+        r.render_add(&mut small);
+        assert!(small.iter().any(|x| x.abs() > 0.001), "woken unit rendered silence");
     }
 
     #[test]

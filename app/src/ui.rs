@@ -37,6 +37,15 @@ fn song_filter() -> rfd::FileDialog {
     rfd::FileDialog::new().add_filter("Chipsmith song / MIDI", &["score", "mid", "midi"]).add_filter("All files", &["*"])
 }
 
+/// Menu label with its shortcut, which a touch screen has no use for.
+fn sc(label: &str, key: &str) -> String {
+    if crate::platform::touch_first() {
+        label.to_string()
+    } else {
+        format!("{label:<18}{key}")
+    }
+}
+
 impl App {
     /// Write an autosave every two minutes while the song is dirty.
     pub fn poll_autosave(&mut self) {
@@ -296,7 +305,7 @@ impl App {
                             }
                         }
                     });
-                    if ui.button("Save        Ctrl+S").clicked() {
+                    if ui.button(sc("Save", "Ctrl+S")).clicked() {
                         ui.close();
                         if self.doc.path.is_some() {
                             self.save();
@@ -333,21 +342,21 @@ impl App {
                     }
                 });
                 ui.menu_button("Edit", |ui| {
-                    let undo_label = self.doc.undo_labels().next().map(|l| format!("Undo {l}      Ctrl+Z")).unwrap_or_else(|| "Undo".into());
+                    let undo_label = self.doc.undo_labels().next().map(|l| sc(&format!("Undo {l}"), "Ctrl+Z")).unwrap_or_else(|| "Undo".into());
                     if ui.add_enabled(self.doc.can_undo(), egui::Button::new(undo_label)).clicked() {
                         self.doc.undo();
                         ui.close();
                     }
-                    if ui.add_enabled(self.doc.can_redo(), egui::Button::new("Redo      Ctrl+Y")).clicked() {
+                    if ui.add_enabled(self.doc.can_redo(), egui::Button::new(sc("Redo", "Ctrl+Y"))).clicked() {
                         self.doc.redo();
                         ui.close();
                     }
                     ui.separator();
-                    if ui.button("Select all notes     Ctrl+A").clicked() {
+                    if ui.button(sc("Select all notes", "Ctrl+A")).clicked() {
                         self.select_all();
                         ui.close();
                     }
-                    if ui.button("Delete selection     Del").clicked() {
+                    if ui.button(sc("Delete selection", "Del")).clicked() {
                         self.delete_selection();
                         ui.close();
                     }
@@ -366,10 +375,10 @@ impl App {
                     }
                 });
                 ui.menu_button("View", |ui| {
-                    if ui.radio(self.view == View::Roll, "Piano roll      Tab").clicked() {
+                    if ui.radio(self.view == View::Roll, sc("Piano roll", "Tab")).clicked() {
                         self.view = View::Roll;
                     }
-                    if ui.radio(self.view == View::Grid, "Pattern grid    Tab").clicked() {
+                    if ui.radio(self.view == View::Grid, sc("Pattern grid", "Tab")).clicked() {
                         self.view = View::Grid;
                         self.grid.scroll_to_cursor = true;
                     }
@@ -379,7 +388,7 @@ impl App {
                     ui.checkbox(&mut self.uist.show_scope, "Oscilloscope");
                     ui.checkbox(&mut self.roll.follow, "Follow playhead");
                     ui.separator();
-                    if ui.button("Zoom in         Ctrl+wheel").clicked() {
+                    if ui.button(sc("Zoom in", "Ctrl+wheel")).clicked() {
                         self.roll.px_per_beat = (self.roll.px_per_beat * 1.25).min(400.0);
                     }
                     if ui.button("Zoom out").clicked() {
@@ -390,19 +399,19 @@ impl App {
                         self.roll.px_per_beat = 48.0;
                     }
                     ui.separator();
-                    if ui.button(format!("UI scale +      Ctrl+=   ({}x)", self.ui_scale)).clicked() {
+                    if ui.button(sc(&format!("UI scale +   ({}x)", self.ui_scale), "Ctrl+=")).clicked() {
                         self.set_scale(self.ui_scale + 0.25);
                     }
-                    if ui.button("UI scale -      Ctrl+-").clicked() {
+                    if ui.button(sc("UI scale -", "Ctrl+-")).clicked() {
                         self.set_scale(self.ui_scale - 0.25);
                     }
-                    if ui.button("UI scale auto   Ctrl+0").clicked() {
+                    if ui.button(sc("UI scale auto", "Ctrl+0")).clicked() {
                         self.set_scale(self.auto_scale);
                     }
                 });
                 ui.menu_button("Help", |ui| {
                     ui.menu_button("Tutorials", |ui| self.tutorial_list(ui, false));
-                    if ui.button("Keyboard shortcuts    F1").clicked() {
+                    if ui.button(sc("Keyboard shortcuts", "F1")).clicked() {
                         self.uist.show_help = !self.uist.show_help;
                         ui.close();
                     }
@@ -534,12 +543,9 @@ impl App {
 
         // ---------------------------------------------------------- bottom
         egui::TopBottomPanel::bottom("status").show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(&self.status_line).color(TEXT_DIM));
-                if !self.roll.selection.is_empty() {
-                    ui.label(RichText::new(format!("· {} notes selected (Ctrl+Shift+L loops them, Ctrl+D duplicates)", self.roll.selection.len())).small().color(ACCENT));
-                }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            // right side first so the message on the left truncates instead
+            // of running under the meters on a narrow screen
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let st = &self.handle.status;
                     let mut chips_txt = Vec::new();
                     for (i, chip) in chips::presets::CHIPS.iter().enumerate() {
@@ -569,8 +575,14 @@ impl App {
                             }
                         }
                     }
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        ui.add(egui::Label::new(RichText::new(&self.status_line).color(TEXT_DIM)).truncate());
+                        if !self.roll.selection.is_empty() {
+                            let how = if crate::platform::touch_first() { "Edit menu: quantize, humanize, delete" } else { "Ctrl+Shift+L loops them, Ctrl+D duplicates" };
+                            ui.add(egui::Label::new(RichText::new(format!("· {} notes selected ({how})", self.roll.selection.len())).small().color(ACCENT)).truncate());
+                        }
+                    });
                 });
-            });
         });
         if self.uist.show_keys {
             egui::TopBottomPanel::bottom("keys").frame(egui::Frame::NONE).show(ctx, |ui| {

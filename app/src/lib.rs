@@ -1130,11 +1130,30 @@ pub fn run() -> Result<()> {
         app.start_tutorial_by_id(id);
     }
     if !cli.no_mcp {
-        let (tx, rx) = std::sync::mpsc::channel();
+        // Calls are answered on the UI thread, which may be idling in
+        // wait_event_timeout: a forwarding thread pushes an SDL event per call
+        // so the agent never waits for the idle timeout.
+        let (tx, rx) = std::sync::mpsc::channel::<mcp::Call>();
+        let (tx_ui, rx_ui) = std::sync::mpsc::channel::<mcp::Call>();
+        // register_event is unsafe only because the type id must come from SDL
+        let wake = sdl.event().ok().and_then(|ev| unsafe { ev.register_event() }.ok().map(|ty| (ev.event_sender(), ty)));
+        std::thread::Builder::new()
+            .name("chipsmith-mcp-wake".into())
+            .spawn(move || {
+                while let Ok(c) = rx.recv() {
+                    if tx_ui.send(c).is_err() {
+                        break;
+                    }
+                    if let Some((sender, ty)) = &wake {
+                        let _ = sender.push_event(Event::User { timestamp: 0, window_id: 0, type_: *ty, code: 0, data1: std::ptr::null_mut(), data2: std::ptr::null_mut() });
+                    }
+                }
+            })
+            .ok();
         match mcp::start(tx) {
             Ok(info) => {
                 eprintln!("MCP server at {}", info.url);
-                app.mcp_rx = Some(rx);
+                app.mcp_rx = Some(rx_ui);
                 app.uist.mcp_url = info.url.clone();
             }
             Err(e) => eprintln!("MCP server not started: {e}"),
@@ -1261,14 +1280,18 @@ pub fn run() -> Result<()> {
         }
 
         // Idle pacing: while nothing moves (transport stopped, no key held, no
-        // sound, no egui animation) wait for an event instead of redrawing, up
-        // to 100 ms so status polled from the audio thread stays fresh.
+        // sound, no egui animation) wait for an event instead of redrawing.
+        // Up to 100 ms while sound still tails off so the meter and scope
+        // follow it, then 500 ms: input, MCP calls and lifecycle changes all
+        // arrive as events and end the wait at once.
         let repaint = viewport_output.values().map(|v| v.repaint_delay).min().unwrap_or(std::time::Duration::ZERO);
         let st = &app.handle.status;
         let sounding = st.active_keys[0].load(Ordering::Relaxed) != 0 || st.active_keys[1].load(Ordering::Relaxed) != 0;
         let busy = st.is_playing() || app.recording || !app.held.is_empty() || sounding || repaint.is_zero() || app.rescale || cli.screenshot.is_some();
         if !busy {
-            let ms = repaint.as_millis().clamp(1, 100) as u32;
+            let tail = st.peak.load(Ordering::Relaxed) > 0;
+            let cap = if tail { 100 } else { 500 };
+            let ms = repaint.as_millis().clamp(1, cap) as u32;
             if let Some(ev) = event_pump.wait_event_timeout(ms) {
                 pending.push(ev);
             }
