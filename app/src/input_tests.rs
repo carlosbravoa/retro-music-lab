@@ -1,6 +1,7 @@
 //! State-level tests for live input: MIDI messages (channel 10 routing,
-//! sustain, transport, recording with the message's velocity). They drive
-//! `App` without an audio device, like the tests in `lib.rs`.
+//! sustain, transport, recording with the message's velocity) and the pads
+//! (keypad, fingers, accent). They drive `App` without an audio device, like
+//! the tests in `lib.rs`.
 
 use crate::*;
 
@@ -99,4 +100,100 @@ fn recorded_midi_notes_keep_their_velocity_and_track() {
     assert_eq!(song.tracks[0].notes.iter().map(|n| (n.pitch, n.vel)).collect::<Vec<_>>(), vec![(57, 42)]);
     assert_eq!(song.tracks[drums].notes.iter().map(|n| (n.pitch, n.vel)).collect::<Vec<_>>(), vec![(38, 120)]);
     assert!(app.status_line.starts_with("Recorded 2 notes"));
+}
+
+fn kp(app: &mut App, sc: Scancode, down: bool) {
+    if down {
+        app.key_down(sc, None, Mod::NOMOD, false);
+    } else {
+        app.key_up(sc);
+    }
+}
+
+#[test]
+fn keypad_plays_pads_with_accent_and_soft() {
+    let (_eng, mut app) = app("nes");
+    let drums = app.doc.song().tracks.iter().position(|t| t.is_percussion()).unwrap();
+    app.selected = Some(drums);
+    app.pads.follow_track(app.selected_is_percussion());
+    assert_eq!(app.pads.bank, pads::DRUMS);
+    kp(&mut app, Scancode::Kp1, true);
+    assert_eq!(app.held.get(&HeldKey::Pad(8)), Some(&vec![36]), "Kp1 = kick");
+    assert!(app.pad_lit(8));
+    kp(&mut app, Scancode::Kp1, false);
+    assert!(app.held.is_empty());
+    // hold + for accent: the pad plays nothing itself
+    kp(&mut app, Scancode::KpPlus, true);
+    assert!(app.held.is_empty() && app.pads.accent);
+    app.step_record = true;
+    kp(&mut app, Scancode::Kp2, true);
+    kp(&mut app, Scancode::Kp2, false);
+    kp(&mut app, Scancode::KpPlus, false);
+    let snare = app.doc.song().tracks[drums].notes.iter().find(|n| n.pitch == 38).cloned().unwrap();
+    assert_eq!(snare.vel, pads::ACCENT_VEL, "step record writes the accented hit");
+    kp(&mut app, Scancode::KpMinus, true);
+    kp(&mut app, Scancode::Kp3, true);
+    kp(&mut app, Scancode::Kp3, false);
+    kp(&mut app, Scancode::KpMinus, false);
+    assert!(app.doc.song().tracks[drums].notes.iter().any(|n| n.pitch == 42 && n.vel == pads::SOFT_VEL));
+    // Ctrl+keypad stays the UI scale
+    let scale = app.ui_scale;
+    app.key_down(Scancode::KpPlus, Some(Keycode::KpPlus), Mod::LCTRLMOD, false);
+    assert!(app.ui_scale > scale);
+    assert!(!app.pads.accent);
+    // NumLock picks the next bank, which then sticks
+    kp(&mut app, Scancode::NumLockClear, true);
+    assert_eq!(app.pads.bank, pads::SCALE);
+    assert!(app.pads.user_bank);
+    kp(&mut app, Scancode::Kp1, true);
+    assert!(app.held.is_empty(), "scale pads are silent on a drum track");
+    assert!(app.status_line.starts_with("Pads: this is a drum track"));
+}
+
+#[test]
+fn scale_pads_play_in_key_and_ignore_chord_mode() {
+    let (_eng, mut app) = app("nes");
+    app.selected = Some(0);
+    app.doc.edit("key", |s| s.key = Some("A minor".into()));
+    app.pads.follow_track(false);
+    app.chord_mode = true;
+    app.scale_lock = true;
+    kp(&mut app, Scancode::Kp1, true);
+    assert_eq!(app.held.get(&HeldKey::Pad(8)), Some(&vec![69]), "I = A4 above middle C");
+    kp(&mut app, Scancode::Kp1, false);
+    app.shift_octave(-1);
+    kp(&mut app, Scancode::Kp3, true);
+    assert_eq!(app.held.get(&HeldKey::Pad(10)), Some(&vec![60]), "III = C4 an octave down");
+    kp(&mut app, Scancode::Kp3, false);
+}
+
+#[test]
+fn fingers_on_pads_win_over_the_piano() {
+    use egui::{pos2, Rect, TouchPhase::*};
+    let (_eng, mut app) = app("nes");
+    app.selected = Some(0);
+    app.doc.edit("no key", |s| s.key = None); // C major
+    let r = |x0: f32, y0: f32| Rect::from_min_size(pos2(x0, y0), egui::vec2(60.0, 60.0));
+    // a pad drawn over a piano key (they never overlap on screen; the pad must still win)
+    app.key_hits = vec![(48, r(0.0, 0.0))];
+    app.pad_hits = vec![(8, r(0.0, 0.0)), (9, r(70.0, 0.0)), (pads::ACCENT_PAD as u8, r(140.0, 0.0))];
+    app.finger(Start, 1, pos2(10.0, 10.0));
+    app.finger(Start, 2, pos2(80.0, 10.0));
+    assert_eq!(app.held.len(), 2, "two pads at once");
+    assert_eq!(app.held.get(&HeldKey::Finger(1)), Some(&vec![60]), "pad Kp1 = I, not the piano key");
+    assert!(app.pad_lit(8) && app.pad_lit(9));
+    app.finger(Move, 1, pos2(300.0, 300.0)); // sliding off does not drop the note
+    assert_eq!(app.held.len(), 2);
+    app.finger(End, 1, pos2(300.0, 300.0));
+    app.finger(End, 2, pos2(80.0, 10.0));
+    assert!(app.held.is_empty() && app.pad_fingers.is_empty());
+    // the on-screen accent latches
+    app.finger(Start, 3, pos2(150.0, 10.0));
+    app.finger(End, 3, pos2(150.0, 10.0));
+    assert!(app.pads.accent);
+    // edit mode: a tap plays nothing (egui opens the sound menu)
+    app.uist.pads_edit = true;
+    app.finger(Start, 4, pos2(10.0, 10.0));
+    assert!(app.held.is_empty());
+    app.finger(End, 4, pos2(10.0, 10.0));
 }

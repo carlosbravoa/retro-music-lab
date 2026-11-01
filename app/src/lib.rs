@@ -19,6 +19,8 @@ mod keys;
 mod library;
 mod midi;
 mod midi_in;
+mod pads;
+mod pads_ui;
 mod platform;
 mod settings;
 mod theme;
@@ -69,12 +71,14 @@ pub enum View {
 }
 
 /// What is holding a note down: a PC key, a finger on the on-screen piano or
-/// a key of a MIDI controller (by key number; channels are not told apart).
+/// pads, a key of a MIDI controller (by key number; channels are not told
+/// apart) or a pad played from the keypad or the mouse.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum HeldKey {
     Key(Scancode),
     Finger(i64),
     Midi(u8),
+    Pad(u8),
 }
 
 /// Quantize grid: divisions per beat, optionally triplet.
@@ -148,6 +152,12 @@ pub struct App {
     pub held_track: HashMap<HeldKey, usize>,
     /// MIDI sustain pedal and the keys it holds.
     pub sustain: midi_in::SustainState,
+    /// Pad controller (keypad, on-screen pads).
+    pub pads: pads::Pads,
+    /// On-screen pads as drawn this frame, for the touch handling.
+    pub pad_hits: Vec<(u8, egui::Rect)>,
+    /// Fingers holding an on-screen pad -> pad index.
+    pub pad_fingers: HashMap<i64, usize>,
     pub last_wraps: u32,
     pub settings: settings::Settings,
     /// Current UI scale (points -> pixels) and the detected default.
@@ -223,6 +233,9 @@ impl App {
             pending: HashMap::new(),
             held_track: HashMap::new(),
             sustain: midi_in::SustainState::default(),
+            pads: pads::Pads::default(),
+            pad_hits: Vec::new(),
+            pad_fingers: HashMap::new(),
             last_wraps: 0,
             settings: settings::Settings::default(),
             ui_scale: 1.0,
@@ -271,6 +284,8 @@ impl App {
         self.uist.key_rows = s.key_rows;
         self.uist.hints = s.hints;
         self.midi_ch10_drums = s.midi_ch10_drums;
+        self.uist.show_pads = s.show_pads;
+        self.pads.load_setting(&s.pads);
         if !s.midi_port.is_empty() {
             self.open_midi_port(&s.midi_port);
         }
@@ -296,6 +311,8 @@ impl App {
         self.settings.midi_port = self.midi_out.as_ref().map(|m| m.name.clone()).unwrap_or_default();
         self.settings.midi_in_port = self.midi_in_choice.clone();
         self.settings.midi_ch10_drums = self.midi_ch10_drums;
+        self.settings.show_pads = self.uist.show_pads;
+        self.settings.pads = self.pads.to_setting();
         self.settings.last_file = self.doc.path.as_ref().map(|p| p.display().to_string()).unwrap_or_default();
         self.settings.show_keys = self.uist.show_keys;
         self.settings.show_scope = self.uist.show_scope;
@@ -632,6 +649,61 @@ impl App {
         self.release(HeldKey::Key(sc));
     }
 
+    /// C the pads' tonic sits above: middle C (the Q row) plus the octave shift.
+    pub fn pad_base(&self) -> u8 {
+        (self.keymap.base(false) + 12).clamp(0, 115) as u8
+    }
+
+    /// Pad `pad` went down (keypad, mouse or finger `id`): play its sound
+    /// through the keyboard path at the pad velocity. The modifier pads set
+    /// accent / soft instead.
+    pub fn pad_down(&mut self, pad: usize, id: HeldKey) {
+        if pad == pads::ACCENT_PAD {
+            self.pads.accent = true;
+            return;
+        }
+        if pad == pads::SOFT_PAD {
+            self.pads.soft = true;
+            return;
+        }
+        self.tut.keys_played = true;
+        if self.held.contains_key(&id) {
+            return;
+        }
+        let perc = self.selected_is_percussion();
+        let pitches = self.pads.resolve(pad, self.key().as_ref(), self.pad_base(), perc);
+        if pitches.is_empty() {
+            let touch = platform::touch_first();
+            match self.pads.sound(pad) {
+                pads::PadSound::Degree(_) | pads::PadSound::Chord(_) => self.set_status(if touch { "Pads: this is a drum track. Pick the Drums bank, or select a melodic track" } else { "Pads: this is a drum track. Pick the Drums bank (NumLock), or select a melodic track" }),
+                pads::PadSound::Drum(_) => self.set_status(if touch { "Pads: drum pads play on a drum track. Pick the Scale bank here" } else { "Pads: drum pads play on a drum track. Pick the Scale bank here (NumLock)" }),
+                _ => {}
+            }
+            return;
+        }
+        let vel = self.pads.velocity(self.keymap.velocity);
+        let track = self.selected.unwrap_or(0);
+        self.press_to(id, pitches, vel, track);
+    }
+
+    /// Pad `pad` (held as `id`) came up.
+    pub fn pad_up(&mut self, pad: usize, id: HeldKey) {
+        match pad {
+            pads::ACCENT_PAD => self.pads.accent = false,
+            pads::SOFT_PAD => self.pads.soft = false,
+            _ => self.release(id),
+        }
+    }
+
+    /// Whether pad `i` is sounding (keypad, mouse or a finger).
+    pub fn pad_lit(&self, i: usize) -> bool {
+        match i {
+            pads::ACCENT_PAD => self.pads.accent,
+            pads::SOFT_PAD => self.pads.soft,
+            _ => self.held.contains_key(&HeldKey::Pad(i as u8)) || self.pad_fingers.iter().any(|(f, p)| *p == i && self.held.contains_key(&HeldKey::Finger(*f))),
+        }
+    }
+
     /// A finger landed on (or slid onto) key `raw` of the on-screen piano.
     pub fn touch_down(&mut self, finger: i64, raw: u8) {
         self.tut.keys_played = true;
@@ -671,6 +743,33 @@ impl App {
     pub fn finger(&mut self, phase: egui::TouchPhase, finger_id: i64, pos: egui::Pos2) {
         use egui::TouchPhase;
         let key = self.key_hits.iter().find(|(_, r)| r.contains(pos)).map(|(k, _)| *k);
+        // the pads come first: a finger on a pad never reaches the piano
+        match phase {
+            TouchPhase::Start => {
+                if let Some(pad) = self.pad_hits.iter().find(|(_, r)| r.contains(pos)).map(|(p, _)| *p as usize) {
+                    if !self.uist.pads_edit {
+                        self.pad_fingers.insert(finger_id, pad);
+                        if pads::is_modifier(pad) {
+                            // on screen the modifiers latch
+                            if pad == pads::ACCENT_PAD {
+                                self.pads.accent = !self.pads.accent;
+                            } else {
+                                self.pads.soft = !self.pads.soft;
+                            }
+                        } else {
+                            self.pad_down(pad, HeldKey::Finger(finger_id));
+                        }
+                    }
+                    return;
+                }
+            }
+            TouchPhase::Move if self.pad_fingers.contains_key(&finger_id) => return,
+            TouchPhase::End | TouchPhase::Cancel if self.pad_fingers.remove(&finger_id).is_some() => {
+                self.release(HeldKey::Finger(finger_id));
+                return;
+            }
+            _ => {}
+        }
         match phase {
             TouchPhase::Start => {
                 let nav = self.strip.nav;
@@ -1086,6 +1185,17 @@ impl App {
         if repeat && !matches!(keycode, Some(Keycode::Up | Keycode::Down | Keycode::Left | Keycode::Right)) {
             return;
         }
+        // the keypad plays the pads (by scancode: with NumLock off its keys
+        // report Home, arrows...); Ctrl+keypad stays the UI scale
+        if !ctrl {
+            if pads::is_bank_key(sc) {
+                self.pads.cycle();
+                return self.set_status(format!("Pads: {} bank (NumLock for the next)", self.pads.current().name));
+            }
+            if let Some(i) = pads::pad_index(sc) {
+                return self.pad_down(i, HeldKey::Pad(i as u8));
+            }
+        }
         match keycode {
             Some(Keycode::Space) => return self.toggle_play(),
             Some(Keycode::Home) => return self.handle.send(Command::Seek(0)),
@@ -1278,6 +1388,9 @@ impl App {
     }
 
     fn key_up(&mut self, sc: Scancode) {
+        if let Some(i) = pads::pad_index(sc) {
+            return self.pad_up(i, HeldKey::Pad(i as u8));
+        }
         self.note_up(sc);
     }
 }
@@ -1310,6 +1423,7 @@ struct Cli {
     play: bool,
     demo: Option<String>,
     grid: bool,
+    pads: bool,
     no_mcp: bool,
     midi_out: Option<String>,
     midi_in: Option<String>,
@@ -1322,7 +1436,7 @@ struct Cli {
 }
 
 fn parse_cli() -> Result<Cli> {
-    let mut cli = Cli { path: None, render: None, seconds: None, screenshot: None, frames: 30, play: false, demo: None, grid: false, no_mcp: false, midi_out: None, midi_in: None, midi_all: false, scale: None, size: (1280, 760), check: false, save: None, tutorial: None };
+    let mut cli = Cli { path: None, render: None, seconds: None, screenshot: None, frames: 30, play: false, demo: None, grid: false, pads: false, no_mcp: false, midi_out: None, midi_in: None, midi_all: false, scale: None, size: (1280, 760), check: false, save: None, tutorial: None };
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -1335,6 +1449,7 @@ fn parse_cli() -> Result<Cli> {
             "--tutorial" => cli.tutorial = Some(args.next().context("--tutorial needs an id: first-beat|melody|accompany|sound|arrange")?),
             "--save" => cli.save = Some(PathBuf::from(args.next().context("--save needs a .score path")?)),
             "--grid" => cli.grid = true,
+            "--pads" => cli.pads = true,
             "--no-mcp" => cli.no_mcp = true,
             "--midi-all" => cli.midi_all = true,
             "--scale" => cli.scale = Some(args.next().context("--scale needs a number")?.parse()?),
@@ -1347,7 +1462,7 @@ fn parse_cli() -> Result<Cli> {
             "--midi-in" => cli.midi_in = Some(args.next().context("--midi-in needs a port name substring or all")?),
             "--demo" => cli.demo = Some(args.next().context("--demo needs a chip: nes|gameboy|c64|atari|gm")?),
             "-h" | "--help" => {
-                println!("chipsmith [song.score|song.mid] [--demo nes|gameboy|c64|atari|gm] [--play] [--check] [--save out.score] [--render out.wav [--seconds N]] [--grid] [--tutorial id] [--no-mcp] [--midi-out name] [--midi-in name|all] [--scale N] [--size WxH (UI points)] [--screenshot out.ppm [--frames N]]");
+                println!("chipsmith [song.score|song.mid] [--demo nes|gameboy|c64|atari|gm] [--play] [--check] [--save out.score] [--render out.wav [--seconds N]] [--grid] [--pads] [--tutorial id] [--no-mcp] [--midi-out name] [--midi-in name|all] [--scale N] [--size WxH (UI points)] [--screenshot out.ppm [--frames N]]");
                 std::process::exit(0);
             }
             other if !other.starts_with('-') => cli.path = Some(PathBuf::from(other)),
@@ -1525,6 +1640,9 @@ pub fn run() -> Result<()> {
     }
     if cli.grid {
         app.view = View::Grid;
+    }
+    if cli.pads {
+        app.uist.show_pads = true;
     }
     if let Some(id) = &cli.tutorial {
         app.start_tutorial_by_id(id);

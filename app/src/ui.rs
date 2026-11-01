@@ -30,6 +30,12 @@ pub struct UiState {
     pub key_rows: bool,
     /// Show context hints in the status bar once the last message is old.
     pub hints: bool,
+    /// On-screen pads above the piano (View > Pads).
+    pub show_pads: bool,
+    /// Pads edit mode: a tap or click on a pad opens its sound menu.
+    pub pads_edit: bool,
+    /// Pad held with the mouse.
+    pub pad_mouse: Option<usize>,
     pub template_dialog: Option<(String, bool)>,
     pub templates: Vec<(String, PathBuf)>,
     pub mcp_url: String,
@@ -446,6 +452,7 @@ impl App {
                     }
                     ui.separator();
                     ui.checkbox(&mut self.uist.show_keys, "Keyboard strip");
+                    ui.checkbox(&mut self.uist.show_pads, "Pads").on_hover_text("16 pads for drums, scale notes or chords; the numeric keypad plays them");
                     ui.checkbox(&mut self.uist.big_keys, "Big piano keys (touch)");
                     ui.checkbox(&mut self.uist.show_scope, "Oscilloscope");
                     ui.checkbox(&mut self.uist.hints, "Hints").on_hover_text("When the last message is a few seconds old, the status bar suggests what to do next");
@@ -684,6 +691,14 @@ impl App {
         if self.uist.show_keys {
             egui::TopBottomPanel::bottom("keys").frame(egui::Frame::NONE).show(ctx, |ui| {
                 crate::keyboard_strip::keyboard_strip(ui, self);
+            });
+        }
+        // above the piano (panels stack outward in the order they are shown)
+        self.pad_hits.clear();
+        self.pads.follow_track(self.selected_is_percussion());
+        if self.uist.show_pads {
+            egui::TopBottomPanel::bottom("pads").resizable(false).exact_height(crate::pads_ui::height()).show(ctx, |ui| {
+                crate::pads_ui::pads_panel(ui, self);
             });
         }
 
