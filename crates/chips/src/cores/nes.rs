@@ -75,25 +75,37 @@ struct TriangleCh {
     next: u32,
     /// Sequencer position 0..31.
     step: u8,
-    /// Gate on and volume > 0.
+    /// The sequencer runs. While stopped it holds its step and the output
+    /// holds that level, as on the hardware (no volume, so no jump).
     on: bool,
+    /// Note off requested: keep running until the waveform passes its
+    /// midpoint (output 7 or 8), then stop there, so the release does not
+    /// click and the next note starts from the middle too.
+    stopping: bool,
+}
+
+/// Steps where the triangle output is at its midpoint (8, 7, 7, 8).
+fn tri_mid(step: u8) -> bool {
+    matches!(step, 7 | 8 | 23 | 24)
 }
 
 impl TriangleCh {
+    /// Starts stopped at the midpoint (step 8, output 7).
     const fn new() -> Self {
-        TriangleCh { t: 0, next: 1, step: 0, on: false }
+        TriangleCh { t: 0, next: 1, step: 8, on: false, stopping: false }
     }
     /// Clocked by the CPU clock: f = CPU / (32 * (t + 1)).
     #[inline]
     fn period(&self) -> u32 {
         self.t as u32 + 1
     }
-    /// 15,14,...,0,0,1,...,15. Ultrasonic periods (t < 2) are treated as
-    /// silence (hardware produces a filtered DC level there).
+    /// 15,14,...,0,0,1,...,15, held while stopped. Ultrasonic periods
+    /// (t < 2) are treated as the midpoint level (hardware produces a
+    /// filtered DC level there).
     #[inline]
     fn out(&self) -> u8 {
-        if !self.on || self.t < 2 {
-            return 0;
+        if self.on && self.t < 2 {
+            return 7;
         }
         if self.step < 16 {
             15 - self.step
@@ -103,8 +115,29 @@ impl TriangleCh {
     }
     #[inline]
     fn clock(&mut self) {
-        self.step = (self.step + 1) & 31;
         self.next = self.period();
+        if !self.on {
+            return;
+        }
+        self.step = (self.step + 1) & 31;
+        if self.stopping && tri_mid(self.step) {
+            self.on = false;
+            self.stopping = false;
+        }
+    }
+    /// Gate from the voice state: start (from wherever the sequencer is
+    /// held) or ask it to stop at the next midpoint.
+    fn gate(&mut self, on: bool) {
+        if on {
+            self.on = true;
+            self.stopping = false;
+        } else if self.on {
+            if tri_mid(self.step) {
+                self.on = false;
+            } else {
+                self.stopping = true;
+            }
+        }
     }
 }
 
@@ -194,7 +227,7 @@ impl Nes {
             *v = (CPU_HZ / NOISE_PERIOD[i] as f64).ln() as f32;
         }
 
-        Nes {
+        let mut nes = Nes {
             sample_rate,
             dec: Decimator::new(CPU_HZ, sample_rate.max(1)),
             pulse: [PulseCh::new(); 2],
@@ -205,7 +238,11 @@ impl Nes {
             noise_log_rate,
             dc_x: 0.0,
             dc_y: 0.0,
-        }
+        };
+        // the held triangle level is DC: start the blocker settled on it so a
+        // new unit does not click
+        nes.dc_x = nes.level();
+        nes
     }
 
     /// Hardware timer for a divider of `div` CPU cycles per sequencer step:
@@ -259,7 +296,7 @@ impl ChipCore for Nes {
             }
             2 => {
                 let ch = &mut self.tri;
-                ch.on = Self::volume4(state) > 0;
+                ch.gate(Self::volume4(state) > 0);
                 if state.freq_hz > 0.0 {
                     ch.t = Self::timer_for(state.freq_hz, 32.0);
                     ch.next = ch.next.min(ch.period());
@@ -293,7 +330,10 @@ impl ChipCore for Nes {
 
     fn reset(&mut self) {
         self.pulse = [PulseCh::new(); 2];
-        self.tri = TriangleCh::new();
+        // the triangle stops where it is: its level is held, so a reset
+        // (all notes off) does not click
+        let step = self.tri.step;
+        self.tri = TriangleCh { step, ..TriangleCh::new() };
         self.noise = NoiseCh::new();
         self.dec = Decimator::new(CPU_HZ, self.sample_rate.max(1));
     }
@@ -419,7 +459,8 @@ mod tests {
         // t = 7 -> f = CPU / (16 * 8) ~ 13982 Hz; anything higher is muted.
         nes.set_voice(0, &state(20000.0, 1.0, 2, true));
         let x = render_mono(&mut nes, 0.1);
-        assert!(x.iter().all(|&v| v == 0.0));
+        // (the held triangle level averages to itself within float rounding)
+        assert!(x.iter().all(|&v| v.abs() < 1e-6));
     }
 
     #[test]
@@ -458,11 +499,41 @@ mod tests {
     fn triangle_mutes_when_gate_off_or_volume_zero() {
         let mut nes = Nes::new(SR);
         nes.set_voice(2, &state(110.0, 1.0, 0, false));
-        assert!(render_mono(&mut nes, 0.05).iter().all(|&v| v == 0.0));
+        assert!(render_mono(&mut nes, 0.05).iter().all(|&v| v.abs() < 1e-6));
         nes.set_voice(2, &state(110.0, 0.0, 0, true));
-        assert!(render_mono(&mut nes, 0.05).iter().all(|&v| v == 0.0));
+        assert!(render_mono(&mut nes, 0.05).iter().all(|&v| v.abs() < 1e-6));
         nes.set_voice(2, &state(110.0, 1.0, 0, true));
         assert!(render_mono(&mut nes, 0.05).iter().any(|&v| v > 0.0));
+    }
+
+    #[test]
+    fn triangle_release_stops_at_the_midpoint_without_a_click() {
+        for hz in [55.0f32, 110.0, 220.0, 440.0] {
+            let mut nes = Nes::new(SR);
+            nes.set_voice(2, &state(hz, 1.0, 0, true));
+            let note = render_mono(&mut nes, 0.2);
+            let max = note.iter().cloned().fold(f32::MIN, f32::max);
+            let min = note.iter().cloned().fold(f32::MAX, f32::min);
+            let range = max - min; // full triangle amplitude, 15 steps
+            // release at many phases: no jump bigger than two steps, ever
+            for k in 0..8 {
+                nes.set_voice(2, &state(hz, 1.0, 0, true));
+                let lead = render_mono(&mut nes, 0.0013 * k as f32 + 0.01);
+                nes.set_voice(2, &state(hz, 0.0, 0, true));
+                let tail = render_mono(&mut nes, 0.1);
+                assert!(!nes.tri.on, "{hz} Hz: stopped after the release");
+                assert!(tri_mid(nes.tri.step), "{hz} Hz: stopped at step {}", nes.tri.step);
+                let x: Vec<f32> = lead.iter().chain(tail.iter()).cloned().collect();
+                let jump = x.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0f32, f32::max);
+                assert!(jump < range * 2.0 / 15.0, "{hz} Hz phase {k}: jump {jump} vs range {range}");
+                // a new note starts from the held midpoint: no jump either
+                nes.set_voice(2, &state(hz, 1.0, 0, true));
+                let again = render_mono(&mut nes, 0.02);
+                let x: Vec<f32> = tail.iter().chain(again.iter()).cloned().collect();
+                let jump = x.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0f32, f32::max);
+                assert!(jump < range * 2.0 / 15.0, "{hz} Hz phase {k}: restart jump {jump}");
+            }
+        }
     }
 
     #[test]
