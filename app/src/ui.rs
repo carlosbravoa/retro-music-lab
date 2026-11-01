@@ -26,6 +26,8 @@ pub struct UiState {
     pub show_scope: bool,
     /// Two octaves of finger-sized keys with octave buttons (touch screens).
     pub big_keys: bool,
+    /// Tint the roll rows of the song key's scale.
+    pub key_rows: bool,
     pub template_dialog: Option<(String, bool)>,
     pub templates: Vec<(String, PathBuf)>,
     pub mcp_url: String,
@@ -412,6 +414,7 @@ impl App {
                     ui.checkbox(&mut self.uist.show_keys, "Keyboard strip");
                     ui.checkbox(&mut self.uist.big_keys, "Big piano keys (touch)");
                     ui.checkbox(&mut self.uist.show_scope, "Oscilloscope");
+                    ui.checkbox(&mut self.uist.key_rows, "Shade scale rows").on_hover_text("Tint the roll rows of the notes in the song key; the tonic is a little stronger");
                     ui.checkbox(&mut self.roll.follow, "Follow playhead");
                     ui.separator();
                     if ui.button(sc("Zoom in", "Ctrl+wheel")).clicked() {
@@ -657,6 +660,8 @@ impl App {
                     None
                 };
                 self.roll.can_paste = self.clip.is_some();
+                self.roll.key = self.key();
+                self.roll.shade_scale = self.uist.key_rows;
                 match self.roll.show(ui, self.doc.song(), self.selected, pos, playing, self.quant.ticks(), &extra, ann.as_ref()) {
                     RollAction::Seek(t) => self.handle.send(Command::Seek(t)),
                     RollAction::AddNote { start, pitch } => {

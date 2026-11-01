@@ -164,7 +164,7 @@ impl App {
             roll: RollView::default(),
             grid: GridView::default(),
             view: View::Roll,
-            uist: ui::UiState { show_keys: true, show_scope: true, ..Default::default() },
+            uist: ui::UiState { show_keys: true, show_scope: true, key_rows: true, ..Default::default() },
             editor: inst_editor::EditorState::default(),
             tracks_ui: tracks_ui::TracksState::default(),
             quit: false,
@@ -219,6 +219,7 @@ impl App {
         self.uist.show_keys = s.show_keys;
         self.uist.show_scope = s.show_scope;
         self.uist.big_keys = s.big_keys;
+        self.uist.key_rows = s.key_rows;
         if !s.midi_port.is_empty() {
             self.open_midi_port(&s.midi_port);
         }
@@ -243,6 +244,7 @@ impl App {
         self.settings.show_keys = self.uist.show_keys;
         self.settings.show_scope = self.uist.show_scope;
         self.settings.big_keys = self.uist.big_keys;
+        self.settings.key_rows = self.uist.key_rows;
     }
 
     pub fn save_settings(&mut self) {

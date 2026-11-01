@@ -6,6 +6,7 @@
 //! the Select toggle in the header is on, which makes it draw the box.
 
 use egui::{Align2, Color32, CornerRadius, FontId, Pos2, Rect, Sense, Stroke, Vec2};
+use engine::theory::Key;
 use score::{Note, Song, Tick, PPQ};
 use std::collections::HashSet;
 
@@ -29,6 +30,9 @@ pub struct RollView {
     /// Drag on empty space draws a selection box (the header's Select toggle).
     /// Always the case with a mouse; on a touch screen it replaces panning.
     pub select_mode: bool,
+    /// Song key and whether to tint its scale rows; set by the caller every frame.
+    pub key: Option<Key>,
+    pub shade_scale: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -65,7 +69,7 @@ pub fn notes_in_rect(notes: &[Note], t0: Tick, t1: Tick, p_lo: u8, p_hi: u8) -> 
 
 impl Default for RollView {
     fn default() -> Self {
-        RollView { px_per_beat: 48.0, row_h: 10.0, scroll_x: 0.0, scroll_pitch: 84.0, follow: true, selection: HashSet::new(), loop_range: None, drag: None, ctx_note: None, ctx_empty: None, can_paste: false, select_mode: false }
+        RollView { px_per_beat: 48.0, row_h: 10.0, scroll_x: 0.0, scroll_pitch: 84.0, follow: true, selection: HashSet::new(), loop_range: None, drag: None, ctx_note: None, ctx_empty: None, can_paste: false, select_mode: false, key: None, shade_scale: true }
     }
 }
 
@@ -94,6 +98,16 @@ pub enum RollAction {
     Cut,
     /// Paste the clip with its bar start at this tick.
     Paste(Tick),
+}
+
+/// The pitch belongs to the key's scale.
+pub fn in_scale(key: &Key, pitch: u8) -> bool {
+    key.in_scale(pitch)
+}
+
+/// The pitch is the key's tonic (any octave).
+pub fn is_tonic(key: &Key, pitch: u8) -> bool {
+    pitch % 12 == key.tonic
 }
 
 fn is_black(p: u8) -> bool {
@@ -439,6 +453,13 @@ impl RollView {
             let row = Rect::from_min_size(Pos2::new(grid.min.x, y), Vec2::new(grid.width(), self.row_h));
             let shade = if is_black(p as u8) { Color32::from_gray(30) } else { Color32::from_gray(38) };
             painter.rect_filled(row.intersect(grid), CornerRadius::ZERO, shade);
+            let key_rows = if perc || !self.shade_scale { None } else { self.key };
+            if let Some(k) = key_rows {
+                let alpha = if is_tonic(&k, p as u8) { 34 } else if in_scale(&k, p as u8) { 18 } else { 0 };
+                if alpha > 0 {
+                    painter.rect_filled(row.intersect(grid), CornerRadius::ZERO, crate::theme::faint(crate::theme::ACCENT_2, alpha));
+                }
+            }
             let key = Rect::from_min_size(Pos2::new(rect.min.x, y), Vec2::new(KEY_W - 2.0, self.row_h - 1.0));
             if perc {
                 let name = score::notes::drum_name(p as u8);
@@ -451,8 +472,10 @@ impl RollView {
             } else {
                 let kc = if is_black(p as u8) { Color32::from_gray(40) } else { Color32::from_gray(200) };
                 painter.rect_filled(key, CornerRadius::ZERO, kc);
-                if p % 12 == 0 && self.row_h >= 8.0 {
-                    painter.text(Pos2::new(rect.min.x + 3.0, y + self.row_h * 0.5), Align2::LEFT_CENTER, score::notes::note_name(p as u8), FontId::monospace(9.0), Color32::from_gray(20));
+                let tonic = self.key.map(|k| is_tonic(&k, p as u8)).unwrap_or(false);
+                if (p % 12 == 0 || tonic) && self.row_h >= 8.0 {
+                    let c = if !tonic { Color32::from_gray(20) } else if is_black(p as u8) { Color32::from_rgb(150, 200, 255) } else { Color32::from_rgb(20, 70, 150) };
+                    painter.text(Pos2::new(rect.min.x + 3.0, y + self.row_h * 0.5), Align2::LEFT_CENTER, score::notes::note_name(p as u8), FontId::monospace(9.0), c);
                 }
             }
         }
@@ -645,6 +668,21 @@ impl RollView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scale_rows_for_a_minor_and_c_major() {
+        let am = Key::parse("A minor").unwrap();
+        let c = Key::parse("C major").unwrap();
+        for p in [57u8, 59, 60, 62, 64, 65, 67, 69] {
+            assert!(in_scale(&am, p) && in_scale(&c, p), "{p}");
+        }
+        for p in [58u8, 61, 63, 66, 68] {
+            assert!(!in_scale(&am, p) && !in_scale(&c, p), "{p}");
+        }
+        assert!(is_tonic(&am, 57) && is_tonic(&am, 69) && is_tonic(&am, 9));
+        assert!(!is_tonic(&am, 60));
+        assert!(is_tonic(&c, 60) && is_tonic(&c, 0) && !is_tonic(&c, 57));
+    }
 
     #[test]
     fn notes_in_rect_overlap_and_pitch_bounds() {
