@@ -168,7 +168,8 @@ and vel in the status bar) · Esc all notes off and clear the selection. Piano
 keys: `Z`–`/` from C3, `Q`–`]` from C4. Numeric keypad: the pads (NumLock
 next bank, hold `+` / `-` for accent / soft, Shift+pad repeats). In the roll: drag on empty space to
 box-select (Shift adds, Ctrl toggles), Alt+drag or middle-drag pans, wheel
-scrolls pitch, Shift+wheel scrolls time, Ctrl+wheel zooms, click the bar
+scrolls pitch, Shift+wheel scrolls time, Ctrl+wheel zooms time, Ctrl+Shift+wheel
+or Alt+wheel zooms the rows, click the bar
 header to seek, right-click empty space to paste there. In the grid: arrows
 move the cursor, piano keys write a note and advance, Ctrl+C / Ctrl+V copy
 the cell and paste at the cursor.

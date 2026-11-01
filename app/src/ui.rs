@@ -497,6 +497,13 @@ impl App {
                     if ui.button("Zoom out").clicked() {
                         self.roll.px_per_beat = (self.roll.px_per_beat / 1.25).max(8.0);
                     }
+                    let mid = self.roll.view_height() * 0.5;
+                    if ui.button(sc("Zoom rows in", "Ctrl+Shift+wheel")).on_hover_text("Taller piano roll rows (also Alt+wheel; pinch on a touch screen)").clicked() {
+                        self.roll.zoom_rows(1.25, mid);
+                    }
+                    if ui.button("Zoom rows out").clicked() {
+                        self.roll.zoom_rows(0.8, mid);
+                    }
                     if ui.button("Fit song").clicked() {
                         self.roll.scroll_x = 0.0;
                         self.roll.px_per_beat = 48.0;
@@ -1408,6 +1415,7 @@ impl App {
                             ("oct - + / vel (status bar)", "octave and velocity of the keyboard and on-screen piano"),
                             ("Ctrl+S", "save"),
                             ("Wheel / Shift+wheel / Ctrl+wheel", "roll: scroll pitch / scroll time / zoom"),
+                            ("Ctrl+Shift+wheel / Alt+wheel", "roll: taller or shorter rows (View > Zoom rows; touch: pinch, or − + Fit in the roll header)"),
                             ("Ctrl+= / Ctrl+- / Ctrl+0", "UI scale"),
                             ("Esc", "all notes off; with no key held, clears the selection"),
                             ("F1", "this window"),

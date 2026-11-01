@@ -35,6 +35,8 @@ pub struct Settings {
     pub pads_open: bool,
     /// Pad banks, as written by `Pads::to_setting`.
     pub pads: String,
+    /// Piano roll row height in points (0: the platform default).
+    pub roll_row_h: f32,
 }
 
 fn path() -> Option<PathBuf> {
@@ -105,6 +107,9 @@ impl Settings {
         if let Some(v) = get("pads") {
             s.pads = v.to_string();
         }
+        if let Some(v) = get("roll_row_h") {
+            s.roll_row_h = v.parse().unwrap_or(0.0);
+        }
         if let Some(v) = get("tutorials") {
             s.tutorials_done = v.split('|').filter(|x| !x.is_empty()).map(str::to_string).collect();
         }
@@ -123,7 +128,7 @@ impl Settings {
             let _ = std::fs::create_dir_all(dir);
         }
         let text = format!(
-            "midi_port={}\nmidi_in_port={}\nmidi_ch10_drums={}\nquant_div={}\nquant_triplet={}\nmetronome={}\nvelocity={}\noctave={}\nsoundfont={}\nlast_file={}\nui_scale={}\nrecent={}\nshow_keys={}\nshow_scope={}\nbig_keys={}\nkey_rows={}\nhints={}\nshow_pads={}\npads_open={}\npads={}\ntutorials={}\n",
+            "midi_port={}\nmidi_in_port={}\nmidi_ch10_drums={}\nquant_div={}\nquant_triplet={}\nmetronome={}\nvelocity={}\noctave={}\nsoundfont={}\nlast_file={}\nui_scale={}\nrecent={}\nshow_keys={}\nshow_scope={}\nbig_keys={}\nkey_rows={}\nhints={}\nshow_pads={}\npads_open={}\npads={}\nroll_row_h={}\ntutorials={}\n",
             self.midi_port,
             self.midi_in_port,
             self.midi_ch10_drums as u8,
@@ -144,6 +149,7 @@ impl Settings {
             self.show_pads as u8,
             self.pads_open as u8,
             self.pads,
+            self.roll_row_h,
             self.tutorials_done.join("|")
         );
         let _ = std::fs::write(p, text);

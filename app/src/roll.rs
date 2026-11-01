@@ -4,6 +4,11 @@
 //! empty space draws a selection box (Shift adds, Ctrl toggles); middle-drag
 //! or Alt+drag pans. On a touch screen one finger on empty space pans unless
 //! the Select toggle in the header is on, which makes it draw the box.
+//!
+//! Zoom: Ctrl+wheel scales time, Ctrl+Shift+wheel or Alt+wheel scales the
+//! rows about the pointer's pitch. A two-finger pinch scales time with its
+//! horizontal spread and rows with its vertical spread while it pans, and
+//! touch builds have − / + / Fit buttons in the header.
 
 use egui::{Align2, Color32, CornerRadius, FontId, Pos2, Rect, Sense, Stroke, Vec2};
 use engine::theory::Key;
@@ -43,6 +48,14 @@ pub struct RollView {
     view: Vec2,
 }
 
+/// Row height range in points (View > Zoom rows, pinch, the touch buttons).
+pub const ROW_H_MIN: f32 = 6.0;
+pub const ROW_H_MAX: f32 = 40.0;
+/// Rows the touch Fit button sets: a fingertip.
+pub const FIT_ROW_H: f32 = 36.0;
+/// Narrowest grid step after Fit, in points.
+const FIT_STEP_PX: f32 = 28.0;
+
 #[derive(Clone, Copy)]
 enum DragKind {
     Pan,
@@ -50,6 +63,9 @@ enum DragKind {
     Resize,
     /// Selection box; how it combines with the current selection.
     Marquee(Combine),
+    /// A second finger came down: the pinch drives the view, and the drag of
+    /// the first finger does nothing until it lifts (no move, no box).
+    Pinch,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -77,11 +93,14 @@ pub fn notes_in_rect(notes: &[Note], t0: Tick, t1: Tick, p_lo: u8, p_hi: u8) -> 
 
 impl Default for RollView {
     fn default() -> Self {
-        RollView { px_per_beat: 48.0, row_h: 10.0, scroll_x: 0.0, scroll_pitch: 84.0, follow: true, follow_pref: true, selection: HashSet::new(), loop_range: None, drag: None, ctx_note: None, ctx_empty: None, can_paste: false, select_mode: false, key: None, shade_scale: true, reveal_at: None, view: Vec2::new(800.0, 500.0) }
+        RollView { px_per_beat: 48.0, row_h: if crate::platform::touch_first() { 18.0 } else { 10.0 }, scroll_x: 0.0, scroll_pitch: 84.0, follow: true, follow_pref: true, selection: HashSet::new(), loop_range: None, drag: None, ctx_note: None, ctx_empty: None, can_paste: false, select_mode: false, key: None, shade_scale: true, reveal_at: None, view: Vec2::new(800.0, 500.0) }
     }
 }
 
-const KEY_W: f32 = 44.0;
+/// Width of the key column: wider once every white key shows its name.
+fn key_w(row_h: f32) -> f32 {
+    if row_h >= 14.0 { 52.0 } else { 44.0 }
+}
 const HEADER_H: f32 = 18.0;
 
 /// Harmony overlay: chord label per bar, out-of-key notes of the selected track.
@@ -126,6 +145,35 @@ pub const PALETTE: [Color32; 8] = crate::theme::TRACK_COLORS;
 const VEL_H: f32 = 56.0;
 
 impl RollView {
+    /// Scale the row height by `f`, keeping the pitch at `anchor_y` points
+    /// below the top of the note area where it is.
+    pub fn zoom_rows(&mut self, f: f32, anchor_y: f32) {
+        let pitch = self.scroll_pitch - anchor_y / self.row_h;
+        self.row_h = (self.row_h * f).clamp(ROW_H_MIN, ROW_H_MAX);
+        self.scroll_pitch = (pitch + anchor_y / self.row_h).clamp(12.0, 127.0);
+    }
+
+    /// Scale time by `f`, keeping the tick at `anchor_x` points from the left
+    /// of the note area where it is.
+    pub fn zoom_time(&mut self, f: f32, anchor_x: f32) {
+        let tick = self.scroll_x + anchor_x / self.px_per_beat * PPQ as f32;
+        self.px_per_beat = (self.px_per_beat * f).clamp(8.0, 400.0);
+        self.scroll_x = (tick - anchor_x / self.px_per_beat * PPQ as f32).max(0.0);
+    }
+
+    /// Height of the note area at the last frame (zoom anchors).
+    pub fn view_height(&self) -> f32 {
+        self.view.y
+    }
+
+    /// Finger-sized rows and grid steps at least `FIT_STEP_PX` wide (the touch
+    /// Fit button), keeping the middle of the view in place.
+    pub fn fit_fingers(&mut self, quant: Tick) {
+        self.zoom_rows(FIT_ROW_H / self.row_h, self.view.y * 0.5);
+        let want = (FIT_STEP_PX * PPQ as f32 / quant.max(1) as f32).clamp(8.0, 400.0);
+        self.zoom_time(want / self.px_per_beat, 0.0);
+    }
+
     /// Scroll so ticks `lo..hi` and pitches `pitch_lo..=pitch_hi` are on screen
     /// (after an undo or redo). A tick range already fully visible is left
     /// alone; one that fits is centred, a longer one starts at 10 % of the
@@ -149,8 +197,9 @@ impl RollView {
         let avail = ui.available_size();
         let (resp, painter) = ui.allocate_painter(avail, Sense::click_and_drag());
         let rect = resp.rect;
-        let lane = Rect::from_min_max(Pos2::new(rect.min.x + KEY_W, rect.max.y - VEL_H), rect.max);
-        let grid = Rect::from_min_max(Pos2::new(rect.min.x + KEY_W, rect.min.y + HEADER_H), Pos2::new(rect.max.x, rect.max.y - VEL_H));
+        let kw = key_w(self.row_h);
+        let lane = Rect::from_min_max(Pos2::new(rect.min.x + kw, rect.max.y - VEL_H), rect.max);
+        let grid = Rect::from_min_max(Pos2::new(rect.min.x + kw, rect.min.y + HEADER_H), Pos2::new(rect.max.x, rect.max.y - VEL_H));
         let mut action = RollAction::None;
         let quant = quant.max(1);
         let perc = selected.and_then(|t| song.tracks.get(t)).map(|t| t.is_percussion()).unwrap_or(false);
@@ -158,8 +207,31 @@ impl RollView {
         // input: scroll / zoom
         let (scroll, zoom, ctrl, shift) = ui.input(|i| (i.smooth_scroll_delta, i.zoom_delta(), i.modifiers.ctrl, i.modifiers.shift));
         let (alt, middle) = ui.input(|i| (i.modifiers.alt, i.pointer.middle_down()));
-        if resp.hovered() {
-            if ctrl && scroll.y != 0.0 {
+        // two fingers on the roll: pinch zooms each axis by its own spread and
+        // pans with the fingers' mean motion, as one gesture
+        let touch = ui.input(|i| i.multi_touch()).filter(|t| t.num_touches >= 2 && rect.contains(t.center_pos) && (self.drag.is_some() || resp.is_pointer_button_down_on()));
+        if let Some(t) = touch {
+            if let Some(d) = self.drag.as_mut() {
+                d.kind = DragKind::Pinch;
+            } else {
+                self.drag = Some(Drag { kind: DragKind::Pinch, origin: t.center_pos, cur: t.center_pos, dt: 0, dp: 0 });
+            }
+            let anchor = t.center_pos - grid.min;
+            self.zoom_time(t.zoom_delta_2d.x, anchor.x);
+            self.zoom_rows(t.zoom_delta_2d.y, anchor.y);
+            self.scroll_x = (self.scroll_x - t.translation_delta.x / self.px_per_beat * PPQ as f32).max(0.0);
+            self.scroll_pitch = (self.scroll_pitch + t.translation_delta.y / self.row_h).clamp(12.0, 127.0);
+            if t.translation_delta.x != 0.0 || t.zoom_delta_2d.x != 1.0 {
+                self.follow = false;
+            }
+        } else if resp.hovered() {
+            let anchor = ui.input(|i| i.pointer.hover_pos()).map(|p| p - grid.min).unwrap_or(Vec2::ZERO);
+            if ctrl && shift && zoom != 1.0 {
+                // Ctrl+Shift+wheel: rows (egui turns Ctrl+wheel into zoom)
+                self.zoom_rows(zoom, anchor.y);
+            } else if alt && scroll.y != 0.0 {
+                self.zoom_rows(1.0 + scroll.y * 0.01, anchor.y);
+            } else if ctrl && scroll.y != 0.0 {
                 self.px_per_beat = (self.px_per_beat * (1.0 + scroll.y * 0.01)).clamp(8.0, 400.0);
             } else if scroll.x != 0.0 || (shift && scroll.y != 0.0) {
                 let dx = if scroll.x != 0.0 { scroll.x } else { scroll.y };
@@ -168,7 +240,7 @@ impl RollView {
             } else if scroll.y != 0.0 {
                 self.scroll_pitch = (self.scroll_pitch + scroll.y / self.row_h).clamp(12.0, 127.0);
             }
-            if zoom != 1.0 {
+            if zoom != 1.0 && !(ctrl && shift) {
                 self.px_per_beat = (self.px_per_beat * zoom).clamp(8.0, 400.0);
             }
         }
@@ -261,6 +333,7 @@ impl RollView {
                             d.cur = pos;
                         }
                     }
+                    DragKind::Pinch => {}
                     DragKind::Move | DragKind::Resize => {
                         if let Some(pos) = resp.interact_pointer_pos() {
                             let raw_dt = ((pos.x - d.origin.x) / px_per_tick) as i64;
@@ -471,7 +544,9 @@ impl RollView {
 
         painter.rect_filled(rect, CornerRadius::ZERO, Color32::from_gray(24));
 
-        // pitch rows
+        // pitch rows; the key column is clipped to the rows so tall keys do
+        // not run into the bar header or the velocity lane
+        let keys = painter.with_clip_rect(Rect::from_min_max(Pos2::new(rect.min.x, grid.min.y), Pos2::new(grid.min.x, grid.max.y)));
         let rows = (grid.height() / self.row_h).ceil() as i32 + 1;
         let top_pitch = self.scroll_pitch.floor() as i32;
         for r in 0..rows {
@@ -490,22 +565,26 @@ impl RollView {
                     painter.rect_filled(row.intersect(grid), CornerRadius::ZERO, crate::theme::faint(crate::theme::ACCENT_2, alpha));
                 }
             }
-            let key = Rect::from_min_size(Pos2::new(rect.min.x, y), Vec2::new(KEY_W - 2.0, self.row_h - 1.0));
+            let key = Rect::from_min_size(Pos2::new(rect.min.x, y), Vec2::new(kw - 2.0, self.row_h - 1.0));
+            // names grow with the rows, up to a readable 13 pt
+            let name_size = (self.row_h * 0.55).clamp(8.0, 13.0);
             if perc {
                 let name = score::notes::drum_name(p as u8);
-                painter.rect_filled(key, CornerRadius::ZERO, if name.is_some() { Color32::from_gray(60) } else { Color32::from_gray(34) });
+                keys.rect_filled(key, CornerRadius::ZERO, if name.is_some() { Color32::from_gray(60) } else { Color32::from_gray(34) });
                 if let Some(n) = name {
                     if self.row_h >= 8.0 {
-                        painter.text(Pos2::new(rect.min.x + 2.0, y + self.row_h * 0.5), Align2::LEFT_CENTER, n, FontId::monospace(8.0), Color32::from_gray(220));
+                        keys.text(Pos2::new(rect.min.x + 2.0, y + self.row_h * 0.5), Align2::LEFT_CENTER, n, FontId::monospace(name_size.min(10.0)), Color32::from_gray(220));
                     }
                 }
             } else {
                 let kc = if is_black(p as u8) { Color32::from_gray(40) } else { Color32::from_gray(200) };
-                painter.rect_filled(key, CornerRadius::ZERO, kc);
+                keys.rect_filled(key, CornerRadius::ZERO, kc);
                 let tonic = self.key.map(|k| is_tonic(&k, p as u8)).unwrap_or(false);
-                if (p % 12 == 0 || tonic) && self.row_h >= 8.0 {
-                    let c = if !tonic { Color32::from_gray(20) } else if is_black(p as u8) { Color32::from_rgb(150, 200, 255) } else { Color32::from_rgb(20, 70, 150) };
-                    painter.text(Pos2::new(rect.min.x + 3.0, y + self.row_h * 0.5), Align2::LEFT_CENTER, score::notes::note_name(p as u8), FontId::monospace(9.0), c);
+                // big rows: every white key is named, so a finger finds its note
+                let every = self.row_h >= 14.0 && !is_black(p as u8);
+                if (p % 12 == 0 || tonic || every) && self.row_h >= 8.0 {
+                    let c = if tonic { if is_black(p as u8) { Color32::from_rgb(150, 200, 255) } else { Color32::from_rgb(20, 70, 150) } } else if p % 12 == 0 { Color32::from_gray(20) } else { Color32::from_gray(90) };
+                    keys.text(Pos2::new(rect.min.x + 3.0, y + self.row_h * 0.5), Align2::LEFT_CENTER, score::notes::note_name(p as u8), FontId::monospace(name_size), c);
                 }
             }
         }
@@ -614,7 +693,7 @@ impl RollView {
                     (true, Some(d)) => match d.kind {
                         DragKind::Move => Some((d.dt, d.dp, false)),
                         DragKind::Resize => Some((d.dt, 0, true)),
-                        DragKind::Pan | DragKind::Marquee(_) => None,
+                        DragKind::Pan | DragKind::Marquee(_) | DragKind::Pinch => None,
                     },
                     _ => None,
                 };
@@ -691,6 +770,23 @@ impl RollView {
         if ui.put(brect, b).on_hover_text(tip).clicked() {
             self.select_mode = !self.select_mode;
         }
+        if touch {
+            // row zoom for fingers, left of Select: − + and Fit
+            let mut x = brect.min.x - 4.0;
+            for (label, tip, w) in [("Fit", "Rows a fingertip tall, grid steps wide enough to tap", 40.0), ("+", "Taller rows", 30.0), ("−", "Shorter rows", 30.0)] {
+                x -= w;
+                let r = Rect::from_min_size(Pos2::new(x, brect.min.y), Vec2::new(w, brect.height()));
+                x -= 2.0;
+                let b = egui::Button::new(egui::RichText::new(label).size(11.0)).wrap_mode(egui::TextWrapMode::Extend);
+                if ui.put(r, b).on_hover_text(tip).clicked() {
+                    match label {
+                        "+" => self.zoom_rows(1.25, grid.height() * 0.5),
+                        "−" => self.zoom_rows(0.8, grid.height() * 0.5),
+                        _ => self.fit_fingers(quant),
+                    }
+                }
+            }
+        }
         action
     }
 }
@@ -730,5 +826,27 @@ mod tests {
         assert_eq!(notes_in_rect(&notes, 100, 200, 59, 65), vec![1, 2, 4, 5, 6]);
         assert!(notes_in_rect(&notes, 1000, 2000, 0, 127).is_empty());
         assert_eq!(notes_in_rect(&notes, 0, 1, 60, 60), vec![0]);
+    }
+
+    #[test]
+    fn row_zoom_keeps_the_pitch_under_the_pointer_and_fit_is_finger_sized() {
+        let mut r = RollView { row_h: 10.0, scroll_pitch: 84.0, ..Default::default() };
+        let y = 200.0; // 20 rows down: pitch 64
+        let before = r.scroll_pitch - y / r.row_h;
+        r.zoom_rows(2.0, y);
+        assert_eq!(r.row_h, 20.0);
+        assert!((r.scroll_pitch - y / r.row_h - before).abs() < 1e-4);
+        r.zoom_rows(100.0, y);
+        assert_eq!(r.row_h, ROW_H_MAX);
+        r.zoom_rows(0.0001, y);
+        assert_eq!(r.row_h, ROW_H_MIN);
+        r.fit_fingers(PPQ as Tick / 4); // 1/16 grid
+        assert_eq!(r.row_h, FIT_ROW_H);
+        assert!(r.px_per_beat / 4.0 >= FIT_STEP_PX - 1e-3, "a grid step is {} pt", r.px_per_beat / 4.0);
+        // time zoom keeps the tick under the pointer too
+        r.scroll_x = 9600.0;
+        let tick = r.scroll_x + 300.0 / r.px_per_beat * PPQ as f32;
+        r.zoom_time(0.5, 300.0);
+        assert!((r.scroll_x + 300.0 / r.px_per_beat * PPQ as f32 - tick).abs() < 1e-2);
     }
 }

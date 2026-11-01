@@ -312,6 +312,9 @@ impl App {
         self.uist.show_pads = s.show_pads;
         self.uist.pads_open = s.pads_open;
         self.pads.load_setting(&s.pads);
+        if s.roll_row_h > 0.0 {
+            self.roll.row_h = s.roll_row_h.clamp(roll::ROW_H_MIN, roll::ROW_H_MAX);
+        }
         if !s.midi_port.is_empty() {
             self.open_midi_port(&s.midi_port);
         }
@@ -348,6 +351,7 @@ impl App {
         self.settings.big_keys = self.uist.big_keys;
         self.settings.key_rows = self.uist.key_rows;
         self.settings.hints = self.uist.hints;
+        self.settings.roll_row_h = self.roll.row_h;
     }
 
     pub fn save_settings(&mut self) {
