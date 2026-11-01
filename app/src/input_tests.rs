@@ -145,9 +145,82 @@ fn keypad_plays_pads_with_accent_and_soft() {
     kp(&mut app, Scancode::NumLockClear, true);
     assert_eq!(app.pads.bank, pads::SCALE);
     assert!(app.pads.user_bank);
+    // Auto: with the drums selected, scale pads play on the first melodic track
+    kp(&mut app, Scancode::Kp1, true);
+    assert_eq!(app.held_track.get(&HeldKey::Pad(8)), Some(&0), "scale pad on Lead");
+    kp(&mut app, Scancode::Kp1, false);
+    // pinned to the drum track they are silent and say why
+    app.pads.target = pads::PadTarget::Track(drums);
     kp(&mut app, Scancode::Kp1, true);
     assert!(app.held.is_empty(), "scale pads are silent on a drum track");
-    assert!(app.status_line.starts_with("Pads: this is a drum track"));
+    assert!(app.status_line.starts_with("Pads: they play on Drums, a drum track"), "{}", app.status_line);
+}
+
+#[test]
+fn pads_play_on_their_own_track() {
+    let (_eng, mut app) = app("nes");
+    let drums = app.doc.song().tracks.iter().position(|t| t.is_percussion()).unwrap();
+    app.selected = Some(0); // Lead, melodic
+    // Auto: a drum pad goes to the drum track, a scale pad to the lead
+    app.pads.pick(pads::DRUMS);
+    app.pad_down(8, HeldKey::Pad(8));
+    assert_eq!(app.held_track.get(&HeldKey::Pad(8)), Some(&drums));
+    assert_eq!(app.held.get(&HeldKey::Pad(8)), Some(&vec![36]));
+    app.pad_up(8, HeldKey::Pad(8));
+    app.pads.pick(pads::SCALE);
+    app.pad_down(8, HeldKey::Pad(8));
+    assert_eq!(app.held_track.get(&HeldKey::Pad(8)), Some(&0));
+    app.pad_up(8, HeldKey::Pad(8));
+    // the keyboard still plays the selected track meanwhile
+    app.key_down(Scancode::Q, None, Mod::NOMOD, false);
+    assert_eq!(app.held_track.get(&HeldKey::Key(Scancode::Q)), Some(&0));
+    app.key_up(Scancode::Q);
+    // Track(n): every pad goes there (a drum pad on the melodic Bass is silent)
+    app.pads.target = pads::PadTarget::Track(1);
+    for bank in [pads::DRUMS, pads::SCALE] {
+        app.pads.pick(bank);
+        assert_eq!(app.pad_track(9), 1, "bank {bank}");
+    }
+    app.pad_down(9, HeldKey::Pad(9));
+    assert_eq!(app.held_track.get(&HeldKey::Pad(9)), Some(&1));
+    app.pad_up(9, HeldKey::Pad(9));
+    app.pads.target = pads::PadTarget::Track(drums);
+    app.pads.pick(pads::DRUMS);
+    app.pad_down(9, HeldKey::Pad(9));
+    assert_eq!(app.held_track.get(&HeldKey::Pad(9)), Some(&drums));
+    app.pad_up(9, HeldKey::Pad(9));
+    // a target beyond the tracks of a newly loaded song falls back to Auto
+    app.pads.target = pads::PadTarget::Track(7);
+    app.load_song(engine::presets::new_song("nes"), None, String::new());
+    assert_eq!(app.pads.target, pads::PadTarget::Auto);
+    assert_eq!(pads::PadTarget::from_setting("2"), pads::PadTarget::Track(2));
+    assert_eq!(pads::PadTarget::from_setting("auto"), pads::PadTarget::Auto);
+    assert_eq!(pads::PadTarget::Track(3).to_setting(), "3");
+}
+
+#[test]
+fn recording_commits_pad_hits_on_their_target_track() {
+    let (mut eng, mut app) = app("nes");
+    let drums = app.doc.song().tracks.iter().position(|t| t.is_percussion()).unwrap();
+    app.selected = Some(0);
+    app.pads.pick(pads::DRUMS);
+    app.looping = true;
+    app.apply_loop();
+    app.toggle_record();
+    run(&mut eng, 48000 * 2); // count-in
+    // keypad 2 = snare, with note repeat (Shift) for a few steps
+    app.key_down(Scancode::Kp2, None, Mod::LSHIFTMOD, false);
+    assert_eq!(app.pending.keys().map(|k| k.0).collect::<Vec<_>>(), vec![drums]);
+    for _ in 0..6 {
+        run(&mut eng, 2048);
+        app.poll_pads();
+    }
+    app.key_up(Scancode::Kp2);
+    app.toggle_record();
+    let song = app.doc.song();
+    let snares: Vec<_> = song.tracks[drums].notes.iter().filter(|n| n.pitch == 38).collect();
+    assert!(snares.len() >= 2, "repeated hits recorded on the drum track ({})", snares.len());
+    assert!(song.tracks[0].notes.is_empty(), "nothing on the selected lead");
 }
 
 #[test]

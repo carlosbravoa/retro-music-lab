@@ -318,6 +318,7 @@ impl App {
         self.uist.show_channels = s.show_channels;
         self.uist.channels_open = s.channels_open;
         self.pads.load_setting(&s.pads);
+        self.pads.target = pads::PadTarget::from_setting(&s.pads_track);
         if s.roll_row_h > 0.0 {
             self.roll.row_h = s.roll_row_h.clamp(roll::ROW_H_MIN, roll::ROW_H_MAX);
         }
@@ -353,6 +354,7 @@ impl App {
         self.settings.show_channels = self.uist.show_channels;
         self.settings.channels_open = self.uist.channels_open;
         self.settings.pads = self.pads.to_setting();
+        self.settings.pads_track = self.pads.target.to_setting();
         self.settings.last_file = self.doc.path.as_ref().map(|p| p.display().to_string()).unwrap_or_default();
         self.settings.show_keys = self.uist.show_keys;
         self.settings.show_scope = self.uist.show_scope;
@@ -632,6 +634,11 @@ impl App {
         self.path_field = path.as_ref().map(|p| p.display().to_string()).unwrap_or_default();
         self.doc = Document::new(song, path);
         self.selected = (!self.doc.song().tracks.is_empty()).then_some(0);
+        if let pads::PadTarget::Track(n) = self.pads.target {
+            if n >= self.doc.song().tracks.len() {
+                self.pads.target = pads::PadTarget::Auto;
+            }
+        }
         self.roll.selection.clear();
         self.recording = false;
         self.take.clear();
@@ -723,6 +730,16 @@ impl App {
         }
     }
 
+    /// The track pad `pad` plays on now (the pads' target, see `pads::target_track`).
+    pub fn pad_track(&self, pad: usize) -> usize {
+        pads::target_track(self.pads.target, self.pads.sound(pad), self.doc.song(), self.selected)
+    }
+
+    /// Track `ti` plays a drum kit.
+    pub fn track_is_percussion(&self, ti: usize) -> bool {
+        self.doc.song().tracks.get(ti).map(|t| t.is_percussion()).unwrap_or(false)
+    }
+
     /// The selected track plays a drum kit: keys are drums, not pitches.
     pub fn selected_is_percussion(&self) -> bool {
         self.selected.and_then(|i| self.doc.song().tracks.get(i)).map(|t| t.is_percussion()).unwrap_or(false)
@@ -794,19 +811,21 @@ impl App {
         if self.held.contains_key(&id) {
             return;
         }
-        let perc = self.selected_is_percussion();
+        // the pads have their own target track (Auto: drums to a drum track,
+        // the rest to a melodic one), so they can play next to the keyboard
+        let track = self.pad_track(pad);
+        let perc = self.track_is_percussion(track);
         let pitches = self.pads.resolve(pad, self.key().as_ref(), self.pad_base(), perc);
         if pitches.is_empty() {
-            let touch = platform::touch_first();
+            let name = self.doc.song().tracks.get(track).map(|t| t.name.clone()).unwrap_or_default();
             match self.pads.sound(pad) {
-                pads::PadSound::Degree(_) | pads::PadSound::Chord(_) => self.set_status(if touch { "Pads: this is a drum track. Pick the Drums bank, or select a melodic track" } else { "Pads: this is a drum track. Pick the Drums bank (NumLock), or select a melodic track" }),
-                pads::PadSound::Drum(_) => self.set_status(if touch { "Pads: drum pads play on a drum track. Pick the Scale bank here" } else { "Pads: drum pads play on a drum track. Pick the Scale bank here (NumLock)" }),
+                pads::PadSound::Degree(_) | pads::PadSound::Chord(_) => self.set_status(format!("Pads: they play on {name}, a drum track. Pick the Drums bank, or set the pads' \"plays\" menu to a melodic track")),
+                pads::PadSound::Drum(_) => self.set_status(format!("Pads: drum pads need a drum track and they play on {name}. Add a drum track, or pick the Scale bank")),
                 _ => {}
             }
             return;
         }
         let vel = self.pads.velocity(self.keymap.velocity);
-        let track = self.selected.unwrap_or(0);
         self.press_to(id, pitches, vel, track);
         if repeat {
             let playing = self.handle.status.is_playing();

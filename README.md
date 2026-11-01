@@ -128,7 +128,11 @@ accented (velocity 127) or `-` for soft (55) hits, and Shift with a pad for
 note repeat on the grid. View > Pads (`--pads`) shows them on screen above
 the piano; there several fingers can play at once, Accent and Soft latch,
 `⟳ Repeat` turns on note repeat, and right-click (or `✎ Edit`, then tap) a
-pad gives it another sound. Pads record like keys. The panel's header
+pad gives it another sound. The pads have their own track (`plays:` in
+their header): on Auto, drum pads play the song's drum track and scale or
+chord pads a melodic one (the selected track when it fits), so you can play
+drums on the pads and the lead on the keyboard at once; or pick one track
+for every pad. Pads record like keys, into the track they play on. The panel's header
 collapses it to one line (`▸ Pads`) or hides it (`✕`), and its top edge
 drags to resize it.
 

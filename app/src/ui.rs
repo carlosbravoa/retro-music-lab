@@ -770,6 +770,8 @@ impl App {
                     if !was_open {
                         ui.add(egui::Label::new(RichText::new(format!("· {bank} bank")).color(TEXT_DIM)).selectable(false));
                     }
+                    ui.add_space(8.0);
+                    crate::pads_ui::target_menu(ui, self);
                 }
                 // the pads scale to the height the panel gets
                 crate::dock::Part::Body => crate::pads_ui::pads_panel(ui, self),
@@ -1408,6 +1410,7 @@ impl App {
                             ("Shift+pad", "note repeat on the grid while held"),
                             ("View > Channels", "every chip channel side by side: sound, track, note and level (extra chips show as #2, #3)"),
                             ("View > Pads", "on-screen pads above the piano; right-click a pad to change its sound"),
+                            ("Pads header: plays", "the pads' own track: Auto sends drum pads to the drum track and scale / chord pads to a melodic one"),
                             ("Song tab > Input", "MIDI in port (or all); virtual port \"Chipsmith in\"; channel 10 plays the drum track"),
                             ("PageUp / PageDown", "octave up / down"),
                             ("F2 / F3", "key velocity down / up"),

@@ -34,6 +34,58 @@ pub enum PadSound {
     Empty,
 }
 
+/// Which track the pads play on.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PadTarget {
+    /// Decided per press from the pad's sound: drum pads go to a drum track,
+    /// the others to a melodic one, preferring the selected track
+    /// ([`target_track`]). Drums on the pads and the lead on the keyboard at once.
+    #[default]
+    Auto,
+    /// Every pad plays on this track.
+    Track(usize),
+}
+
+impl PadTarget {
+    /// Settings value: `auto` or the track index.
+    pub fn to_setting(self) -> String {
+        match self {
+            PadTarget::Auto => "auto".into(),
+            PadTarget::Track(n) => n.to_string(),
+        }
+    }
+
+    /// Inverse of [`PadTarget::to_setting`]; anything else is Auto.
+    pub fn from_setting(v: &str) -> PadTarget {
+        v.trim().parse().map(PadTarget::Track).unwrap_or(PadTarget::Auto)
+    }
+}
+
+/// The track a pad with `sound` plays on. Auto: a drum pad goes to the
+/// selected track if it is a drum track, else to the song's first drum
+/// track; a scale, chord or note pad to the selected track if it is melodic,
+/// else to the first melodic track; with no such track, the selected one.
+pub fn target_track(target: PadTarget, sound: PadSound, song: &score::Song, selected: Option<usize>) -> usize {
+    let n = song.tracks.len();
+    let sel = selected.filter(|s| *s < n);
+    if let PadTarget::Track(t) = target {
+        if t < n {
+            return t;
+        }
+    }
+    let want_perc = match sound {
+        PadSound::Drum(_) => true,
+        PadSound::Degree(_) | PadSound::Chord(_) | PadSound::Note(_) => false,
+        PadSound::Empty => return sel.unwrap_or(0),
+    };
+    if let Some(s) = sel {
+        if song.tracks[s].is_percussion() == want_perc {
+            return s;
+        }
+    }
+    song.tracks.iter().position(|t| t.is_percussion() == want_perc).or(sel).unwrap_or(0)
+}
+
 /// A named layout of 16 pads.
 #[derive(Clone, PartialEq, Debug)]
 pub struct PadBank {
@@ -51,6 +103,8 @@ pub struct Pads {
     pub soft: bool,
     /// The user picked the bank: stop following the selected track's type.
     pub user_bank: bool,
+    /// Which track the pads play on (the `plays:` menu in the panel header).
+    pub target: PadTarget,
 }
 
 /// Bank indices of the built-in layouts.
@@ -94,7 +148,7 @@ pub fn builtin(i: usize) -> PadBank {
 
 impl Default for Pads {
     fn default() -> Self {
-        Pads { bank: SCALE, banks: (0..3).map(builtin).collect(), accent: false, soft: false, user_bank: false }
+        Pads { bank: SCALE, banks: (0..3).map(builtin).collect(), accent: false, soft: false, user_bank: false, target: PadTarget::Auto }
     }
 }
 

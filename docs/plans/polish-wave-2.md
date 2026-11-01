@@ -202,6 +202,20 @@ README, the in-app help list (`ui.rs` near line 1318), the Android README's
 "What differs" bullets (zoom buttons, undo buttons, Channels section), and
 `docs/plans/next-round.md` with the landed items removed (DPCM stays).
 
+### 10. Pads play on their own track
+
+Today a pad plays on the selected track (`App::pad_down` → `press_to(.., track)` with the selection), so drums on the pads and the lead on the keyboard cannot happen at once. Give the pads their own target:
+
+- `Pads` (app/src/pads.rs) gets `target: PadTarget` with `Auto` and `Track(usize)`. Persist it in settings as `pads_track=auto|<n>`; on song load, a `Track(n)` beyond the track count falls back to `Auto`.
+- Auto rule, decided per pad press from the pad's sound: a `Drum` pad goes to the selected track if it is percussion, else to the first percussion track of the song (none → the selected track, as now). A `Degree`, `Chord` or `Note` pad goes to the selected track if it is melodic, else to the first melodic track. So on a fresh NES song with Lead selected, the keyboard plays the lead and the Drums bank plays the Drums track with no setup.
+- `Track(n)` sends every pad there.
+- UI: in the pads panel header line (after the title, before the ✕) a small combo `plays: Auto ▾` listing Auto and the song's tracks by name, on both platforms; hover text explains the Auto rule. Keep the header's fixed height (item 5) so the panel does not drift.
+- The dim "silent pad" drawing in `pads_ui::draw_pad` and `App::selected_is_percussion()` uses must follow the target: a Drum pad is dim only when the track it would play on is melodic (Auto with no percussion track and a melodic selection), and vice versa.
+- `pads.follow_track(..)` (bank auto-pick on selection change) stays as it is.
+- Recording and step record already commit per track through `pending`/`take: Vec<(usize, Note)>`; make sure a pad hit during recording lands in its target track, including note repeat and the keypad path (`pads::is_modifier`, `pad_down`/`pad_up` from scancodes).
+- Update the hint in app/src/hints.rs that says drum pads need a drum track, the help line, the README Pads section and the Android README bullet.
+- Tests in app/src/input_tests.rs: with Lead (melodic) selected and a Drums track present, a Drum pad press goes to the Drums track and a Degree pad to Lead; with `Track(1)` set both go to track 1; recording commits the pad note on the target track.
+
 ## Order
 
-1, 2, 3 (small, touch-first wins), 5 (needed by 8), 4, 6, 7, 8, 9.
+1, 2, 3 (small, touch-first wins), 5 (needed by 8), 4, 6, 7, 8, 10, 9.

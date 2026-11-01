@@ -77,8 +77,6 @@ pub fn pads_panel(ui: &mut egui::Ui, app: &mut App) {
         let (grid, _) = ui.allocate_exact_size(size, Sense::hover());
         let key = app.key();
         let base = app.pad_base();
-        let perc = app.selected_is_percussion();
-        let color = theme::track_color(app.selected.unwrap_or(0));
         let touching = app.last_touch.map(|t| t.elapsed() < std::time::Duration::from_millis(500)).unwrap_or(false);
         let primary_down = ui.input(|i| i.pointer.primary_down());
         // the pad whose sound menu to show: one just clicked, else one already open
@@ -104,7 +102,7 @@ pub fn pads_panel(ui: &mut egui::Ui, app: &mut App) {
                     app.pad_down(i, HeldKey::Pad(i as u8));
                 }
             }
-            draw_pad(ui, app, i, r, key.as_ref(), base, perc, color);
+            draw_pad(ui, app, i, r, key.as_ref(), base);
             // edit mode: a click opens the menu; otherwise a right-click (not a
             // long press on touch, where holding a pad is playing it)
             let menu_click = if app.uist.pads_edit { resp.clicked() } else { !touch && resp.secondary_clicked() };
@@ -151,13 +149,16 @@ pub fn pads_panel(ui: &mut egui::Ui, app: &mut App) {
     });
 }
 
-#[allow(clippy::too_many_arguments)]
-fn draw_pad(ui: &egui::Ui, app: &App, i: usize, r: Rect, key: Option<&Key>, base: u8, perc: bool, color: Color32) {
+fn draw_pad(ui: &egui::Ui, app: &App, i: usize, r: Rect, key: Option<&Key>, base: u8) {
     let p = ui.painter();
     let modifier = pads::is_modifier(i);
     let lit = app.pad_lit(i);
     let sound = app.pads.sound(i);
-    // a pad that plays nothing on this track is drawn dim
+    // a pad that plays nothing on the track it would play on is drawn dim
+    let target = app.pad_track(i);
+    let perc = app.track_is_percussion(target);
+    // lit in the colour of the track it plays on
+    let color = theme::track_color(target);
     let silent = match sound {
         PadSound::Drum(_) => !perc,
         PadSound::Degree(_) | PadSound::Chord(_) => perc,
@@ -193,6 +194,33 @@ fn draw_pad(ui: &egui::Ui, app: &App, i: usize, r: Rect, key: Option<&Key>, base
         p.text(Pos2::new(r.center().x, r.max.y - if big { 12.0 } else { 9.0 }), Align2::CENTER_CENTER, sub, FontId::proportional(9.0), if lit && !modifier { Color32::from_gray(40) } else { TEXT_DIM });
     }
 }
+
+/// The `plays:` menu on the pads header: Auto, or one track for every pad.
+pub fn target_menu(ui: &mut egui::Ui, app: &mut App) {
+    let song = app.doc.song();
+    let current = match app.pads.target {
+        pads::PadTarget::Auto => "Auto".to_string(),
+        pads::PadTarget::Track(n) => song.tracks.get(n).map(|t| t.name.clone()).unwrap_or_else(|| "Auto".into()),
+    };
+    let names: Vec<String> = song.tracks.iter().map(|t| t.name.clone()).collect();
+    let mut pick = None;
+    ui.add(egui::Label::new(RichText::new("plays:").small().color(TEXT_DIM)).selectable(false));
+    egui::ComboBox::from_id_salt("pads_target").selected_text(RichText::new(current).small()).width(110.0).show_ui(ui, |ui| {
+        if ui.selectable_label(app.pads.target == pads::PadTarget::Auto, "Auto").on_hover_text(AUTO_TIP).clicked() {
+            pick = Some(pads::PadTarget::Auto);
+        }
+        for (i, n) in names.iter().enumerate() {
+            if ui.selectable_label(app.pads.target == pads::PadTarget::Track(i), n).clicked() {
+                pick = Some(pads::PadTarget::Track(i));
+            }
+        }
+    }).response.on_hover_text(AUTO_TIP);
+    if let Some(t) = pick {
+        app.pads.target = t;
+    }
+}
+
+const AUTO_TIP: &str = "Which track the pads play on. Auto: drum pads play on the drum track and scale or chord pads on a melodic one (the selected track when it fits), so the pads and the keyboard can play different tracks at once";
 
 /// Sound menu of pad `i`: a drum, a scale degree or chord (an octave below,
 /// in, or above the tonic's), or nothing; and reset of the whole bank.
