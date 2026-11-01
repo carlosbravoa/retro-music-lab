@@ -554,7 +554,7 @@ impl AudioEngine {
         self.status.active_keys[1].store(bits[1], Ordering::Relaxed);
         if let Ok(mut v) = self.status.voices.try_lock() {
             if v.capacity() == 0 {
-                v.reserve(64);
+                v.reserve(256);
             }
             self.synths.rack.snapshot_into(&mut v);
         }
