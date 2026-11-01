@@ -1796,6 +1796,15 @@ pub fn run() -> Result<()> {
     if let Some(p) = &cli.midi_in {
         app.open_midi_in(p);
     }
+    // A controller already attached at startup, never chosen: open it (see
+    // poll_midi_devices for the same rule on hot-plug). Android only, where
+    // the inputs are USB devices the user plugged into a tablet on purpose.
+    if platform::ANDROID && app.midi_in_choice.is_empty() && !app.midi_in_ports.is_empty() {
+        app.open_midi_in("all");
+        if app.midi_in.iter().any(|m| !m.is_virtual) {
+            app.set_status("MIDI in connected automatically (Song > Input to change)");
+        }
+    }
     if cli.midi_all {
         app.gm_to_midi = true;
         app.handle.send(Command::SetGmToMidi(true));
