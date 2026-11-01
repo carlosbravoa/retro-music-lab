@@ -81,6 +81,35 @@ impl Document {
         self.undo.iter().rev().map(|(l, _)| l.as_str())
     }
 
+    /// Labels of the redo steps, most recent (the next redo) first.
+    pub fn redo_labels(&self) -> impl Iterator<Item = &str> {
+        self.redo.iter().rev().map(|(l, _)| l.as_str())
+    }
+
+    /// Undo up to `n` steps; the label of the last one undone.
+    pub fn undo_n(&mut self, n: usize) -> Option<String> {
+        let mut last = None;
+        for _ in 0..n {
+            match self.undo() {
+                Some(l) => last = Some(l),
+                None => break,
+            }
+        }
+        last
+    }
+
+    /// Redo up to `n` steps; the label of the last one redone.
+    pub fn redo_n(&mut self, n: usize) -> Option<String> {
+        let mut last = None;
+        for _ in 0..n {
+            match self.redo() {
+                Some(l) => last = Some(l),
+                None => break,
+            }
+        }
+        last
+    }
+
     pub fn can_undo(&self) -> bool {
         !self.undo.is_empty()
     }

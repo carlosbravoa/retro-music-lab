@@ -724,6 +724,22 @@ impl App {
         });
     }
 
+    /// Undo `n` steps at once (Edit > History) and say where that landed.
+    pub fn undo_steps(&mut self, n: usize) {
+        if let Some(l) = self.doc.undo_n(n) {
+            self.roll.selection.clear();
+            self.status_line = if n == 1 { format!("Undo {l}") } else { format!("Undid {n} steps to before \"{l}\"") };
+        }
+    }
+
+    /// Redo `n` steps at once (Edit > History).
+    pub fn redo_steps(&mut self, n: usize) {
+        if let Some(l) = self.doc.redo_n(n) {
+            self.roll.selection.clear();
+            self.status_line = if n == 1 { format!("Redo {l}") } else { format!("Redid {n} steps up to \"{l}\"") };
+        }
+    }
+
     // ------------------------------------------------------------ clipboard
 
     /// Notes of the grid cell under the cursor (track, notes).

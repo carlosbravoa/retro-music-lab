@@ -349,13 +349,39 @@ impl App {
                 ui.menu_button("Edit", |ui| {
                     let undo_label = self.doc.undo_labels().next().map(|l| sc(&format!("Undo {l}"), "Ctrl+Z")).unwrap_or_else(|| "Undo".into());
                     if ui.add_enabled(self.doc.can_undo(), egui::Button::new(undo_label)).clicked() {
-                        self.doc.undo();
+                        self.undo_steps(1);
                         ui.close();
                     }
-                    if ui.add_enabled(self.doc.can_redo(), egui::Button::new(sc("Redo", "Ctrl+Y"))).clicked() {
-                        self.doc.redo();
+                    let redo_label = self.doc.redo_labels().next().map(|l| sc(&format!("Redo {l}"), "Ctrl+Y")).unwrap_or_else(|| sc("Redo", "Ctrl+Y"));
+                    if ui.add_enabled(self.doc.can_redo(), egui::Button::new(redo_label)).clicked() {
+                        self.redo_steps(1);
                         ui.close();
                     }
+                    ui.add_enabled_ui(self.doc.can_undo() || self.doc.can_redo(), |ui| {
+                        ui.menu_button("History", |ui| {
+                            let undos: Vec<String> = self.doc.undo_labels().take(20).map(str::to_string).collect();
+                            let redos: Vec<String> = self.doc.redo_labels().take(10).map(str::to_string).collect();
+                            if undos.is_empty() {
+                                ui.label(RichText::new("nothing to undo").small().color(TEXT_DIM));
+                            }
+                            for (k, l) in undos.iter().enumerate() {
+                                if ui.button(format!("↶ {l}")).on_hover_text(format!("Undo {} step{}", k + 1, if k == 0 { "" } else { "s" })).clicked() {
+                                    self.undo_steps(k + 1);
+                                    ui.close();
+                                }
+                            }
+                            ui.separator();
+                            if redos.is_empty() {
+                                ui.label(RichText::new("nothing to redo").small().color(TEXT_DIM));
+                            }
+                            for (k, l) in redos.iter().enumerate() {
+                                if ui.button(format!("↷ {l}")).on_hover_text(format!("Redo {} step{}", k + 1, if k == 0 { "" } else { "s" })).clicked() {
+                                    self.redo_steps(k + 1);
+                                    ui.close();
+                                }
+                            }
+                        });
+                    });
                     ui.separator();
                     let can_copy = self.can_copy();
                     let can_paste = self.clip.is_some() && self.selected.is_some();

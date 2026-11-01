@@ -113,3 +113,22 @@ fn escape_clears_the_selection_when_nothing_is_held() {
     app.key_down(Scancode::Escape, Some(Keycode::Escape), Mod::NOMOD, false);
     assert!(app.roll.selection.is_empty());
 }
+
+#[test]
+fn undo_history_steps_several_at_once() {
+    let mut app = app("nes");
+    for i in 0..5u8 {
+        app.doc.edit(format!("edit {i}"), |s| s.tracks[0].notes.push(Note::new(i as Tick * 10, 10, 60 + i, 100)));
+    }
+    assert_eq!(app.doc.undo_n(3).as_deref(), Some("edit 2"));
+    assert_eq!(app.doc.undo_labels().count(), 2);
+    assert_eq!(app.doc.redo_labels().collect::<Vec<_>>(), vec!["edit 2", "edit 3", "edit 4"]);
+    assert_eq!(app.doc.song().tracks[0].notes.len(), 2);
+    app.redo_steps(2);
+    assert_eq!(app.status_line, "Redid 2 steps up to \"edit 3\"");
+    assert_eq!(app.doc.redo_labels().collect::<Vec<_>>(), vec!["edit 4"]);
+    app.undo_steps(4);
+    assert_eq!(app.status_line, "Undid 4 steps to before \"edit 0\"");
+    assert!(!app.doc.can_undo());
+    assert_eq!(app.doc.undo_n(1), None, "nothing left");
+}
