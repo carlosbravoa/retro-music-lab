@@ -458,42 +458,24 @@ impl App {
     /// Move the PC keyboard and the on-screen piano by `d` octaves.
     pub fn shift_octave(&mut self, d: i32) {
         self.keymap.octave = (self.keymap.octave + d).clamp(-4, 4);
+        self.strip.pan(7.0 * d as f32);
     }
 
-    /// A two-finger swipe on the piano is in progress: every half octave of
-    /// travel scrolls the keys one octave the way the fingers drag them
-    /// (fingers moving right reveal lower notes).
+    /// Two fingers are panning the piano: the keys follow their mean x.
     fn strip_swipe_update(&mut self) {
-        let (ids, mut anchor) = match &self.strip.swipe {
-            Some(sw) => (sw.ids.clone(), sw.anchor),
-            None => return,
-        };
-        let xs: Vec<f32> = ids.iter().filter_map(|id| self.strip.fingers.get(id)).map(|(_, x)| *x).collect();
+        let Some(sw) = &self.strip.swipe else { return };
+        let xs: Vec<f32> = sw.ids.iter().filter_map(|id| self.strip.fingers.get(id)).map(|(_, x)| *x).collect();
         if xs.is_empty() {
             return;
         }
         let avg = xs.iter().sum::<f32>() / xs.len() as f32;
-        let step = (self.strip.octave_w * 0.5).max(40.0);
-        let mut shift = 0;
-        while avg - anchor >= step {
-            anchor += step;
-            shift -= 1;
-        }
-        while anchor - avg >= step {
-            anchor -= step;
-            shift += 1;
-        }
-        if shift != 0 {
-            self.shift_octave(shift);
-        }
-        if let Some(sw) = &mut self.strip.swipe {
-            sw.anchor = anchor;
-        }
+        let target = sw.scroll0 - (avg - sw.anchor) / self.strip.key_w.max(1.0);
+        self.strip.set_scroll(target);
     }
 
     /// A finger on the screen: play the on-screen piano (several fingers at
-    /// once, gliding along the keys), tap an octave button, or swipe sideways
-    /// with two fingers to scroll octaves.
+    /// once, gliding along the keys), tap an octave button, or pan the keys
+    /// with two fingers.
     pub fn finger(&mut self, phase: egui::TouchPhase, finger_id: i64, pos: egui::Pos2) {
         use egui::TouchPhase;
         let key = self.key_hits.iter().find(|(_, r)| r.contains(pos)).map(|(k, _)| *k);
@@ -501,7 +483,7 @@ impl App {
             TouchPhase::Start => {
                 let nav = self.strip.nav;
                 if nav[0].contains(pos) || nav[1].contains(pos) {
-                    self.shift_octave(if nav[0].contains(pos) { -1 } else { 1 });
+                    self.strip.pan(if nav[0].contains(pos) { -7.0 } else { 7.0 });
                     self.strip.nav_fingers.insert(finger_id);
                     return;
                 }
@@ -526,7 +508,7 @@ impl App {
                     self.strip_swipe_update();
                     return;
                 }
-                // two or more fingers moving sideways together: octave swipe, not a chord
+                // two or more fingers moving sideways together: pan the keys, not a chord
                 if self.strip.fingers.len() >= 2 {
                     let dx: Vec<f32> = self.strip.fingers.values().map(|(s, x)| x - s).collect();
                     if dx.iter().all(|d| *d > SWIPE_START) || dx.iter().all(|d| *d < -SWIPE_START) {
@@ -535,7 +517,9 @@ impl App {
                             self.touch_up(*id);
                         }
                         let anchor = self.strip.fingers.values().map(|(_, x)| *x).sum::<f32>() / ids.len() as f32;
-                        self.strip.swipe = Some(keyboard_strip::Swipe { ids, anchor });
+                        let scroll0 = self.strip.scroll.unwrap_or(0.0);
+                        self.strip.swipe = Some(keyboard_strip::Swipe { ids, anchor, scroll0 });
+                        self.strip_swipe_update();
                         return;
                     }
                 }
@@ -554,6 +538,7 @@ impl App {
                     sw.ids.retain(|id| *id != finger_id);
                     if sw.ids.is_empty() {
                         self.strip.swipe = None;
+                        self.strip.snap();
                     }
                 }
                 self.touch_up(finger_id);
@@ -1295,13 +1280,13 @@ pub fn run() -> Result<()> {
 }
 
 /// A finger has to travel this far sideways (points) before two of them count
-/// as an octave swipe rather than a chord.
+/// as a pan rather than a chord.
 const SWIPE_START: f32 = 16.0;
 
 /// Finger events: fed to egui as touches (pinch zoom, long press) and matched
 /// against the on-screen piano so several fingers can play at once. On the
-/// piano, a tap on an octave button or a two-finger sideways swipe scrolls
-/// octaves instead of playing. Returns true when the event was a finger event.
+/// piano, a tap on an octave button or a two-finger sideways drag scrolls the
+/// keys instead of playing. Returns true when the event was a finger event.
 fn finger_event(app: &mut App, state: &mut egui_sdl2_gl::EguiStateHandler, ev: &Event, drawable: (u32, u32), ppp: f32) -> bool {
     use egui::TouchPhase;
     let (phase, touch_id, finger_id, x, y, pressure) = match *ev {
@@ -1323,64 +1308,76 @@ mod tests {
 
     /// Drive the engine by hand (no audio device) and check the recording path:
     /// count-in, quantized note capture, commit on loop wrap, scale lock, chords.
-    /// Two fingers sliding sideways on the on-screen piano scroll octaves and
-    /// stop sounding; a still two-finger chord, and the octave buttons, work.
+    /// Two fingers sliding sideways on the on-screen piano pan the keys under
+    /// them and stop sounding; a still two-finger chord, and the octave
+    /// buttons, work.
     #[test]
-    fn two_finger_swipe_scrolls_octaves_instead_of_playing() {
+    fn two_finger_drag_pans_the_keys_instead_of_playing() {
         use egui::{pos2, Rect, TouchPhase::*};
         let (_eng, handle) = engine::create(48000, 256, None);
         let mut app = App::new(handle, "none".into());
         app.load_song(engine::presets::new_song("nes"), None, String::new());
         app.selected = Some(0);
-        // as if the big strip had been drawn: keys from x=48 to 952, 350 pt per octave
+        // as if the big strip had been drawn: 15 keys of 60 pt from x=48, scrolled to C3
         let r = |x0: f32, x1: f32| Rect::from_min_max(pos2(x0, 700.0), pos2(x1, 800.0));
         app.strip.rect = r(0.0, 1000.0);
         app.strip.nav = [r(0.0, 48.0), r(952.0, 1000.0)];
-        app.strip.octave_w = 350.0;
-        app.key_hits = vec![(60, r(100.0, 150.0)), (64, r(200.0, 250.0))];
+        app.strip.visible = 15.0;
+        app.strip.key_w = 60.0;
+        app.strip.set_scroll(keyboard_strip::white_index(48) as f32);
+        let c3 = app.strip.scroll.unwrap();
+        app.key_hits = vec![(60, r(100.0, 160.0)), (64, r(220.0, 280.0))];
 
         app.finger(Start, 1, pos2(120.0, 750.0));
-        app.finger(Start, 2, pos2(220.0, 750.0));
+        app.finger(Start, 2, pos2(240.0, 750.0));
         assert_eq!(app.held.len(), 2, "two fingers play two notes");
-        // both slide right past the threshold: a swipe, the notes stop
+        // both slide right past the threshold: a pan, the notes stop
         app.finger(Move, 1, pos2(140.0, 750.0));
-        app.finger(Move, 2, pos2(240.0, 750.0));
+        app.finger(Move, 2, pos2(260.0, 750.0));
         assert!(app.strip.swipe.is_some());
         assert!(app.held.is_empty());
-        assert_eq!(app.keymap.octave, 0);
-        // half an octave of travel: one octave down (keys dragged right show lower notes)
-        app.finger(Move, 1, pos2(320.0, 750.0));
-        app.finger(Move, 2, pos2(420.0, 750.0));
-        assert_eq!(app.keymap.octave, -1);
-        // a third finger landing mid-swipe does not play
+        // 150 pt further right = 2.5 keys: the keys follow (lower notes come in from the left)
+        app.finger(Move, 1, pos2(290.0, 750.0));
+        app.finger(Move, 2, pos2(410.0, 750.0));
+        assert!((app.strip.scroll.unwrap() - (c3 - 2.5)).abs() < 1e-3, "scroll {:?}", app.strip.scroll);
+        // a third finger landing mid-pan does not play
         app.finger(Start, 3, pos2(120.0, 750.0));
         assert!(app.held.is_empty());
-        app.finger(End, 1, pos2(320.0, 750.0));
-        app.finger(End, 2, pos2(420.0, 750.0));
+        // lifting settles on a whole key
+        app.finger(End, 1, pos2(290.0, 750.0));
+        app.finger(End, 2, pos2(410.0, 750.0));
         app.finger(End, 3, pos2(120.0, 750.0));
         assert!(app.strip.swipe.is_none());
         assert!(app.held.is_empty());
+        assert_eq!(app.strip.scroll.unwrap(), c3 - 2.0);
 
-        // octave buttons
+        // octave buttons move seven white keys
         app.finger(Start, 4, pos2(970.0, 750.0));
         app.finger(End, 4, pos2(970.0, 750.0));
-        assert_eq!(app.keymap.octave, 0);
+        assert_eq!(app.strip.scroll.unwrap(), c3 + 5.0);
         assert!(app.held.is_empty());
         app.finger(Start, 5, pos2(20.0, 750.0));
         app.finger(Move, 5, pos2(120.0, 750.0)); // sliding off the button onto a key plays nothing
         app.finger(End, 5, pos2(120.0, 750.0));
-        assert_eq!(app.keymap.octave, -1);
+        assert_eq!(app.strip.scroll.unwrap(), c3 - 2.0);
         assert!(app.held.is_empty());
+        // the keyboard ends at G9 / C-1
+        app.strip.pan(1000.0);
+        assert_eq!(app.strip.scroll.unwrap(), keyboard_strip::WHITES - 15.0);
+        app.strip.pan(-1000.0);
+        assert_eq!(app.strip.scroll.unwrap(), 0.0);
+        assert_eq!(keyboard_strip::white_pitch(keyboard_strip::WHITES as i32 - 1), 127);
+        assert_eq!(keyboard_strip::white_index(127), keyboard_strip::WHITES as i32 - 1);
 
-        // a chord with a little finger wobble is not a swipe
+        // a chord with a little finger wobble is not a pan
         app.finger(Start, 6, pos2(120.0, 750.0));
-        app.finger(Start, 7, pos2(220.0, 750.0));
+        app.finger(Start, 7, pos2(240.0, 750.0));
         app.finger(Move, 6, pos2(126.0, 750.0));
-        app.finger(Move, 7, pos2(214.0, 750.0));
+        app.finger(Move, 7, pos2(234.0, 750.0));
         assert!(app.strip.swipe.is_none());
         assert_eq!(app.held.len(), 2);
         app.finger(End, 6, pos2(126.0, 750.0));
-        app.finger(End, 7, pos2(214.0, 750.0));
+        app.finger(End, 7, pos2(234.0, 750.0));
         assert!(app.held.is_empty());
     }
 
