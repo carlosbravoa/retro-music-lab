@@ -54,6 +54,9 @@ pub struct Status {
     pub peak: AtomicU32,
     /// Bitset of MIDI keys currently sounding from the sequencer (all tracks).
     pub active_keys: [AtomicU64; 2],
+    /// Every chip channel and what is on it, refreshed once per block (the
+    /// channel view; try-locked by both sides like `scope`).
+    pub voices: std::sync::Mutex<Vec<chips::VoiceInfo>>,
 }
 
 impl Status {
@@ -549,6 +552,12 @@ impl AudioEngine {
         }
         self.status.active_keys[0].store(bits[0], Ordering::Relaxed);
         self.status.active_keys[1].store(bits[1], Ordering::Relaxed);
+        if let Ok(mut v) = self.status.voices.try_lock() {
+            if v.capacity() == 0 {
+                v.reserve(64);
+            }
+            self.synths.rack.snapshot_into(&mut v);
+        }
         if let Ok(mut sc) = self.status.scope.try_lock() {
             if sc.capacity() == 0 {
                 sc.reserve(2048);
@@ -617,5 +626,18 @@ mod tests {
         // looped: C again
         assert_eq!(l[4], (0, 60, true));
         assert!(h.status.position() < 2 * PPQ as Tick);
+    }
+
+    #[test]
+    fn status_carries_the_chip_channels_every_block() {
+        let (mut eng, h) = create(48000, 256, None);
+        let p: Vec<(String, String)> = [("chip", "nes"), ("voice", "pulse")].iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        eng.synths.rack.configure(vec![chips::instrument::InstrumentDef::from_params(3, "lead", &p).unwrap()]);
+        eng.synths.rack.note_on(3, 69, 100, &[]);
+        let mut buf = vec![0f32; 512];
+        eng.render(&mut buf);
+        let v = h.status.voices.lock().unwrap().clone();
+        assert_eq!(v.len(), 4);
+        assert_eq!(v[0].note.map(|n| (n.inst, n.key)), Some((3, 69)));
     }
 }

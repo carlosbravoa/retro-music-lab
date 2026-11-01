@@ -34,6 +34,10 @@ pub struct UiState {
     pub show_pads: bool,
     /// Pads panel open; collapsed to its header when false.
     pub pads_open: bool,
+    /// Channel view: every chip channel and what is on it (View > Channels).
+    pub show_channels: bool,
+    /// Channel view open; collapsed to its header when false.
+    pub channels_open: bool,
     /// Pads edit mode: a tap or click on a pad opens its sound menu.
     pub pads_edit: bool,
     /// Pad held with the mouse.
@@ -483,6 +487,7 @@ impl App {
                     ui.separator();
                     ui.checkbox(&mut self.uist.show_keys, "Keyboard strip");
                     ui.checkbox(&mut self.uist.show_pads, "Pads").on_hover_text("16 pads for drums, scale notes or chords; the numeric keypad plays them");
+                    ui.checkbox(&mut self.uist.show_channels, "Channels").on_hover_text("The hardware channels of each chip and what plays on them");
                     ui.checkbox(&mut self.uist.big_keys, "Big piano keys (touch)");
                     ui.checkbox(&mut self.uist.show_scope, "Oscilloscope");
                     ui.checkbox(&mut self.uist.hints, "Hints").on_hover_text("When the last message is a few seconds old, the status bar suggests what to do next");
@@ -771,6 +776,21 @@ impl App {
             });
             self.uist.pads_open = open;
             self.uist.show_pads = show;
+        }
+        if self.uist.show_channels {
+            self.poll_channels();
+            let (mut open, mut show) = (self.uist.channels_open, self.uist.show_channels);
+            crate::dock::section(ctx, "channels", "Channels", &mut open, &mut show, crate::channels_ui::HEIGHT, crate::channels_ui::MIN_HEIGHT, |ui, part| {
+                if part == crate::dock::Part::Body {
+                    crate::channels_ui::channels_panel(ui, self);
+                }
+            });
+            self.uist.channels_open = open;
+            self.uist.show_channels = show;
+            // the levels move while anything sounds
+            if self.handle.status.is_playing() || self.channels.iter().any(|v| v.note.is_some()) {
+                ctx.request_repaint_after(std::time::Duration::from_millis(50));
+            }
         }
 
         // ---------------------------------------------------------- side panels
@@ -1386,6 +1406,7 @@ impl App {
                             ("NumLock", "next pad bank (Drums · Scale · Chords)"),
                             ("Hold keypad + / −", "accented (127) / soft (55) pad hits"),
                             ("Shift+pad", "note repeat on the grid while held"),
+                            ("View > Channels", "every chip channel side by side: sound, track, note and level (extra chips show as #2, #3)"),
                             ("View > Pads", "on-screen pads above the piano; right-click a pad to change its sound"),
                             ("Song tab > Input", "MIDI in port (or all); virtual port \"Chipsmith in\"; channel 10 plays the drum track"),
                             ("PageUp / PageDown", "octave up / down"),

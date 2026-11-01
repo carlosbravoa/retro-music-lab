@@ -132,6 +132,15 @@ pad gives it another sound. Pads record like keys. The panel's header
 collapses it to one line (`▸ Pads`) or hides it (`✕`), and its top edge
 drags to resize it.
 
+## Channels
+
+View > Channels opens a strip above the piano with the hardware channels of
+every chip side by side (NES Pulse 1, Pulse 2, Triangle, Noise; Game Boy
+Wave; SID Voice 1-3; POKEY Ch 1-4), each with the sound, the track and the
+note on it and a level bar that dims while the note rings out. In Hardware
+accurate mode there is one group per chip; by default extra chips show up as
+`#2`, `#3`, so you see when a song needs more than the real chip.
+
 ## Learning the app
 
 Start jamming on the start page (also File > New) sets up a looping NES

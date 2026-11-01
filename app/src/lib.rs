@@ -20,6 +20,7 @@ mod library;
 mod midi;
 mod midi_in;
 mod pads;
+mod channels_ui;
 mod dock;
 mod pads_ui;
 mod platform;
@@ -171,6 +172,8 @@ pub struct App {
     pub pads: pads::Pads,
     /// On-screen pads as drawn this frame, for the touch handling.
     pub pad_hits: Vec<(u8, egui::Rect)>,
+    /// Last chip channel snapshot from the audio thread (View > Channels).
+    pub channels: Vec<chips::VoiceInfo>,
     /// Fingers holding an on-screen pad -> pad index.
     pub pad_fingers: HashMap<i64, usize>,
     /// Pads held with note repeat on (Shift, or the Repeat toggle).
@@ -257,6 +260,7 @@ impl App {
             sustain: midi_in::SustainState::default(),
             pads: pads::Pads::default(),
             pad_hits: Vec::new(),
+            channels: Vec::new(),
             pad_fingers: HashMap::new(),
             pad_repeat: HashMap::new(),
             last_wraps: 0,
@@ -311,6 +315,8 @@ impl App {
         self.midi_ch10_drums = s.midi_ch10_drums;
         self.uist.show_pads = s.show_pads;
         self.uist.pads_open = s.pads_open;
+        self.uist.show_channels = s.show_channels;
+        self.uist.channels_open = s.channels_open;
         self.pads.load_setting(&s.pads);
         if s.roll_row_h > 0.0 {
             self.roll.row_h = s.roll_row_h.clamp(roll::ROW_H_MIN, roll::ROW_H_MAX);
@@ -344,6 +350,8 @@ impl App {
         self.settings.midi_ch10_drums = self.midi_ch10_drums;
         self.settings.show_pads = self.uist.show_pads;
         self.settings.pads_open = self.uist.pads_open;
+        self.settings.show_channels = self.uist.show_channels;
+        self.settings.channels_open = self.uist.channels_open;
         self.settings.pads = self.pads.to_setting();
         self.settings.last_file = self.doc.path.as_ref().map(|p| p.display().to_string()).unwrap_or_default();
         self.settings.show_keys = self.uist.show_keys;

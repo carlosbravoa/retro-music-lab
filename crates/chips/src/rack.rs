@@ -51,6 +51,33 @@ pub struct Rack {
     env_release: f32,
 }
 
+/// What one hardware channel of one chip unit is doing (the channel view).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct VoiceInfo {
+    /// Chip id, as in `presets::CHIPS`.
+    pub chip: &'static str,
+    /// Index of the unit among the units of this chip (0 = the first chip).
+    pub unit: u8,
+    /// Channel index in hardware order.
+    pub voice: u8,
+    pub kind: VoiceKind,
+    /// The note on it, if any.
+    pub note: Option<VoiceNote>,
+}
+
+/// The note a channel is playing.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct VoiceNote {
+    /// Instrument (sound) id of the song.
+    pub inst: u32,
+    pub key: u8,
+    pub vel: u8,
+    /// Key still held (false while the release rings out).
+    pub gate: bool,
+    /// Current level, 0..=15.
+    pub volume: u8,
+}
+
 /// Limiter release time constant in seconds.
 const LIMIT_RELEASE_S: f32 = 0.2;
 
@@ -67,6 +94,21 @@ impl Rack {
                 for (k, v) in &d.chip_params {
                     u.core.set_param(usize::MAX, k, v);
                 }
+            }
+        }
+    }
+
+    /// Fill `out` with one entry per channel of every unit, units in the
+    /// order they were spawned. Reuses the buffer: nothing is allocated once
+    /// it has grown to the number of channels (call from the audio thread).
+    pub fn snapshot_into(&self, out: &mut Vec<VoiceInfo>) {
+        out.clear();
+        for (ui, u) in self.units.iter().enumerate() {
+            let chip = crate::presets::CHIPS.iter().find(|c| **c == u.chip).copied().unwrap_or("?");
+            let unit = self.units[..ui].iter().filter(|o| o.chip == u.chip).count() as u8;
+            for (v, slot) in u.slots.iter().enumerate() {
+                let note = slot.as_ref().map(|n| VoiceNote { inst: n.inst, key: n.key, vel: n.vel, gate: n.gate, volume: (n.state.volume.clamp(0.0, 1.0) * 15.0).round() as u8 });
+                out.push(VoiceInfo { chip, unit, voice: v as u8, kind: u.core.voices()[v], note });
             }
         }
     }
@@ -626,5 +668,34 @@ mod tests {
         let after = render(&mut r, 4800);
         assert!(after.iter().all(|x| x.abs() < 0.5));
         assert_eq!(r.limiter_gain(), 1.0);
+    }
+
+    #[test]
+    fn snapshot_lists_every_channel_of_every_unit() {
+        let mut r = Rack::new(48000);
+        r.configure(vec![def(0, &[("chip", "nes"), ("voice", "pulse")]), def(1, &[("chip", "nes"), ("voice", "tri")])]);
+        let mut v = Vec::with_capacity(16);
+        r.snapshot_into(&mut v);
+        assert!(v.is_empty(), "no unit yet");
+        for k in [60, 64, 67] {
+            r.note_on(0, k, 100, &[]); // the third pulse spawns a second NES
+        }
+        r.note_on(1, 45, 90, &[]);
+        r.note_off(0, 64);
+        r.snapshot_into(&mut v);
+        assert_eq!(v.len(), 8, "two NES units, four channels each");
+        assert!(v.iter().all(|i| i.chip == "nes"));
+        assert_eq!(v.iter().map(|i| i.unit).collect::<Vec<_>>(), vec![0, 0, 0, 0, 1, 1, 1, 1]);
+        assert_eq!(v[2].kind, VoiceKind::Triangle);
+        let n = v[0].note.unwrap();
+        assert_eq!((n.inst, n.key, n.vel, n.gate), (0, 60, 100, true));
+        assert!(n.volume > 0 && n.volume <= 15);
+        assert_eq!(v[1].note.map(|n| (n.key, n.gate)), Some((64, false)), "released, still ringing");
+        assert_eq!(v[2].note.map(|n| n.key), Some(45));
+        assert!(v[3].note.is_none(), "noise channel empty");
+        assert_eq!(v[4].note.map(|n| n.key), Some(67));
+        let cap = v.capacity();
+        r.snapshot_into(&mut v);
+        assert_eq!(v.capacity(), cap, "buffer reused");
     }
 }
