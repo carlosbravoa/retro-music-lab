@@ -713,9 +713,10 @@ impl App {
         {
         egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| match self.view {
             View::Roll => {
-                let mut extra: Vec<Note> = self.take.clone();
-                for (p, (start, vel)) in &self.pending {
-                    if pos > *start {
+                let sel = self.selected.unwrap_or(0);
+                let mut extra: Vec<Note> = self.take.iter().filter(|(t, _)| *t == sel).map(|(_, n)| n.clone()).collect();
+                for ((t, p), (start, vel)) in &self.pending {
+                    if pos > *start && *t == sel {
                         extra.push(Note::new(*start, pos - *start, *p, *vel));
                     }
                 }

@@ -18,12 +18,15 @@ mod keyboard_strip;
 mod keys;
 mod library;
 mod midi;
+mod midi_in;
 mod platform;
 mod settings;
 mod theme;
 mod tracks_ui;
 mod tutorial;
 mod ui;
+#[cfg(test)]
+mod input_tests;
 #[cfg(test)]
 mod usability_tests;
 mod render;
@@ -43,6 +46,7 @@ use keys::KeyMap;
 use roll::RollView;
 use score::{Note, Song, Tick, PPQ};
 use std::collections::HashMap;
+use midi_in::MidiEvent;
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::time::Instant;
@@ -135,10 +139,15 @@ pub struct App {
     pub step_record: bool,
     pub quant: Quant,
     pub recording: bool,
-    /// Notes recorded in the current pass, not yet committed.
-    pub take: Vec<Note>,
-    /// Pitch -> (start tick, velocity) for keys still held while recording.
-    pub pending: HashMap<u8, (Tick, u8)>,
+    /// Notes recorded in the current pass (track, note), not yet committed.
+    pub take: Vec<(usize, Note)>,
+    /// (Track, pitch) -> (start tick, velocity) for keys still held while recording.
+    pub pending: HashMap<(usize, u8), (Tick, u8)>,
+    /// Track each held key or finger sounds on (MIDI channel 10 can play the
+    /// drum track while another is selected).
+    pub held_track: HashMap<HeldKey, usize>,
+    /// MIDI sustain pedal and the keys it holds.
+    pub sustain: midi_in::SustainState,
     pub last_wraps: u32,
     pub settings: settings::Settings,
     /// Current UI scale (points -> pixels) and the detected default.
@@ -212,6 +221,8 @@ impl App {
             recording: false,
             take: Vec::new(),
             pending: HashMap::new(),
+            held_track: HashMap::new(),
+            sustain: midi_in::SustainState::default(),
             last_wraps: 0,
             settings: settings::Settings::default(),
             ui_scale: 1.0,
@@ -381,32 +392,64 @@ impl App {
         }
     }
 
-    /// One MIDI message from a controller: notes play like the keyboard.
+    /// One MIDI message from a controller: notes play and record like the
+    /// keyboard (channel 10 into the drum track when that option is on), the
+    /// sustain pedal holds them, all-notes-off stops them, and Start /
+    /// Continue / Stop drive the transport. Other messages are ignored.
     pub fn midi_message(&mut self, msg: midi::MidiInMsg) {
         let (b, n) = msg;
-        let bytes = &b[..n as usize];
-        let (status, ch) = (bytes[0] & 0xF0, bytes[0] & 0x0F);
+        let bytes = &b[..(n as usize).min(3)];
+        let Some(ev) = midi_in::parse_midi(bytes) else { return };
         if self.midi_log {
-            let kind = match status {
-                0x80 => "note-off",
-                0x90 => "note-on",
-                0xB0 => "control",
-                0xC0 => "program",
-                0xE0 => "pitch-bend",
-                _ => "other",
-            };
-            eprintln!("midi in: ch {} {kind} {bytes:02x?}", ch + 1);
+            let ch = ev.channel().map(|c| format!("ch {} ", c + 1)).unwrap_or_default();
+            eprintln!("midi in: {ch}{} {bytes:02x?}", ev.kind());
         }
-        match (status, bytes.get(1), bytes.get(2)) {
-            (0x90, Some(&key), Some(&vel)) if vel > 0 => {
+        let countin = self.handle.status.countin.load(Ordering::Relaxed) > 0;
+        match ev {
+            MidiEvent::NoteOn { ch, key, vel } => {
                 self.tut.keys_played = true;
+                self.sustain.note_on(key);
                 self.release(HeldKey::Midi(key));
-                let pitches = self.pitches_for_raw(key, true);
-                self.press(HeldKey::Midi(key), pitches);
+                let track = self.midi_track(ch);
+                let pitches = if track != self.selected.unwrap_or(0) { vec![key] } else { self.pitches_for_raw(key, true) };
+                self.press_to(HeldKey::Midi(key), pitches, vel, track);
             }
-            (0x80 | 0x90, Some(&key), _) => self.release(HeldKey::Midi(key)),
+            MidiEvent::NoteOff { key, .. } => {
+                if self.sustain.note_off(key) {
+                    self.release(HeldKey::Midi(key));
+                }
+            }
+            MidiEvent::Control { cc: 64, value, .. } => {
+                for key in self.sustain.pedal(value) {
+                    self.release(HeldKey::Midi(key));
+                }
+            }
+            MidiEvent::Control { cc: 120 | 123, .. } => {
+                self.sustain.clear();
+                self.release_all();
+                self.handle.send(Command::Panic);
+            }
+            MidiEvent::Start | MidiEvent::Continue if !countin => {
+                if ev == MidiEvent::Start {
+                    self.handle.send(Command::Seek(0));
+                }
+                if !self.handle.status.is_playing() {
+                    self.toggle_play();
+                }
+            }
+            MidiEvent::Stop if !countin && self.handle.status.is_playing() => self.stop(),
             _ => {}
         }
+    }
+
+    /// Track a MIDI note on channel `ch` (0-based) plays: the selected one, or
+    /// the first drum track for channel 10 when that option is on.
+    fn midi_track(&self, ch: u8) -> usize {
+        let sel = self.selected.unwrap_or(0);
+        if ch == 9 && self.midi_ch10_drums {
+            return self.doc.song().tracks.iter().position(|t| t.is_percussion()).unwrap_or(sel);
+        }
+        sel
     }
 
     pub fn push_song(&mut self) {
@@ -695,41 +738,46 @@ impl App {
         }
     }
 
-    /// Sound `pitches`, record them if recording, step-enter them if stopped.
+    /// Sound `pitches` on the selected track at the keyboard velocity.
     fn press(&mut self, id: HeldKey, pitches: Vec<u8>) {
+        let (vel, track) = (self.keymap.velocity, self.selected.unwrap_or(0));
+        self.press_to(id, pitches, vel, track);
+    }
+
+    /// Sound `pitches` on `track`, record them if recording, step-enter them if stopped.
+    fn press_to(&mut self, id: HeldKey, pitches: Vec<u8>, vel: u8, track: usize) {
         if pitches.is_empty() {
             return;
         }
-        let track = self.selected.unwrap_or(0) as u16;
-        let vel = self.keymap.velocity;
+        let routed = track != self.selected.unwrap_or(0);
+        let ti = track;
+        let track = track as u16;
         let pos = self.handle.status.position();
         let recording_live = self.recording && self.handle.status.is_playing() && self.handle.status.countin.load(Ordering::Relaxed) == 0;
         for &p in &pitches {
             self.handle.send(Command::NoteOn { track, key: p, vel });
             if recording_live {
-                self.pending.insert(p, (pos, vel));
+                self.pending.insert((ti, p), (pos, vel));
             }
         }
-        if self.view == View::Roll && self.step_record && !self.handle.status.is_playing() {
-            if let Some(ti) = self.selected {
-                let step = self.quant.ticks();
-                let tick = pos / step * step;
-                let dur = step;
-                self.doc.edit("step note", |s| {
-                    let t = &mut s.tracks[ti];
-                    t.notes.retain(|n| !(n.start == tick && pitches.contains(&n.pitch)));
-                    for &p in &pitches {
-                        t.notes.push(Note::new(tick, dur, p, vel));
-                    }
-                });
-                self.handle.send(Command::Seek(tick + step));
-                self.roll.follow = true;
-            }
+        if self.view == View::Roll && self.step_record && !self.handle.status.is_playing() && self.selected.is_some() && ti < self.doc.song().tracks.len() {
+            let step = self.quant.ticks();
+            let tick = pos / step * step;
+            let dur = step;
+            self.doc.edit("step note", |s| {
+                let t = &mut s.tracks[ti];
+                t.notes.retain(|n| !(n.start == tick && pitches.contains(&n.pitch)));
+                for &p in &pitches {
+                    t.notes.push(Note::new(tick, dur, p, vel));
+                }
+            });
+            self.handle.send(Command::Seek(tick + step));
+            self.roll.follow = true;
         }
         if self.view == View::Grid {
             let step = self.quant.ticks();
             let row = self.grid.row;
-            let col = self.grid.col;
+            let col = if routed { ti } else { self.grid.col };
             let tick = row as Tick * step;
             let dur = step * self.grid.step.max(1) as Tick;
             if col < self.doc.song().tracks.len() {
@@ -745,29 +793,32 @@ impl App {
             }
         }
         self.held.insert(id, pitches);
+        self.held_track.insert(id, ti);
     }
 
     fn release(&mut self, id: HeldKey) {
         let Some(pitches) = self.held.remove(&id) else { return };
-        let track = self.selected.unwrap_or(0) as u16;
+        let ti = self.held_track.remove(&id).unwrap_or(self.selected.unwrap_or(0));
+        let track = ti as u16;
         let pos = self.handle.status.position();
         for p in pitches {
             self.handle.send(Command::NoteOff { track, key: p });
-            if let Some((start, vel)) = self.pending.remove(&p) {
-                self.add_to_take(start, pos, p, vel);
+            if let Some((start, vel)) = self.pending.remove(&(ti, p)) {
+                self.add_to_take(ti, start, pos, p, vel);
             }
         }
     }
 
     /// All keys and fingers up (window lost focus, app backgrounded).
     pub fn release_all(&mut self) {
+        self.sustain.clear();
         let ids: Vec<HeldKey> = self.held.keys().copied().collect();
         for id in ids {
             self.release(id);
         }
     }
 
-    fn add_to_take(&mut self, start: Tick, end: Tick, pitch: u8, vel: u8) {
+    fn add_to_take(&mut self, track: usize, start: Tick, end: Tick, pitch: u8, vel: u8) {
         let q = self.quant.ticks();
         let (loop_start, loop_end) = self.loop_range();
         let s = (start + q / 2) / q * q;
@@ -777,17 +828,17 @@ impl App {
             e = e.min(loop_end.max(s + q));
         }
         let _ = loop_start;
-        self.take.push(Note::new(s, e - s, pitch, vel));
+        self.take.push((track, Note::new(s, e - s, pitch, vel)));
     }
 
     /// Close notes still held (loop wrapped or recording stopped) at `at`.
     fn finish_pending(&mut self, at: Tick) {
-        let pend: Vec<(u8, (Tick, u8))> = self.pending.drain().collect();
-        for (p, (start, vel)) in pend {
-            self.add_to_take(start, at, p, vel);
+        let pend: Vec<((usize, u8), (Tick, u8))> = self.pending.drain().collect();
+        for ((ti, p), (start, vel)) in pend {
+            self.add_to_take(ti, start, at, p, vel);
             // keep recording the held key from the loop start
             if self.recording {
-                self.pending.insert(p, (0, vel));
+                self.pending.insert((ti, p), (0, vel));
             }
         }
     }
@@ -796,12 +847,14 @@ impl App {
         if self.take.is_empty() {
             return 0;
         }
-        let Some(ti) = self.selected else { return 0 };
         let notes = std::mem::take(&mut self.take);
         let n = notes.len();
+        // each note goes to the track it was played on (one undo step)
         self.doc.edit(format!("{label} ({n} notes)"), |s| {
-            if let Some(t) = s.tracks.get_mut(ti) {
-                t.notes.extend(notes);
+            for (ti, note) in notes {
+                if let Some(t) = s.tracks.get_mut(ti) {
+                    t.notes.push(note);
+                }
             }
         });
         n
@@ -1817,7 +1870,7 @@ mod tests {
         run(&mut eng, 24000); // half a second = one beat at 120
         app.note_up(Scancode::Z);
         assert_eq!(app.take.len(), 1);
-        let n = &app.take[0];
+        let n = &app.take[0].1;
         assert_eq!(n.pitch, 48);
         assert_eq!(n.start, 0, "late key should snap back to the downbeat");
         assert_eq!(n.dur, PPQ as Tick, "one beat, quantized to the 16th grid");
@@ -1863,7 +1916,7 @@ mod tests {
         run(&mut eng, 24000);
         app.note_up(Scancode::Q);
         assert_eq!(app.take.len(), 1);
-        assert!(app.take[0].start >= 5 * 4 * PPQ as Tick, "note lands where it was played, bar 6+");
+        assert!(app.take[0].1.start >= 5 * 4 * PPQ as Tick, "note lands where it was played, bar 6+");
         app.toggle_record();
         assert!(!app.recording);
         assert_eq!(app.doc.song().tracks[0].notes.len(), 1);
