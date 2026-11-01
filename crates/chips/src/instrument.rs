@@ -97,6 +97,8 @@ pub struct InstrumentDef {
     pub name: String,
     pub chip: String,
     pub kind: VoiceKind,
+    /// `poly=`: notes this instrument may sound at once; 0 when unset (see
+    /// [`InstrumentDef::poly_limit`]).
     pub poly: u8,
     pub timbre: u8,
     pub pulse_width: f32,
@@ -211,7 +213,7 @@ impl InstrumentDef {
             name: name.to_string(),
             chip: chip.clone(),
             kind,
-            poly: get("poly").and_then(|p| p.parse().ok()).unwrap_or(1),
+            poly: get("poly").and_then(|p| p.parse().ok()).unwrap_or(0),
             timbre: match (chip.as_str(), kind) {
                 ("c64", _) => 4,          // pulse
                 ("atari", _) => 5,        // pure tone
@@ -276,7 +278,25 @@ impl InstrumentDef {
         }
         Some(def)
     }
+
+    /// Notes this instrument may sound at once: `poly=` when set; otherwise
+    /// one on accurate hardware (a chip channel plays one note) and up to
+    /// [`AUTO_POLY`] when chips are added as needed, so a chord played on a
+    /// lead simply takes more channels.
+    pub fn poly_limit(&self, accurate: bool) -> usize {
+        if self.poly > 0 {
+            self.poly as usize
+        } else if accurate {
+            1
+        } else {
+            AUTO_POLY
+        }
+    }
 }
+
+/// Polyphony of a chip instrument without `poly=` when the song is not
+/// hardware accurate.
+pub const AUTO_POLY: usize = 8;
 
 /// Software envelope runner.
 #[derive(Debug, Clone, Copy, PartialEq)]

@@ -351,7 +351,7 @@ pub fn check(song: &Song) -> Report {
 
         // overlapping notes on a mono chip voice
         if let Some(d) = def {
-            if d.poly <= 1 && !is_kit {
+            if d.poly_limit(score::is_strict(song)) <= 1 && !is_kit {
                 let mut sorted: Vec<&score::model::Note> = tr.notes.iter().collect();
                 sorted.sort_by_key(|n| n.start);
                 let mut overlaps = 0;
@@ -363,7 +363,7 @@ pub fn check(song: &Song) -> Report {
                     }
                 }
                 if overlaps > 0 {
-                    r.push(Level::Warning, format!("{label}: {overlaps} overlapping note(s) on a mono instrument (first at {}); they steal each other, use arp= for chords or poly=3", pos(song, first.unwrap())));
+                    r.push(Level::Warning, format!("{label}: {overlaps} overlapping note(s) on a mono instrument (first at {}); they steal each other: use arp= for chords, set poly=3, or turn Hardware accurate off", pos(song, first.unwrap())));
                 }
             }
         }
@@ -449,7 +449,7 @@ mod tests {
 
     #[test]
     fn catches_common_mistakes() {
-        let text = "# SCORE v2\ntempo: 120 bpm\nkey: C major\n\n## INSTRUMENT 0 \"lead\" chip=nes voice=pulse duty=33 env=weird cutoff=0.5\n## INSTRUMENT 1 \"bass\" chip=nes voice=tri\n\n## TRACK 0 \"Lead\" channel=0 program=80 instrument=0\n001:01.00 C4 1 v100\n001:01.00 E4 1 v100\n001:01.00 G4 1 v100\n001:02.00 F#4 1 v100 wobble=3\n## TRACK 1 \"Bass\" channel=1 program=33 instrument=7\n001:01.00 C2 1 v100\n";
+        let text = "# SCORE v2\ntempo: 120 bpm\nkey: C major\n\n## INSTRUMENT 0 \"lead\" chip=nes voice=pulse duty=33 env=weird cutoff=0.5 poly=1\n## INSTRUMENT 1 \"bass\" chip=nes voice=tri\n\n## TRACK 0 \"Lead\" channel=0 program=80 instrument=0\n001:01.00 C4 1 v100\n001:01.00 E4 1 v100\n001:01.00 G4 1 v100\n001:02.00 F#4 1 v100 wobble=3\n## TRACK 1 \"Bass\" channel=1 program=33 instrument=7\n001:01.00 C2 1 v100\n";
         let song = score::parse_score(text).unwrap();
         let r = check(&song);
         let t = r.to_text();

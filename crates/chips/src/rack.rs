@@ -147,7 +147,7 @@ impl Rack {
         let Some(def) = self.defs.get(&inst).cloned() else { return };
         // polyphony limit per instrument: retire its oldest note
         let active: usize = self.units.iter().map(|u| u.slots.iter().flatten().filter(|n| n.inst == inst).count()).sum();
-        if active >= def.poly.max(1) as usize {
+        if active >= def.poly_limit(self.accurate) {
             let mut oldest: Option<(usize, usize, u64)> = None;
             for (ui, u) in self.units.iter().enumerate() {
                 for (v, s) in u.slots.iter().enumerate() {
@@ -461,6 +461,25 @@ mod tests {
         assert!(r.active_voices("nes") <= 2);
         r.all_notes_off();
         assert_eq!(r.active_voices("nes"), 0);
+    }
+
+    #[test]
+    fn unset_poly_takes_chords_unless_accurate() {
+        let lead = || def(0, &[("chip", "nes"), ("voice", "pulse")]);
+        let mut r = Rack::new(48000);
+        r.configure(vec![lead()]);
+        for k in [60, 64, 67] {
+            r.note_on(0, k, 100, &[]);
+        }
+        assert_eq!(r.active_voices("nes"), 3, "chips are added as needed: the chord sounds");
+        let mut r = Rack::new(48000);
+        r.accurate = true;
+        r.max_units = 1;
+        r.configure(vec![lead()]);
+        for k in [60, 64, 67] {
+            r.note_on(0, k, 100, &[]);
+        }
+        assert_eq!(r.active_voices("nes"), 1, "hardware accurate: one note per channel instrument");
     }
 
     #[test]

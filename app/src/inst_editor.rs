@@ -493,9 +493,11 @@ fn chip_editor(ui: &mut egui::Ui, app: &mut App, inst: &Instrument, chip: &str) 
         if ui.add(egui::DragValue::new(&mut det).range(-100.0..=100.0).prefix("detune ").suffix(" c")).changed() {
             app.set_inst_param(id, "detune", (det != 0.0).then(|| format!("{det:.0}")));
         }
-        let mut poly: i32 = get(inst, "poly").and_then(|v| v.parse().ok()).unwrap_or(1);
-        if ui.add(egui::DragValue::new(&mut poly).range(1..=8).prefix("poly ")).on_hover_text("Simultaneous notes this instrument may take").changed() {
-            app.set_inst_param(id, "poly", (poly != 1).then(|| poly.to_string()));
+        let mut poly: i32 = get(inst, "poly").and_then(|v| v.parse().ok()).unwrap_or(0);
+        let poly_text = |v: f64, _: std::ops::RangeInclusive<usize>| if v < 0.5 { "poly auto".to_string() } else { format!("poly {}", v as i32) };
+        let poly_parse = |s: &str| if s.contains("auto") { Some(0.0) } else { s.trim().trim_start_matches("poly").trim().parse().ok() };
+        if ui.add(egui::DragValue::new(&mut poly).range(0..=8).custom_formatter(poly_text).custom_parser(poly_parse)).on_hover_text("Notes this sound may play at once. Auto: one with Hardware accurate on (a chip channel plays one note), up to 8 otherwise. 1 forces a mono voice where notes steal each other.").changed() {
+            app.set_inst_param(id, "poly", (poly != 0).then(|| poly.to_string()));
         }
     });
     let gain = get(inst, "gain").and_then(|v| v.parse().ok()).unwrap_or(1.0);

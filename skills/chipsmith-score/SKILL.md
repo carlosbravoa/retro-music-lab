@@ -60,9 +60,13 @@ chipsmith song.mid --save song.score               # MIDI -> .score (GM tracks)
 
 ## Composition rules that matter on these chips
 
-- **One voice per note.** Chip instruments are mono unless `poly=` is set.
-  Overlapping notes on a mono track steal each other. Chords on a chip are
-  `arp=0,4,7` on one note (classic chiptune arpeggio), or separate tracks.
+- **One voice per note on real hardware.** By default (no `strict: 1`) a chip
+  instrument takes chords: up to 8 notes at once, each on its own channel,
+  adding chips as needed; `poly=N` sets the limit and `poly=1` forces a mono
+  voice. With `strict: 1` instruments are mono unless `poly=` is set, and
+  overlapping notes steal each other. The classic chiptune way to a chord is
+  `arp=0,4,7` on one note, or separate tracks; use that when the song must
+  fit the real chip.
 - **Voice budget is optional.** A real NES has 2 pulse + 1 triangle + 1 noise,
   a Game Boy 2 pulse + 1 wave + 1 noise, a C64 3 voices of any waveform, a
   POKEY 4 channels (a 16-bit `pair=1` instrument takes 2). By default Chipsmith
