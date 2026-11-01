@@ -569,6 +569,19 @@ impl App {
                     self.doc.edit("set key", |s| s.key = if k.is_empty() { None } else { Some(k) });
                 }
                 ui.separator();
+                // PC keyboard / piano octave and velocity
+                let h = if crate::platform::touch_first() { 30.0 } else { 0.0 };
+                ui.label(RichText::new("Oct").color(TEXT_DIM));
+                if ui.add(egui::Button::new("-").min_size(Vec2::new(if h > 0.0 { 30.0 } else { 0.0 }, h))).on_hover_text("Octave down (PageDown)").clicked() {
+                    self.shift_octave(-1);
+                }
+                ui.label(RichText::new(format!("{:+}", self.keymap.octave)).monospace());
+                if ui.add(egui::Button::new("+").min_size(Vec2::new(if h > 0.0 { 30.0 } else { 0.0 }, h))).on_hover_text("Octave up (PageUp)").clicked() {
+                    self.shift_octave(1);
+                }
+                ui.label(RichText::new("Vel").color(TEXT_DIM));
+                ui.add(egui::DragValue::new(&mut self.keymap.velocity).range(1..=127).speed(0.5)).on_hover_text("Velocity of played and added notes (F2 / F3)");
+                ui.separator();
                 egui::ComboBox::from_id_salt("quant").selected_text(format!("Grid {}", self.quant.label())).show_ui(ui, |ui| {
                     for (q, l) in Quant::CHOICES {
                         ui.selectable_value(&mut self.quant, q, l);
@@ -623,7 +636,7 @@ impl App {
                             chips_txt.push(format!("{} {}v{}", chips::presets::chip_display_name(chip).split(' ').next().unwrap_or(chip), st.chip_voices[i].load(Ordering::Relaxed), if u > 1 { format!(" x{u}") } else { String::new() }));
                         }
                     }
-                    ui.label(RichText::new(format!("oct {:+}  vel {}  ·  load {}%  {}", self.keymap.octave, self.keymap.velocity, st.load_pct.load(Ordering::Relaxed), chips_txt.join("  "))).small().color(TEXT_DIM));
+                    ui.label(RichText::new(format!("load {}%  {}", st.load_pct.load(Ordering::Relaxed), chips_txt.join("  "))).small().color(TEXT_DIM));
                     if self.uist.show_scope {
                         let (r, p) = ui.allocate_painter(Vec2::new(160.0, 18.0), Sense::hover());
                         p.rect_filled(r.rect, CornerRadius::same(3), theme::BG);
