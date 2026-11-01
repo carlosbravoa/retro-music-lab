@@ -43,6 +43,9 @@ and delete items as they land.
   7-bit direct PCM, with a kit mapping drum keys to samples. Sample sources
   are the WAV pads planned for the sampler wave (encode WAV to DPCM at
   import). The nonlinear mixer already has the `tnd` term for it.
+- **Triangle release.** The NES triangle has no volume, so a software release
+  ends by switching the channel off at an arbitrary phase: a click. Ending
+  on a zero crossing (or letting the linear counter run out) would remove it.
 
 ## Views
 
@@ -53,6 +56,3 @@ and delete items as they land.
   a Channels tab next to Sound/Assist/Song, or a strip under the pattern
   grid. Read-only at first (it comes from the rack's voice states), later a
   way to pin a sound to a channel in Hardware accurate mode.
-- **Triangle release.** The NES triangle has no volume, so a software release
-  ends by switching the channel off at an arbitrary phase: a click. Ending
-  on a zero crossing (or letting the linear counter run out) would remove it.
