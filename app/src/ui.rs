@@ -60,6 +60,29 @@ fn sc(label: &str, key: &str) -> String {
     }
 }
 
+/// Short chip name for the status bar.
+fn chip_short_name(chip: &str) -> &'static str {
+    match chip {
+        "nes" => "NES",
+        "gameboy" => "GB",
+        "c64" => "SID",
+        "atari" => "POKEY",
+        _ => "GM",
+    }
+}
+
+/// A dim small monospace label exactly `chars` characters wide, so a value
+/// that changes length does not move what is laid out next to it.
+fn fixed_label(ui: &mut egui::Ui, text: &str, chars: usize, align: egui::Align) -> egui::Response {
+    let size = ui.style().text_styles.get(&egui::TextStyle::Small).map(|f| f.size).unwrap_or(10.0);
+    let font = egui::FontId::monospace(size);
+    let w = ui.fonts_mut(|f| f.glyph_width(&font, '0')) * chars as f32;
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, ui.text_style_height(&egui::TextStyle::Small)), Sense::hover());
+    let (pos, anchor) = if align == egui::Align::Max { (rect.right_center(), egui::Align2::RIGHT_CENTER) } else { (rect.left_center(), egui::Align2::LEFT_CENTER) };
+    ui.painter().text(pos, anchor, text, font, TEXT_DIM);
+    resp
+}
+
 impl App {
     /// Write an autosave every two minutes while the song is dirty.
     pub fn poll_autosave(&mut self) {
@@ -630,15 +653,22 @@ impl App {
             // right side first so the message on the left truncates instead
             // of running under the meters on a narrow screen
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    // Fixed-width fields (right to left: the last chip first), so a
+                    // load going from 9 % to 10 % or a voice count changing does
+                    // not shift the controls to their left. A chip the song uses
+                    // keeps its field while it is silent.
                     let st = &self.handle.status;
-                    let mut chips_txt = Vec::new();
-                    for (i, chip) in chips::presets::CHIPS.iter().enumerate() {
+                    let song = self.doc.song();
+                    for (i, chip) in chips::presets::CHIPS.iter().enumerate().rev() {
                         let u = st.chip_units[i].load(Ordering::Relaxed);
-                        if u > 0 {
-                            chips_txt.push(format!("{} {}v{}", chips::presets::chip_display_name(chip).split(' ').next().unwrap_or(chip), st.chip_voices[i].load(Ordering::Relaxed), if u > 1 { format!(" x{u}") } else { String::new() }));
+                        if u > 0 || song.instruments.iter().any(|ins| ins.chip() == Some(chip)) {
+                            let v = st.chip_voices[i].load(Ordering::Relaxed);
+                            let units = if u > 1 { format!(" x{u}") } else { String::new() };
+                            fixed_label(ui, &format!("{:<5}{v:>2}v{units:<4}", chip_short_name(chip)), 12, egui::Align::Min).on_hover_text(format!("{}: {v} voices sounding on {u} chip{}", chips::presets::chip_display_name(chip), if u == 1 { "" } else { "s" }));
                         }
                     }
-                    ui.label(RichText::new(format!("load {}%  {}", st.load_pct.load(Ordering::Relaxed), chips_txt.join("  "))).small().color(TEXT_DIM));
+                    ui.add_space(4.0);
+                    fixed_label(ui, &format!("load {:>3}%", st.load_pct.load(Ordering::Relaxed).min(999)), 10, egui::Align::Max).on_hover_text("Audio render time, in percent of the time the sound card allows");
                     if self.uist.show_scope {
                         let (r, p) = ui.allocate_painter(Vec2::new(160.0, 18.0), Sense::hover());
                         p.rect_filled(r.rect, CornerRadius::same(3), theme::BG);
