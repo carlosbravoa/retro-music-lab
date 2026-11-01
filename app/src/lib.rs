@@ -737,6 +737,35 @@ impl App {
         });
     }
 
+    /// One click to sound: a new NES song with a two-bar four-on-the-floor
+    /// beat looping, the lead selected, scale lock on and the piano showing.
+    pub fn start_jamming(&mut self) {
+        self.load_song(engine::presets::new_song("nes"), None, String::new());
+        let song = self.doc.song();
+        let drums = song.tracks.iter().position(|t| t.is_percussion());
+        let beat = engine::assist::drum_pattern(song, "four", (1, 2)).unwrap_or_default();
+        let needs_key = self.key().is_none();
+        self.doc.edit("start jamming", |s| {
+            if let Some(d) = drums {
+                s.tracks[d].notes = beat;
+            }
+            if needs_key {
+                s.key = Some("A minor".into());
+            }
+        });
+        let song = self.doc.song();
+        self.selected = song.tracks.iter().position(|t| !t.is_percussion()).or(self.selected);
+        self.looping = true;
+        self.loop_custom = Some((0, song.tick_of_bar(3)));
+        self.scale_lock = true;
+        self.uist.show_keys = true;
+        self.metronome = false;
+        self.handle.send(Command::SetMetronome(false));
+        self.push_song(); // also applies the loop
+        self.handle.send(Command::Play);
+        self.set_status(if platform::touch_first() { "Tap the piano over the beat. ● records a pass." } else { "Play Z-/ or Q-] over the beat. Scale keeps you in key. ● records a pass." });
+    }
+
     /// Undo `n` steps at once (Edit > History) and say where that landed.
     pub fn undo_steps(&mut self, n: usize) {
         if let Some(l) = self.doc.undo_n(n) {

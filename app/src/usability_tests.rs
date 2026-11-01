@@ -164,3 +164,23 @@ fn hints_follow_the_state() {
     app.uist.hints = false;
     assert_eq!(app.status_text().0, "Saved x");
 }
+
+#[test]
+fn start_jamming_sets_up_a_loop_to_play_over() {
+    let (_eng, handle) = engine::create(48000, 256, None);
+    let mut app = App::new(handle, "none".into());
+    app.metronome = true;
+    app.start_jamming();
+    let song = app.doc.song();
+    let drums = song.tracks.iter().find(|t| t.is_percussion()).unwrap();
+    let bar = song.ticks_per_bar();
+    assert!(drums.notes.iter().any(|n| n.start < bar) && drums.notes.iter().any(|n| n.start >= bar && n.start < 2 * bar));
+    assert!(drums.notes.iter().all(|n| n.start < 2 * bar));
+    let sel = app.selected.unwrap();
+    assert!(!song.tracks[sel].is_percussion());
+    assert!(app.looping);
+    assert_eq!(app.loop_range(), (0, 2 * bar));
+    assert!(app.scale_lock && app.key().is_some());
+    assert!(app.uist.show_keys && !app.metronome);
+    assert_eq!(app.doc.undo_labels().collect::<Vec<_>>(), vec!["start jamming"]);
+}

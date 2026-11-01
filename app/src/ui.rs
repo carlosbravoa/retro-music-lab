@@ -261,6 +261,11 @@ impl App {
             egui::MenuBar::new().ui(ui, |ui| {
                 ui.menu_button("File", |ui| {
                     ui.menu_button("New", |ui| {
+                        if ui.button("🎹 Start jamming").on_hover_text("A looping NES beat you can play over right away").clicked() {
+                            self.start_jamming();
+                            ui.close();
+                        }
+                        ui.separator();
                         for chip in ["gm", "nes", "gameboy", "c64", "atari"] {
                             if ui.button(chips::presets::chip_display_name(chip)).clicked() {
                                 let song = engine::presets::new_song(chip);
@@ -859,9 +864,13 @@ impl App {
 
             ui.add_space(14.0);
             let btn = |t: &str| egui::Button::new(RichText::new(t).size(14.0)).min_size(Vec2::new(132.0, 34.0));
-            let row_w = 3.0 * 132.0 + 2.0 * GAP;
-            ui.horizontal(|ui| {
+            let row_w = 4.0 * 132.0 + 3.0 * GAP;
+            ui.horizontal_wrapped(|ui| {
                 ui.add_space((ui.available_width() - row_w).max(0.0) / 2.0);
+                if ui.add(btn("🎹 Start jamming")).on_hover_text("A looping NES beat you can play over right away").clicked() {
+                    self.start_jamming();
+                }
+                ui.add_space(GAP - ui.spacing().item_spacing.x);
                 if ui.add(btn("▶ Hear a demo")).on_hover_text("Plays the NES demo song").clicked() {
                     self.load_song(engine::presets::demo_song("nes"), None, "Demo song for NES (2A03)".into());
                     self.handle.send(Command::Play);
