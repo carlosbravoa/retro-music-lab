@@ -114,6 +114,14 @@ pub fn write_score(song: &Song) -> String {
         }
         o.push('\n');
     }
+    for a in &song.automation {
+        let _ = writeln!(o, "## AUTOMATION track={}  param={}", a.track, a.param);
+        for (t, v) in &a.points {
+            let v = if (v - v.round()).abs() < 0.005 { format!("{v:.0}") } else { format!("{v:.1}") };
+            let _ = writeln!(o, "{}  {v}", fmt_pos(song, *t));
+        }
+        o.push('\n');
+    }
     o
 }
 
@@ -139,9 +147,11 @@ mod tests {
         d.notes.push(Note::new(0, 240, 36, 110));
         d.notes.push(Note::new(480, 240, 42, 70));
         s.tracks.push(d);
+        s.set_automation(0, "volume", vec![(0, 100.0), (s.tick_at(5, 1.0), 60.0), (s.tick_at(9, 1.0), 100.0)]);
         let text = write_score(&s);
         let back = parse_score(&text).unwrap();
         assert_eq!(back, s, "text:\n{text}");
+        assert!(text.contains("## AUTOMATION track=0  param=volume\n001:01.00  100\n005:01.00  60\n"), "{text}");
         assert!(text.contains("001:01.333"));
         assert!(text.contains("Kick"));
     }

@@ -197,6 +197,23 @@ pub fn export_midi(song: &Song) -> Result<Vec<u8>, MidiError> {
             evs.push((n.start, 2, TrackEventKind::Midi { channel: ch, message: MidiMessage::NoteOn { key, vel: u7::new(n.vel.clamp(1, 127)) } }));
             evs.push((n.end(), 1, TrackEventKind::Midi { channel: ch, message: MidiMessage::NoteOff { key, vel: u7::new(0) } }));
         }
+        // volume automation as CC7, with a step every sixteenth along ramps
+        let pts = song.automation_points(ti, "volume");
+        let cc7 = |v: f32| u7::new(((v.clamp(0.0, 100.0) / 100.0) * 127.0).round() as u8);
+        for (k, &(t, v)) in pts.iter().enumerate() {
+            evs.push((t, 0, TrackEventKind::Midi { channel: ch, message: MidiMessage::Controller { controller: u7::new(7), value: cc7(v) } }));
+            if let Some(&(t2, v2)) = pts.get(k + 1) {
+                if v2 != v {
+                    let step = (PPQ / 4) as Tick;
+                    let mut x = t + step;
+                    while x < t2 {
+                        let val = crate::Automation::value_at(pts, x).unwrap_or(v);
+                        evs.push((x, 0, TrackEventKind::Midi { channel: ch, message: MidiMessage::Controller { controller: u7::new(7), value: cc7(val) } }));
+                        x += step;
+                    }
+                }
+            }
+        }
         evs.sort_by_key(|(t, o, _)| (*t, *o));
         tracks.push(to_deltas(evs.into_iter().map(|(t, _, k)| (t, k)).collect()));
     }
@@ -244,6 +261,28 @@ mod tests {
         assert_eq!(back.tracks[0].notes, s.tracks[0].notes);
         assert_eq!(back.tracks[1].channel, 9);
         assert_eq!(back.tracks[1].notes[0].pitch, 36);
+    }
+
+    #[test]
+    fn volume_automation_is_exported_as_cc7() {
+        let mut s = Song::default();
+        let mut t = Track::new("Lead", 0, 81);
+        t.notes.push(Note::new(0, 240, 60, 100));
+        s.tracks.push(t);
+        s.set_automation(0, "volume", vec![(0, 100.0), (PPQ as Tick, 0.0)]);
+        let bytes = export_midi(&s).unwrap();
+        let smf = Smf::parse(&bytes).unwrap();
+        let mut tick = 0u64;
+        let mut ccs = Vec::new();
+        for ev in &smf.tracks[1] {
+            tick += ev.delta.as_int() as u64;
+            if let TrackEventKind::Midi { message: MidiMessage::Controller { controller, value }, .. } = ev.kind {
+                if controller.as_int() == 7 {
+                    ccs.push((tick, value.as_int()));
+                }
+            }
+        }
+        assert_eq!(ccs, vec![(0, 127), (240, 95), (480, 64), (720, 32), (960, 0)]);
     }
 
     #[test]

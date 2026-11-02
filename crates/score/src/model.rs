@@ -97,6 +97,39 @@ pub struct Section {
     pub repeat: u32,
 }
 
+/// An automation lane (`## AUTOMATION track=N param=volume`): points of
+/// (tick, value 0..100), linear between points, flat before the first and
+/// after the last. Parameters: `volume` (a percent of the track's level).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Automation {
+    /// Index into `Song::tracks`.
+    pub track: usize,
+    pub param: String,
+    /// Sorted by tick, one point per tick.
+    pub points: Vec<(Tick, f32)>,
+}
+
+impl Automation {
+    /// Parameters playback understands.
+    pub const PARAMS: [&'static str; 1] = ["volume"];
+
+    /// The lane's value at `tick` (None with no points). Allocation-free,
+    /// so the audio thread can call it.
+    pub fn value_at(points: &[(Tick, f32)], tick: Tick) -> Option<f32> {
+        let first = points.first()?;
+        if tick <= first.0 {
+            return Some(first.1);
+        }
+        let i = points.partition_point(|p| p.0 <= tick);
+        if i >= points.len() {
+            return points.last().map(|p| p.1);
+        }
+        let (a, b) = (points[i - 1], points[i]);
+        let f = (tick - a.0) as f32 / (b.0 - a.0).max(1) as f32;
+        Some(a.1 + (b.1 - a.1) * f)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Track {
     pub name: String,
@@ -145,6 +178,8 @@ pub struct Song {
     pub instruments: Vec<Instrument>,
     pub sections: Vec<Section>,
     pub tracks: Vec<Track>,
+    /// Automation lanes, at most one per track and parameter.
+    pub automation: Vec<Automation>,
     /// Header lines we do not interpret, preserved verbatim (`key: value`).
     pub extra_header: Attrs,
 }
@@ -163,6 +198,7 @@ impl Default for Song {
             instruments: Vec::new(),
             sections: Vec::new(),
             tracks: Vec::new(),
+            automation: Vec::new(),
             extra_header: Vec::new(),
         }
     }
@@ -282,6 +318,49 @@ impl Song {
         self.sections.sort_by_key(|s| s.start_bar);
     }
 
+    /// Points of track `track`'s lane for `param` (empty when it has none).
+    pub fn automation_points(&self, track: usize, param: &str) -> &[(Tick, f32)] {
+        self.automation.iter().find(|a| a.track == track && a.param == param).map(|a| &a.points[..]).unwrap_or(&[])
+    }
+
+    /// Replace a lane's points (sorted, one per tick, values clamped to
+    /// 0..100); an empty list removes the lane.
+    pub fn set_automation(&mut self, track: usize, param: &str, mut points: Vec<(Tick, f32)>) {
+        points.sort_by_key(|p| p.0);
+        points.dedup_by_key(|p| p.0);
+        for p in &mut points {
+            p.1 = p.1.clamp(0.0, 100.0);
+        }
+        self.automation.retain(|a| !(a.track == track && a.param == param));
+        if !points.is_empty() {
+            self.automation.push(Automation { track, param: param.to_string(), points });
+            self.automation.sort_by(|a, b| (a.track, &a.param).cmp(&(b.track, &b.param)));
+        }
+    }
+
+    /// Remove track `i` and its automation; later lanes follow their tracks.
+    pub fn remove_track(&mut self, i: usize) -> Track {
+        self.automation.retain(|a| a.track != i);
+        for a in &mut self.automation {
+            if a.track > i {
+                a.track -= 1;
+            }
+        }
+        self.tracks.remove(i)
+    }
+
+    /// Swap tracks `i` and `j`, automation included.
+    pub fn swap_tracks(&mut self, i: usize, j: usize) {
+        self.tracks.swap(i, j);
+        for a in &mut self.automation {
+            if a.track == i {
+                a.track = j;
+            } else if a.track == j {
+                a.track = i;
+            }
+        }
+    }
+
     /// Smallest unused instrument id.
     pub fn next_instrument_id(&self) -> u32 {
         (0..).find(|id| self.instrument(*id).is_none()).unwrap()
@@ -313,6 +392,40 @@ mod tests {
         assert!((s.tick_to_seconds(8 * PPQ as Tick) - 6.0).abs() < 1e-9);
         assert_eq!(s.bpm_at(0), 120.0);
         assert_eq!(s.bpm_at(4 * PPQ as Tick), 60.0);
+    }
+
+    #[test]
+    fn automation_interpolates_and_is_flat_at_the_edges() {
+        let pts = [(100, 100.0), (200, 50.0), (300, 50.0), (400, 0.0)];
+        let v = |t| Automation::value_at(&pts, t).unwrap();
+        assert_eq!(v(0), 100.0, "flat before the first point");
+        assert_eq!(v(100), 100.0);
+        assert_eq!(v(150), 75.0);
+        assert_eq!(v(200), 50.0);
+        assert_eq!(v(250), 50.0);
+        assert_eq!(v(350), 25.0);
+        assert_eq!(v(400), 0.0);
+        assert_eq!(v(10_000), 0.0, "flat after the last");
+        assert_eq!(Automation::value_at(&[], 5), None);
+        assert_eq!(Automation::value_at(&[(50, 30.0)], 0), Some(30.0));
+    }
+
+    #[test]
+    fn automation_follows_track_moves_and_deletes() {
+        let mut s = Song::default();
+        for n in ["a", "b", "c"] {
+            s.tracks.push(Track::new(n, 0, 0));
+        }
+        s.set_automation(2, "volume", vec![(10, 150.0), (0, 20.0), (10, 99.0)]);
+        assert_eq!(s.automation_points(2, "volume"), &[(0, 20.0), (10, 100.0)], "sorted, one per tick, clamped");
+        s.swap_tracks(1, 2);
+        assert_eq!(s.automation_points(1, "volume").len(), 2);
+        s.remove_track(0);
+        assert_eq!(s.automation[0].track, 0);
+        s.remove_track(0);
+        assert!(s.automation.is_empty());
+        s.set_automation(0, "volume", vec![]);
+        assert!(s.automation.is_empty());
     }
 
     #[test]

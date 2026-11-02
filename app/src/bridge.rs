@@ -104,6 +104,11 @@ impl App {
                     let i = self.track_index(t)?;
                     let keep = s.tracks.remove(i);
                     s.tracks = vec![keep];
+                    // that track's automation, renumbered to the only track left
+                    s.automation.retain(|a| a.track == i);
+                    for a in &mut s.automation {
+                        a.track = 0;
+                    }
                 }
                 if let Some(b) = bars {
                     let (lo, hi) = bar_range(&s, b)?;

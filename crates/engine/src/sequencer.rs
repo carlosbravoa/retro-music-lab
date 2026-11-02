@@ -202,7 +202,9 @@ impl Sequencer {
                     return;
                 }
                 let effects: &[(String, String)] = p.song.tracks.get(e.track as usize).and_then(|t| t.notes.get(e.note as usize)).map(|n| n.effects.as_slice()).unwrap_or(&[]);
-                let vel = ((vel as f32 * r.gain).round() as i32).clamp(1, 127) as u8;
+                // volume automation is read at the note's start (a held note keeps its level)
+                let gain = r.gain * p.volume_at(e.track as usize, e.tick);
+                let vel = ((vel as f32 * gain).round() as i32).clamp(1, 127) as u8;
                 synths.note_on(r.kind, r.channel, key, vel, effects);
                 if self.active.len() < self.active.capacity() {
                     self.active.push((e.track, key));
@@ -501,7 +503,8 @@ impl AudioEngine {
             Command::NoteOn { track, key, vel } => {
                 if let Some(p) = &self.seq.playable {
                     if let Some(r) = p.routes.get(track as usize) {
-                        let vel = ((vel as f32 * r.gain).round() as i32).clamp(1, 127) as u8;
+                        let gain = r.gain * p.volume_at(track as usize, self.seq.pos as Tick);
+                        let vel = ((vel as f32 * gain).round() as i32).clamp(1, 127) as u8;
                         self.synths.note_on(r.kind, r.channel, key, vel, &[]);
                     }
                 } else {

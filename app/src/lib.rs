@@ -318,6 +318,7 @@ impl App {
         self.uist.pads_open = s.pads_open;
         self.uist.show_channels = s.show_channels;
         self.uist.channels_open = s.channels_open;
+        self.roll.show_volume = s.volume_lane;
         self.pads.load_setting(&s.pads);
         self.pads.target = pads::PadTarget::from_setting(&s.pads_track);
         if s.roll_row_h > 0.0 {
@@ -363,6 +364,7 @@ impl App {
         self.settings.key_rows = self.uist.key_rows;
         self.settings.hints = self.uist.hints;
         self.settings.roll_row_h = self.roll.row_h;
+        self.settings.volume_lane = self.roll.show_volume;
     }
 
     pub fn save_settings(&mut self) {

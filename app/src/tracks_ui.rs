@@ -244,13 +244,13 @@ pub fn track_list(ui: &mut egui::Ui, app: &mut App) {
         let j = i as i32 + d;
         if j >= 0 && (j as usize) < n {
             let j = j as usize;
-            app.doc.edit("move track", |s| s.tracks.swap(i, j));
+            app.doc.edit("move track", |s| s.swap_tracks(i, j));
             app.selected = Some(j);
         }
     }
     if let Some(i) = remove {
         app.doc.edit("delete track", |s| {
-            s.tracks.remove(i);
+            s.remove_track(i);
         });
         app.selected = if app.doc.song().tracks.is_empty() { None } else { Some(i.min(app.doc.song().tracks.len() - 1)) };
     }

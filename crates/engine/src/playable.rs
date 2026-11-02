@@ -53,6 +53,8 @@ pub struct Playable {
     pub events: Vec<Event>,
     pub routes: Vec<Route>,
     pub end_tick: Tick,
+    /// Volume automation per track (index = track; empty = none), 0..100.
+    pub volume: Vec<Vec<(Tick, f32)>>,
 }
 
 impl Playable {
@@ -74,7 +76,14 @@ impl Playable {
         // offs before ons at the same tick so retriggers work
         events.sort_by_key(|e| (e.tick, matches!(e.kind, EventKind::NoteOn { .. })));
         let end_tick = song.end_tick();
-        Playable { song, events, routes, end_tick }
+        let volume = (0..song.tracks.len()).map(|ti| song.automation_points(ti, "volume").to_vec()).collect();
+        Playable { song, events, routes, end_tick, volume }
+    }
+
+    /// Track `track`'s volume automation at `tick` as a gain factor (1.0
+    /// without a lane). Allocation-free, called from the audio thread.
+    pub fn volume_at(&self, track: usize, tick: Tick) -> f32 {
+        self.volume.get(track).and_then(|pts| score::Automation::value_at(pts, tick)).map(|v| v / 100.0).unwrap_or(1.0)
     }
 
     /// Index of the first event at or after `tick`.
@@ -144,6 +153,21 @@ fn allocate_routes(song: &Song) -> Vec<Route> {
             Route { kind: RouteKind::Gm, channel, program: program & 127, bank: if is_perc { 128 } else { 0 }, muted, gain, pan }
         })
         .collect()
+}
+
+#[cfg(test)]
+mod automation_tests {
+    use super::*;
+    #[test]
+    fn volume_lane_scales_by_position() {
+        let text = "# SCORE v2\ntempo: 120 bpm\n## TRACK 0 \"L\" channel=0 program=1\n001:01.00 C4 1 v100\n## AUTOMATION track=0 param=volume\n001:01.00 100\n003:01.00 50\n";
+        let p = Playable::new(Arc::new(score::parse_score(text).unwrap()));
+        let bar = 4 * score::PPQ as Tick;
+        assert_eq!(p.volume_at(0, 0), 1.0);
+        assert_eq!(p.volume_at(0, bar), 0.75);
+        assert_eq!(p.volume_at(0, 10 * bar), 0.5);
+        assert_eq!(p.volume_at(1, 0), 1.0, "a track without a lane");
+    }
 }
 
 #[cfg(test)]

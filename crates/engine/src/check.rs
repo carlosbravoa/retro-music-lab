@@ -410,6 +410,16 @@ pub fn check(song: &Song) -> Report {
         }
     }
 
+    // ---- automation ------------------------------------------------------
+    for a in &song.automation {
+        if a.track >= song.tracks.len() {
+            r.push(Level::Warning, format!("automation track={} param={}: there is no track {} (tracks are numbered from 0)", a.track, a.param, a.track));
+        }
+        if !score::Automation::PARAMS.contains(&a.param.as_str()) {
+            r.push(Level::Warning, format!("automation track={} param={}: unknown parameter, ignored (known: {})", a.track, a.param, score::Automation::PARAMS.join(" ")));
+        }
+    }
+
     // ---- sections --------------------------------------------------------
     for s in &song.sections {
         if s.start_bar < 1 || s.end_bar < s.start_bar {

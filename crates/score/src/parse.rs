@@ -143,6 +143,8 @@ pub fn parse_score(text: &str) -> Result<Song, ParseError> {
     let mut cur: Option<Track> = None;
     let mut tracks: Vec<Track> = Vec::new();
     let mut seen_block = false;
+    // inside an `## AUTOMATION` block: index into song.automation
+    let mut in_auto: Option<usize> = None;
 
     for (idx, raw) in text.lines().enumerate() {
         let line = idx + 1;
@@ -152,8 +154,20 @@ pub fn parse_score(text: &str) -> Result<Song, ParseError> {
         }
         if s.trim_start().starts_with("##") {
             seen_block = true;
+            in_auto = None;
             let Some((kind, toks)) = block_tokens(s) else { continue };
             match kind.as_str() {
+                "AUTOMATION" => {
+                    if let Some(t) = cur.take() {
+                        tracks.push(t);
+                    }
+                    let a = parse_automation_header(&toks, line)?;
+                    if song.automation.iter().any(|x| x.track == a.track && x.param == a.param) {
+                        return Err(err(line, format!("second AUTOMATION block for track={} param={}", a.track, a.param)));
+                    }
+                    song.automation.push(a);
+                    in_auto = Some(song.automation.len() - 1);
+                }
                 "TRACK" => {
                     if let Some(t) = cur.take() {
                         tracks.push(t);
@@ -200,6 +214,21 @@ pub fn parse_score(text: &str) -> Result<Song, ParseError> {
         if toks.is_empty() {
             continue;
         }
+        if let Some(ai) = in_auto {
+            // automation point: bar:beat value
+            if toks.len() != 2 {
+                return Err(err(line, "automation point needs: bar:beat value (0..100)"));
+            }
+            let tick = parse_pos(&song, &toks[0], line)?;
+            let v: f32 = toks[1].parse().map_err(|_| err(line, format!("bad automation value '{}'", toks[1])))?;
+            if !(0.0..=100.0).contains(&v) {
+                return Err(err(line, format!("automation value {v} is outside 0..100")));
+            }
+            let pts = &mut song.automation[ai].points;
+            pts.retain(|p| p.0 != tick);
+            pts.push((tick, v));
+            continue;
+        }
         let track = cur.as_mut().ok_or_else(|| err(line, "note before any ## TRACK header"))?;
         if toks.len() < 4 {
             return Err(err(line, "note line needs: bar:beat note dur vNN"));
@@ -222,6 +251,10 @@ pub fn parse_score(text: &str) -> Result<Song, ParseError> {
         tracks.push(t);
     }
     song.tracks = tracks;
+    for a in &mut song.automation {
+        a.points.sort_by_key(|p| p.0);
+    }
+    song.automation.sort_by(|a, b| (a.track, &a.param).cmp(&(b.track, &b.param)));
     if song.tempos.is_empty() {
         song.tempos.push(TempoChange { tick: 0, bpm: 120.0 });
     }
@@ -299,6 +332,21 @@ fn parse_instrument(toks: &[String], song: &Song, line: usize) -> Result<Instrum
         return Err(err(line, "instrument needs chip=... or sf2=..."));
     }
     Ok(Instrument { id, name: name.unwrap_or_else(|| format!("inst{id}")), params })
+}
+
+fn parse_automation_header(toks: &[String], line: usize) -> Result<Automation, ParseError> {
+    let mut track = None;
+    let mut param = None;
+    for t in toks {
+        match split_kv(t) {
+            Some(("track", v)) => track = Some(v.parse::<usize>().map_err(|_| err(line, format!("bad track='{v}'")))?),
+            Some(("param", v)) => param = Some(v.to_string()),
+            _ => return Err(err(line, format!("unexpected token '{t}' in AUTOMATION (want track=N param=volume)"))),
+        }
+    }
+    let track = track.ok_or_else(|| err(line, "AUTOMATION needs track=N"))?;
+    let param = param.ok_or_else(|| err(line, "AUTOMATION needs param=volume"))?;
+    Ok(Automation { track, param, points: Vec::new() })
 }
 
 fn parse_section(toks: &[String], line: usize) -> Result<Section, ParseError> {
@@ -409,6 +457,21 @@ swing: 10%
         assert_eq!(lead.notes[2].effects.len(), 2);
         assert_eq!(s.tracks[1].notes[0].pitch, 36);
         assert_eq!(s.tracks[1].notes[1].pitch, 42);
+    }
+
+    #[test]
+    fn parses_automation_between_tracks() {
+        let text = "## TRACK \"a\" channel=0\n001:01.00 C4 1 v100\n## AUTOMATION track=0 param=volume\n001:01.00  100\n005:01.00  60  # dip\n003:01.00 80\n## TRACK \"b\" channel=1\n001:01.00 D4 1 v100\n";
+        let s = parse_score(text).unwrap();
+        assert_eq!(s.tracks.len(), 2);
+        assert_eq!(s.tracks[0].notes.len(), 1);
+        assert_eq!(s.tracks[1].notes.len(), 1);
+        let pts = s.automation_points(0, "volume");
+        assert_eq!(pts, &[(0, 100.0), (s.tick_of_bar(3), 80.0), (s.tick_of_bar(5), 60.0)]);
+        let e = parse_score("## AUTOMATION track=0 param=volume\n001:01.00 120\n").unwrap_err();
+        assert!(e.msg.contains("outside 0..100"), "{}", e.msg);
+        let e = parse_score("## AUTOMATION param=volume\n").unwrap_err();
+        assert!(e.msg.contains("track=N"));
     }
 
     #[test]

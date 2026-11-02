@@ -23,6 +23,13 @@ fn shift_from(song: &mut Song, at: Tick, delta: i64) {
             tc.tick = (tc.tick as i64 + delta).max(0) as Tick;
         }
     }
+    for a in &mut song.automation {
+        for p in &mut a.points {
+            if p.0 >= at {
+                p.0 = (p.0 as i64 + delta).max(0) as Tick;
+            }
+        }
+    }
     let at_bar = (at / song.ticks_per_bar()) as i64 + 1;
     let dbars = delta / tpb;
     for s in &mut song.sections {
@@ -49,6 +56,9 @@ pub fn delete_bars(song: &mut Song, bars: (u32, u32)) {
         t.notes.retain(|n| n.start < lo || n.start >= hi);
     }
     song.tempos.retain(|tc| tc.tick == 0 || tc.tick < lo || tc.tick >= hi);
+    for a in &mut song.automation {
+        a.points.retain(|p| p.0 < lo || p.0 >= hi);
+    }
     song.sections.retain(|s| !(s.start_bar >= bars.0 && s.end_bar <= bars.1));
     shift_from(song, hi, -((hi - lo) as i64));
     song.sort_all();
@@ -64,9 +74,15 @@ pub fn duplicate_bars(song: &mut Song, bars: (u32, u32), to_bar: u32) {
         .iter()
         .map(|t| t.notes.iter().filter(|n| n.start >= lo && n.start < hi).cloned().collect())
         .collect();
+    let auto_copies: Vec<Vec<(Tick, f32)>> = song.automation.iter().map(|a| a.points.iter().filter(|p| p.0 >= lo && p.0 < hi).copied().collect()).collect();
     let n_bars = bars.1.max(bars.0) - bars.0.max(1) + 1;
     insert_bars(song, to_bar, n_bars);
     let dest = song.tick_of_bar(to_bar.max(1));
+    for (a, pts) in song.automation.iter_mut().zip(auto_copies) {
+        a.points.extend(pts.into_iter().map(|(t, v)| (t - lo + dest, v)));
+        a.points.sort_by_key(|p| p.0);
+        a.points.dedup_by_key(|p| p.0);
+    }
     for (t, notes) in song.tracks.iter_mut().zip(copies) {
         for mut n in notes {
             n.start = n.start - lo + dest;

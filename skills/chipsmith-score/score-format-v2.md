@@ -62,6 +62,8 @@ tracks: 2
   `filter`...) or SoundFont (`bank`, `program`). `bank=128` or `kit=` mark a kit.
 - `## SECTION "name" bars=a-b [repeat=n]` — arrangement labels, 1-based inclusive.
 - `## TEMPO bar:beat N bpm` — tempo change at that position.
+- `## AUTOMATION track=N param=volume` — followed by `bar:beat value` lines; see
+  "Playback settings" below.
 - `## TRACK [idx] "name" channel=N program=N [instrument=id] [notes=N] [k=v...] [Percussion]`
   `channel=9` is percussion. `instrument=` picks a `## INSTRUMENT`; without it the
   track is a General MIDI track playing `program`. Extra keys (`mute=1`, `pan=`)
@@ -80,6 +82,21 @@ the checker apply them the same way.
 
   ```
   ## TRACK 0  "Lead"  channel=0  program=80  instrument=0  echo=0.75  echo_n=2
+  ```
+
+- **Volume automation** — a block after the tracks, one per track and
+  parameter, with one `bar:beat value` point per line (value 0–100, a percent
+  of the track's level). Linear between points, flat before the first and
+  after the last. Chips have no continuous volume, so the level is read at
+  each note's start (a held note keeps its level); the MIDI export writes
+  CC7. `param=volume` is the only parameter; `track=` is the 0-based track
+  index.
+
+  ```
+  ## AUTOMATION track=0 param=volume
+  001:01.00  100
+  005:01.00  60
+  009:01.00  100
   ```
 
 ## Note lines

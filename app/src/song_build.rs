@@ -79,6 +79,15 @@ impl App {
         self.set_status(format!("Echo written as {n} notes; the echo setting is off"));
     }
 
+    /// Replace the selected track's volume automation as one undo step.
+    pub fn set_volume_points(&mut self, points: Vec<(Tick, f32)>, label: &str) {
+        let Some(ti) = self.selected.filter(|t| *t < self.doc.song().tracks.len()) else { return };
+        if self.doc.song().automation_points(ti, "volume") == points.as_slice() {
+            return;
+        }
+        self.doc.edit(label, |s| s.set_automation(ti, "volume", points));
+    }
+
     /// Start of the bar the playhead is in.
     pub fn playhead_bar(&self) -> Tick {
         let song = self.doc.song();
@@ -154,6 +163,22 @@ mod tests {
         assert_eq!(app.doc.song().tempos.len(), 1, "the start tempo stays");
         app.undo_steps(1);
         assert_eq!(app.doc.song().bpm_at(bar13), 170.0);
+    }
+
+    #[test]
+    fn volume_points_are_undoable_and_reach_the_playable() {
+        let mut app = app("nes");
+        app.selected = Some(1);
+        let bar = app.doc.song().ticks_per_bar();
+        app.set_volume_points(vec![(0, 100.0), (4 * bar, 60.0)], "volume point");
+        assert_eq!(app.doc.undo_labels().next(), Some("volume point"));
+        assert_eq!(app.doc.playable().volume_at(1, 2 * bar), 0.8);
+        app.set_volume_points(vec![(0, 100.0), (4 * bar, 60.0)], "volume point");
+        assert_eq!(app.doc.undo_labels().count(), 1, "no change, no step");
+        app.set_volume_points(Vec::new(), "clear volume lane");
+        assert!(app.doc.song().automation.is_empty());
+        app.undo_steps(1);
+        assert_eq!(app.doc.song().automation_points(1, "volume").len(), 2);
     }
 
     #[test]

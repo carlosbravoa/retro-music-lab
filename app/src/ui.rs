@@ -494,6 +494,7 @@ impl App {
                     ui.checkbox(&mut self.uist.big_keys, "Big piano keys (touch)");
                     ui.checkbox(&mut self.uist.show_scope, "Oscilloscope");
                     ui.checkbox(&mut self.uist.hints, "Hints").on_hover_text("When the last message is a few seconds old, the status bar suggests what to do next");
+                    ui.checkbox(&mut self.roll.show_volume, "Volume lane").on_hover_text("Volume automation of the selected track, under the velocity lane (also the Vol button there)");
                     ui.checkbox(&mut self.uist.key_rows, "Shade scale rows").on_hover_text("Tint the roll rows of the notes in the song key; the tonic is a little stronger");
                     if ui.checkbox(&mut self.roll.follow_pref, "Follow playhead").changed() {
                         self.roll.follow = self.roll.follow_pref;
@@ -920,6 +921,7 @@ impl App {
                     RollAction::Cut => self.cut_selection(),
                     RollAction::Paste(t) => self.paste(Some(t)),
                     RollAction::SetTempo { tick, bpm } => self.set_tempo_change(tick, bpm),
+                    RollAction::SetVolumePoints { points, label } => self.set_volume_points(points, label),
                     RollAction::None => {}
                 }
             }
@@ -1486,6 +1488,7 @@ impl App {
                             ("Ctrl+V", "paste at the start of the playhead's bar (grid: at the cursor)"),
                             ("Ctrl+Shift+V", "paste after the last note of the track"),
                             ("Right-click empty roll", "Paste here / Select all in this bar"),
+                            ("Vol (roll, left of the velocity lane)", "volume automation lane: click adds a point, drag moves, right-click removes, double-click clears (touch: tap, drag, long-press, double-tap)"),
                             ("Sound tab > Echo", "delayed, quieter copies of a track's notes (also the track's right-click menu); Freeze writes them as notes"),
                             ("Right-click a bar number", "roll and grid: tempo change from that bar (touch: long-press); Song tab > Tempo lists them"),
                             ("Ctrl+Z / Ctrl+Y", "undo / redo (also ↶ ↷ in the transport); the view scrolls to the change and selects its track"),
