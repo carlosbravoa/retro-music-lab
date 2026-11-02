@@ -1,0 +1,37 @@
+# Same steps as scripts/ci.sh. No `cargo fmt --check`: the tree keeps wide
+# lines that rustfmt's defaults would reflow.
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+          # the Android lib check needs only the target (nothing links, no NDK)
+          targets: aarch64-linux-android
+      - uses: Swatinem/rust-cache@v2
+      - name: SDL2 and ALSA headers
+        run: sudo apt-get update && sudo apt-get install -y libsdl2-dev libasound2-dev pkg-config
+      - name: Tests
+        run: cargo test --workspace
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Release build
+        run: cargo build --release
+      - name: Example scores
+        run: |
+          for f in skills/chipsmith-score/examples/*.score; do
+            out=$(./target/release/chipsmith "$f" --check) || { echo "$out"; exit 1; }
+            echo "$f: $(echo "$out" | tail -n 1)"
+          done
+      - name: Android (lib check)
+        run: |
+          cargo check -p chipsmith --lib --target aarch64-linux-android
+          cargo clippy -p chipsmith --lib --target aarch64-linux-android -- -D warnings

@@ -296,4 +296,5 @@ docs/           format and tool documentation
 
 ```sh
 cargo test
+scripts/ci.sh      # what CI runs: tests, clippy, release build, --check on the examples, Android lib check
 ```
