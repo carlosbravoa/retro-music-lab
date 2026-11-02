@@ -104,7 +104,7 @@ impl Rack {
     pub fn snapshot_into(&self, out: &mut Vec<VoiceInfo>) {
         out.clear();
         for (ui, u) in self.units.iter().enumerate() {
-            let chip = crate::presets::CHIPS.iter().find(|c| **c == u.chip).copied().unwrap_or("?");
+            let chip = crate::presets::CHIPS.iter().chain(["sampler"].iter()).find(|c| **c == u.chip).copied().unwrap_or("?");
             let unit = self.units[..ui].iter().filter(|o| o.chip == u.chip).count() as u8;
             for (v, slot) in u.slots.iter().enumerate() {
                 let note = slot.as_ref().map(|n| VoiceNote { inst: n.inst, key: n.key, vel: n.vel, gate: n.gate, volume: (n.state.volume.clamp(0.0, 1.0) * 15.0).round() as u8 });
@@ -131,7 +131,9 @@ impl Rack {
     }
 
     fn spawn_unit(&mut self, chip: &str) -> Option<usize> {
-        if self.unit_count(chip) >= self.max_units {
+        // a sampler is not hardware: it may always grow to 16 units
+        let max = if chip == "sampler" { self.max_units.max(16) } else { self.max_units };
+        if self.unit_count(chip) >= max {
             return None;
         }
         let core = new_core(chip, self.sample_rate)?;
@@ -258,7 +260,7 @@ impl Rack {
         }
         // Accurate: drum kits live on one channel per voice kind, so a new hit cuts
         // the previous one of the same kind instead of grabbing another voice.
-        if def.kit.is_some() && self.accurate {
+        if def.kit.is_some() && self.accurate && def.chip != "sampler" {
             let mut hit: Option<(usize, usize)> = None;
             for (ui, u) in self.units.iter().enumerate() {
                 for (vi, s) in u.slots.iter().enumerate() {
@@ -291,6 +293,9 @@ impl Rack {
             for (k, val) in &s.params {
                 unit.core.set_param(v, k, val);
             }
+        }
+        if kind == VoiceKind::Sample {
+            unit.core.set_sample(v, def.sample_for(key));
         }
         if paired {
             unit.partner_of[v + 1] = Some(v);
@@ -362,7 +367,8 @@ impl Rack {
                     if let Some(def) = defs.get(&n.inst) {
                         let st = n.frame(def);
                         u.core.set_voice(v, &st);
-                        done = n.finished();
+                        // a sample that has played to its end frees the voice too
+                        done = n.finished() || u.core.voice_done(v);
                     } else {
                         done = true;
                     }
@@ -668,6 +674,74 @@ mod tests {
         let after = render(&mut r, 4800);
         assert!(after.iter().all(|x| x.abs() < 0.5));
         assert_eq!(r.limiter_gain(), 1.0);
+    }
+
+    fn sample_def(id: u32, params: &[(&str, &str)], data: Vec<f32>) -> InstrumentDef {
+        let mut d = def(id, params);
+        d.load_samples(&mut |_| Some(crate::sample::Sample::new(data.clone(), 48000)));
+        d
+    }
+
+    #[test]
+    fn sampler_plays_frees_when_the_sample_ends_and_shows_in_snapshots() {
+        let mut r = Rack::new(48000);
+        r.configure(vec![sample_def(1, &[("sample", "a.wav")], vec![0.5; 4800])]);
+        r.note_on(1, 60, 100, &[]);
+        let y = render(&mut r, 2400);
+        assert!(y.iter().any(|v| v.abs() > 0.1), "it sounds");
+        let mut snap = Vec::new();
+        r.snapshot_into(&mut snap);
+        assert_eq!(snap.len(), crate::cores::sampler::VOICES);
+        assert_eq!(snap[0].chip, "sampler");
+        assert_eq!(snap[0].kind, VoiceKind::Sample);
+        assert!(snap[0].note.is_some());
+        // held, but the 0.1 s one-shot has ended
+        render(&mut r, 9600);
+        assert_eq!(r.active_voices("sampler"), 0);
+    }
+
+    #[test]
+    fn sampler_is_polyphonic_even_when_accurate() {
+        let mut r = Rack::new(48000);
+        r.accurate = true;
+        r.max_units = 1;
+        r.configure(vec![sample_def(1, &[("sample", "a.wav"), ("loop", "1")], vec![0.5; 480])]);
+        for k in 60..70 {
+            r.note_on(1, k, 100, &[]);
+        }
+        assert_eq!(r.active_voices("sampler"), 8, "auto poly 8");
+        let mut r = Rack::new(48000);
+        r.configure(vec![sample_def(1, &[("sample", "a.wav"), ("loop", "1"), ("poly", "2")], vec![0.5; 480])]);
+        for k in 60..64 {
+            r.note_on(1, k, 100, &[]);
+        }
+        assert_eq!(r.active_voices("sampler"), 2, "poly= limits it");
+    }
+
+    #[test]
+    fn sample_kit_maps_drum_keys_and_rings_out() {
+        let mut r = Rack::new(48000);
+        r.configure(vec![sample_def(2, &[("kit", "sample"), ("Kick", "k.wav"), ("Snare", "s.wav")], vec![0.5; 4800])]);
+        r.note_on(2, 36, 100, &[]);
+        r.note_on(2, 38, 100, &[]);
+        r.note_on(2, 42, 100, &[]); // unmapped
+        assert_eq!(r.active_voices("sampler"), 2);
+        r.note_off(2, 36);
+        render(&mut r, 2400);
+        assert_eq!(r.active_voices("sampler"), 2, "a note-off does not cut a kit sample");
+        render(&mut r, 4800);
+        assert_eq!(r.active_voices("sampler"), 0);
+    }
+
+    #[test]
+    fn note_off_releases_a_melodic_sample() {
+        let mut r = Rack::new(48000);
+        r.configure(vec![sample_def(1, &[("sample", "a.wav"), ("loop", "1")], vec![0.5; 480])]);
+        r.note_on(1, 60, 100, &[]);
+        render(&mut r, 2400);
+        r.note_off(1, 60);
+        render(&mut r, 48000 / 2);
+        assert_eq!(r.active_voices("sampler"), 0, "the release ends the looped note");
     }
 
     #[test]

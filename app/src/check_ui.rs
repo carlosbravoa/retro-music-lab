@@ -20,7 +20,7 @@ impl App {
     pub fn check_report(&mut self) -> &Report {
         let rev = self.doc.revision;
         if self.check_cache.as_ref().map(|(r, _)| *r != rev).unwrap_or(true) {
-            self.check_cache = Some((rev, engine::check::check(self.doc.song())));
+            self.check_cache = Some((rev, engine::check::check_at(self.doc.song(), self.doc.sample_base().as_deref())));
         }
         &self.check_cache.as_ref().unwrap().1
     }

@@ -8,7 +8,7 @@ fn env(a: f32, d: f32, s: f32, r: f32) -> Envelope {
 }
 
 fn snd(kind: VoiceKind, timbre: u8, hz: f32, hz_end: f32, sweep_frames: u8, decay: f32) -> KitSound {
-    KitSound { kind, timbre, hz, hz_end, sweep_frames, env: env(0.0, decay, 0.0, 0.01), pulse_width: 0.5, params: Vec::new() }
+    KitSound { kind, timbre, hz, hz_end, sweep_frames, env: env(0.0, decay, 0.0, 0.01), pulse_width: 0.5, params: Vec::new(), sample: None }
 }
 
 /// GM-style key layout shared by every kit: 36 kick, 38 snare, 40 snare 2,
@@ -167,6 +167,7 @@ pub fn chip_display_name(chip: &str) -> &'static str {
         "gameboy" => "Game Boy",
         "c64" => "C64 (SID)",
         "atari" => "Atari (POKEY)",
+        "sampler" => "Sampler",
         _ => "General MIDI",
     }
 }

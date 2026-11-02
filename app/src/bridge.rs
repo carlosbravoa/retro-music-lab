@@ -127,10 +127,10 @@ impl App {
             Request::SongCheck { text } => {
                 let report = match text {
                     Some(t) => match score::parse_score(&t) {
-                        Ok(song) => engine::check::check(&song).to_text(),
+                        Ok(song) => engine::check::check_at(&song, self.doc.sample_base().as_deref()).to_text(),
                         Err(e) => format!("{e}\nFAIL: 1 error(s)"),
                     },
-                    None => engine::check::check(self.doc.song()).to_text(),
+                    None => engine::check::check_at(self.doc.song(), self.doc.sample_base().as_deref()).to_text(),
                 };
                 Ok(Value::String(report))
             }
@@ -309,7 +309,7 @@ impl App {
                         dir.join("preview.wav")
                     }
                 };
-                let buf = crate::render::render_song(&s, None).map_err(|e| e.to_string())?;
+                let buf = crate::render::render_song(&s, None, self.doc.path.as_deref()).map_err(|e| e.to_string())?;
                 crate::render::write_wav(&out, &buf, crate::render::SAMPLE_RATE).map_err(|e| e.to_string())?;
                 let (peak, rms) = crate::render::stats(&buf);
                 Ok(json!({"path": out.display().to_string(), "seconds": buf.len() as f64 / 2.0 / crate::render::SAMPLE_RATE as f64, "peak": peak, "rms": rms}))

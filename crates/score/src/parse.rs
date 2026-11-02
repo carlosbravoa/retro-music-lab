@@ -16,7 +16,8 @@ fn err(line: usize, msg: impl Into<String>) -> ParseError {
 }
 
 /// Split a line into whitespace-separated tokens, keeping `"quoted strings"` whole
-/// (quotes removed). A `#` preceded by whitespace starts a comment.
+/// (quotes removed; `key="a b"` is the one token `key=a b`). A `#` preceded by
+/// whitespace starts a comment.
 pub fn tokenize(line: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut cur = String::new();
@@ -34,7 +35,8 @@ pub fn tokenize(line: &str) -> Vec<String> {
             continue;
         }
         if c == '"' {
-            if !cur.is_empty() {
+            // `key="a value"` stays one token: the quoted part joins the key
+            if !cur.is_empty() && !cur.ends_with('=') {
                 out.push(std::mem::take(&mut cur));
             }
             in_quote = true;
@@ -345,8 +347,8 @@ fn parse_instrument(toks: &[String], song: &Song, line: usize) -> Result<Instrum
     if song.instrument(id).is_some() {
         return Err(err(line, format!("duplicate instrument id {id}")));
     }
-    if attr(&params, "chip").is_none() && attr(&params, "sf2").is_none() {
-        return Err(err(line, "instrument needs chip=... or sf2=..."));
+    if attr(&params, "chip").is_none() && attr(&params, "sf2").is_none() && attr(&params, "sample").is_none() && attr(&params, "kit") != Some("sample") {
+        return Err(err(line, "instrument needs chip=..., sf2=..., sample=\"file.wav\" or kit=sample"));
     }
     Ok(Instrument { id, name: name.unwrap_or_else(|| format!("inst{id}")), params })
 }
@@ -518,6 +520,30 @@ swing: 10%
         assert_eq!(s.instruments[0].get("future"), Some("1"));
         // known attributes still validate
         assert!(parse_score("## SECTION A bars=1-2 repeat=x\n").is_err());
+    }
+
+    #[test]
+    fn sample_instruments_parse() {
+        let text = "## INSTRUMENT 7 \"kick\" sample=\"my kick.wav\" root=C4 loop=0 gain=100\n## INSTRUMENT 8 \"mykit\" kit=sample Kick=\"kick.wav\" Snare=snare.wav n42=hat.wav\n## INSTRUMENT 9 \"dmc\" chip=nes voice=dpcm sample=a.wav rate=15\n";
+        let s = parse_score(text).unwrap();
+        let (k, kit, dmc) = (s.instrument(7).unwrap(), s.instrument(8).unwrap(), s.instrument(9).unwrap());
+        assert_eq!(k.chip(), Some("sampler"));
+        assert_eq!(k.sample_refs(), vec![(None, "my kick.wav")]);
+        assert_eq!(kit.chip(), Some("sampler"));
+        assert_eq!(kit.sample_refs(), vec![(Some(36), "kick.wav"), (Some(38), "snare.wav"), (Some(42), "hat.wav")]);
+        assert_eq!(dmc.chip(), Some("nes"));
+        let out = crate::write_score(&s);
+        assert!(out.contains("sample=\"my kick.wav\""), "{out}");
+        assert_eq!(parse_score(&out).unwrap().instruments, s.instruments);
+        assert!(parse_score("## INSTRUMENT 1 \"x\" root=C4\n").is_err());
+    }
+
+    #[test]
+    fn sample_paths_resolve_against_the_score() {
+        use std::path::Path;
+        assert_eq!(resolve_sample_path(Some(Path::new("/songs")), "a.samples/k.wav"), Path::new("/songs/a.samples/k.wav"));
+        assert_eq!(resolve_sample_path(Some(Path::new("/songs")), "/abs/k.wav"), Path::new("/abs/k.wav"));
+        assert_eq!(resolve_sample_path(None, "k.wav"), Path::new("k.wav"));
     }
 
     #[test]

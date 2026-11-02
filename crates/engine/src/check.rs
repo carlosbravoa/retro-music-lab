@@ -109,7 +109,7 @@ fn canonical_chip(chip: &str) -> &str {
     }
 }
 
-const KNOWN_CHIPS: [&str; 4] = ["nes", "gameboy", "c64", "atari"];
+const KNOWN_CHIPS: [&str; 5] = ["nes", "gameboy", "c64", "atari", "sampler"];
 
 /// Instrument keys the engine understands, per chip. Anything else is passed to
 /// the core, which ignores unknown keys silently, so we warn here.
@@ -120,6 +120,7 @@ fn known_keys(chip: &str) -> &'static [&'static str] {
         "gameboy" => &["chip", "voice", "poly", "env", "vib", "arp", "arpspeed", "dutyseq", "dutyspeed", "transpose", "detune", "hz", "pitch", "gain", "kit", "timbre", "pan", "duty", "wave"],
         "c64" => &["chip", "voice", "poly", "env", "vib", "arp", "arpspeed", "dutyseq", "dutyspeed", "transpose", "detune", "hz", "pitch", "gain", "kit", "timbre", "pan", "wave", "pw", "pulse_width", "adsr", "filter", "fmode", "cutoff", "res", "sync", "ring", "vol"],
         "atari" => &["chip", "voice", "poly", "env", "vib", "arp", "arpspeed", "dutyseq", "dutyspeed", "transpose", "detune", "hz", "pitch", "gain", "kit", "timbre", "pan", "dist", "clock", "pair", "poly9"],
+        "sampler" => &["chip", "sample", "root", "loop", "poly", "env", "vib", "arp", "arpspeed", "transpose", "detune", "gain", "kit"],
         _ => COMMON,
     }
 }
@@ -141,8 +142,28 @@ fn lowest_pitch(chip: &str, kind: VoiceKind) -> Option<u8> {
     }
 }
 
+/// [`check`] plus the files the song names: every sample WAV must exist
+/// and decode. `base` is the score's folder (relative paths start there).
+pub fn check_at(song: &Song, base: Option<&std::path::Path>) -> Report {
+    let mut r = check(song);
+    for inst in &song.instruments {
+        for (key, path) in inst.sample_refs() {
+            let full = score::resolve_sample_path(base, path);
+            if let Err(e) = chips::sample::probe_wav(&full) {
+                let what = key.map(|k| format!(" ({})", drum_or_note(k))).unwrap_or_default();
+                r.push(Level::Warning, format!("instrument {} \"{}\"{what}: sample \"{path}\" will be silent: {e}", inst.id, inst.name));
+                if let Some(f) = r.findings.last_mut() {
+                    f.instrument = Some(inst.id);
+                }
+            }
+        }
+    }
+    r
+}
+
 /// Run every check. Parse errors are reported by the caller (they carry line
-/// numbers); this takes a song that already parsed.
+/// numbers); this takes a song that already parsed. Files are not read; see
+/// [`check_at`].
 pub fn check(song: &Song) -> Report {
     let mut r = Report::default();
     let bars = song.length_bars();
@@ -190,7 +211,14 @@ pub fn check(song: &Song) -> Report {
                 continue;
             }
             let keys = known_keys(chip);
+            let sample_kit = inst.get("kit") == Some("sample");
+            if chip == "sampler" && !inst.uses_samples() {
+                r.push(Level::Warning, format!("{label}: a sampler needs sample=\"file.wav\" or kit=sample with drum keys (Kick=\"kick.wav\"); it is silent"));
+            }
             for (k, v) in &inst.params {
+                if sample_kit && score::model::sample_kit_key(k).is_some() {
+                    continue; // a kit sound's file
+                }
                 if !keys.contains(&k.as_str()) {
                     r.push(Level::Warning, format!("{label}: '{k}' is not a {chip} parameter and will be ignored"));
                 }
@@ -241,6 +269,23 @@ pub fn check(song: &Song) -> Report {
                     "dist" if chip == "atari" => {
                         if chips::instrument::parse_timbre("atari", VoiceKind::Pokey, v).is_none() {
                             r.push(Level::Error, format!("{label}: dist '{v}' must be pure|poly4|poly5|poly17|poly5+4|poly5+17"));
+                        }
+                    }
+                    "kit" if v == "sample" => {
+                        if chip != "sampler" {
+                            r.push(Level::Error, format!("{label}: kit=sample is for sample instruments; drop chip={chip_raw}"));
+                        } else if inst.sample_refs().is_empty() {
+                            r.push(Level::Warning, format!("{label}: kit=sample maps no drum key; add Kick=\"kick.wav\" Snare=\"snare.wav\" ..."));
+                        }
+                    }
+                    "loop" => {
+                        if chips::instrument::SampleLoop::parse(v).is_none() {
+                            r.push(Level::Error, format!("{label}: loop '{v}' must be 0, 1 or start-end in frames, e.g. 1200-4800"));
+                        }
+                    }
+                    "root" => {
+                        if v.parse::<u8>().ok().filter(|n| *n <= 127).or_else(|| score::notes::name_to_midi(v)).is_none() {
+                            r.push(Level::Error, format!("{label}: root '{v}' must be a pitch like C4 or a MIDI number"));
                         }
                     }
                     "kit" => {
@@ -418,6 +463,9 @@ pub fn check(song: &Song) -> Report {
     // ---- chip voice budget ----------------------------------------------
     let strict = score::is_strict(song);
     for (chip, u) in &usage {
+        if chip == "sampler" {
+            continue; // not hardware: it takes as many voices as poly= allows (8 by default)
+        }
         let layout = chip_voices(chip);
         let mut ev = u.events.clone();
         ev.sort_by_key(|e| (e.0, e.1)); // releases (-1) before attacks at the same tick
@@ -601,6 +649,21 @@ mod tests {
         assert_eq!(duty.instrument, Some(0));
         let empty = r.findings.iter().find(|f| f.text.contains("no notes")).unwrap();
         assert_eq!((empty.track, empty.tick), (Some(1), None));
+    }
+
+    #[test]
+    fn samplers_are_checked_and_missing_files_warn() {
+        let text = "# SCORE v2\ntempo: 120 bpm\nstrict: 1\n\n## INSTRUMENT 0 \"pad\" sample=nothere.wav root=C4 loop=1\n## INSTRUMENT 1 \"kit\" kit=sample Kick=k.wav\n## INSTRUMENT 2 \"bad\" sample=a.wav loop=x root=Q\n## TRACK 0 \"Pad\" channel=0 program=0 instrument=0\n001:01.00 C4 1 v100\n001:01.00 E4 1 v100\n001:01.00 G4 1 v100\n## TRACK 1 \"Drums\" channel=9 program=0 instrument=1\n001:01.00 Kick 1 v100\n";
+        let song = score::parse_score(text).unwrap();
+        let r = check(&song);
+        assert_eq!(r.errors(), 2, "loop and root: {}", r.to_text());
+        assert!(!r.to_text().contains("overlapping"), "a sampler takes chords even when strict: {}", r.to_text());
+        assert!(!r.to_text().contains("is not a sampler parameter"), "{}", r.to_text());
+        let r = check_at(&song, Some(std::path::Path::new("/nonexistent")));
+        let missing: Vec<_> = r.findings.iter().filter(|f| f.text.contains("will be silent")).collect();
+        assert_eq!(missing.len(), 3, "{}", r.to_text());
+        assert_eq!(missing[1].instrument, Some(1));
+        assert!(missing[1].text.contains("(Kick)"));
     }
 
     #[test]

@@ -1729,7 +1729,8 @@ pub fn run() -> Result<()> {
         };
         let mut failed = false;
         if cli.check {
-            let report = engine::check::check(&song);
+            let base = cli.path.as_deref().filter(|_| cli.demo.is_none()).map(|p| p.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(std::path::Path::new(".")));
+            let report = engine::check::check_at(&song, base);
             println!("{}", report.to_text());
             failed = report.errors() > 0;
         }
@@ -1745,7 +1746,7 @@ pub fn run() -> Result<()> {
             (None, Some(path)) => score::load_path(path)?,
             (None, None) => anyhow::bail!("--render needs a song file or --demo"),
         };
-        let buf = render::render_song(&song, cli.seconds)?;
+        let buf = render::render_song(&song, cli.seconds, if cli.demo.is_some() { None } else { cli.path.as_deref() })?;
         let (peak, rms) = render::stats(&buf);
         render::write_wav(out, &buf, render::SAMPLE_RATE)?;
         println!("rendered {:.1} s to {} (peak {:.3}, rms {:.4})", buf.len() as f64 / 2.0 / render::SAMPLE_RATE as f64, out.display(), peak, rms);

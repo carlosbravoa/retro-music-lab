@@ -3,6 +3,8 @@
 //! per-track synth routing. Built on the UI thread, swapped into
 //! the audio thread atomically.
 
+use chips::instrument::InstrumentDef;
+use chips::sample::Sample;
 use score::{Song, Tick, Track};
 use std::sync::Arc;
 
@@ -61,10 +63,29 @@ pub struct Playable {
     pub end_tick: Tick,
     /// Volume automation per track (index = track; empty = none), 0..100.
     pub volume: Vec<Vec<(Tick, f32)>>,
+    /// The song's chip and sampler instruments, parsed and with their
+    /// samples loaded, ready for the rack (nothing is read on the audio thread).
+    pub defs: Vec<InstrumentDef>,
 }
 
 impl Playable {
+    /// A playable song whose sample instruments are silent (no files read).
     pub fn new(song: Arc<Song>) -> Playable {
+        Self::with_samples(song, &mut |_| None)
+    }
+
+    /// A playable song with its samples: `load` turns a path as written in
+    /// the score into the decoded WAV (None: missing, the voice stays silent).
+    pub fn with_samples(song: Arc<Song>, load: &mut dyn FnMut(&str) -> Option<Sample>) -> Playable {
+        let defs = song
+            .instruments
+            .iter()
+            .filter_map(|i| {
+                let mut d = InstrumentDef::from_params(i.id, &i.name, &i.params)?;
+                d.load_samples(load);
+                Some(d)
+            })
+            .collect();
         let routes = allocate_routes(&song);
         let mut events = Vec::new();
         for (ti, route) in routes.iter().enumerate() {
@@ -84,7 +105,7 @@ impl Playable {
         events.sort_by_key(|e| (e.tick, matches!(e.kind, EventKind::NoteOn { .. })));
         let end_tick = song.end_tick();
         let volume = (0..song.tracks.len()).map(|ti| song.automation_points(ti, "volume").to_vec()).collect();
-        Playable { song, events, routes, end_tick, volume }
+        Playable { song, events, routes, end_tick, volume, defs }
     }
 
     /// Track `track`'s volume automation at `tick` as a gain factor (1.0

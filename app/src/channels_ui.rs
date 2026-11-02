@@ -29,6 +29,7 @@ pub fn channel_name(chip: &str, voice: u8, kind: VoiceKind) -> String {
             _ => format!("Ch {}", voice + 1),
         },
         "c64" => format!("Voice {}", voice + 1),
+        "sampler" => format!("Sample {}", voice + 1),
         _ => format!("Ch {}", voice + 1),
     }
 }

@@ -3,6 +3,7 @@
 pub mod gb;
 pub mod nes;
 pub mod pokey;
+pub mod sampler;
 pub mod sid;
 
 use crate::core::ChipCore;
@@ -14,6 +15,7 @@ pub fn new_core(name: &str, sample_rate: u32) -> Option<Box<dyn ChipCore>> {
         "gameboy" | "gb" => Box::new(gb::GameBoy::new(sample_rate)),
         "c64" | "sid" => Box::new(sid::Sid::new(sample_rate)),
         "atari" | "pokey" => Box::new(pokey::Pokey::new(sample_rate)),
+        "sampler" => Box::new(sampler::Sampler::new(sample_rate)),
         _ => return None,
     })
 }

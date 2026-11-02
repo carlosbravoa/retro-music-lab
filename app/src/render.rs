@@ -11,18 +11,20 @@ use std::sync::Arc;
 
 pub const SAMPLE_RATE: u32 = 48000;
 
-/// Render `seconds` of `song` (or its whole length + 1 s tail when None) to interleaved f32.
-pub fn render_song(song: &Song, seconds: Option<f64>) -> Result<Vec<f32>> {
-    render_song_with(song, seconds, None)
+/// Render `seconds` of `song` (or its whole length + 1 s tail when None) to
+/// interleaved f32. `score` is the song's file, where relative sample paths
+/// start (None: the current directory).
+pub fn render_song(song: &Song, seconds: Option<f64>, score: Option<&Path>) -> Result<Vec<f32>> {
+    render_song_with(song, seconds, None, score)
 }
 
 /// Like [`render_song`], storing progress in permille into `progress`.
-pub fn render_song_with(song: &Song, seconds: Option<f64>, progress: Option<&AtomicU32>) -> Result<Vec<f32>> {
+pub fn render_song_with(song: &Song, seconds: Option<f64>, progress: Option<&AtomicU32>, score: Option<&Path>) -> Result<Vec<f32>> {
     let sf_path = sf2::find_soundfont().context("no SoundFont found (set CHIPSMITH_SF2)")?;
     let sf = sf2::load_soundfont(&sf_path)?;
     let gm = sf2::GmSynth::new(&sf, &sf_path, SAMPLE_RATE)?;
     let (mut eng, mut handle) = engine::create(SAMPLE_RATE, 512, Some(gm));
-    let doc = engine::Document::new(song.clone(), None);
+    let doc = engine::Document::new(song.clone(), score.map(Path::to_path_buf));
     handle.send(Command::SetSong(doc.playable()));
     handle.send(Command::Play);
     let secs = seconds.unwrap_or_else(|| song.duration_seconds() + 1.0);
@@ -85,14 +87,14 @@ pub struct WavJob {
 }
 
 impl WavJob {
-    /// Render `song` and write it to `path` (16-bit stereo, as the engine
-    /// renders) on a new thread.
-    pub fn start(song: Song, path: PathBuf) -> WavJob {
+    /// Render `song` (saved at `score`, for its samples) and write it to
+    /// `path` (16-bit stereo, as the engine renders) on a new thread.
+    pub fn start(song: Song, path: PathBuf, score: Option<PathBuf>) -> WavJob {
         let progress = Arc::new(AtomicU32::new(0));
         let (tx, rx) = std::sync::mpsc::channel();
         let (p, out) = (progress.clone(), path.clone());
         std::thread::spawn(move || {
-            let res = render_song_with(&song, None, Some(&p)).and_then(|buf| {
+            let res = render_song_with(&song, None, Some(&p), score.as_deref()).and_then(|buf| {
                 write_wav(&out, &buf, SAMPLE_RATE)?;
                 Ok(((buf.len() / 2) as f64 / SAMPLE_RATE as f64, stats(&buf).0))
             });
@@ -135,7 +137,7 @@ mod tests {
         let mut song = engine::presets::new_song("nes");
         song.tracks[0].notes.push(score::Note::new(0, score::PPQ as score::Tick, 69, 100));
         let path = std::env::temp_dir().join(format!("chipsmith-wavjob-{}.wav", std::process::id()));
-        let job = WavJob::start(song, path.clone());
+        let job = WavJob::start(song, path.clone(), None);
         let t0 = std::time::Instant::now();
         let res = loop {
             if let Some(r) = job.poll() {

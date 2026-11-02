@@ -146,7 +146,7 @@ impl Sequencer {
 
     fn set_song(&mut self, p: Arc<Playable>, synths: &mut Synths) {
         self.all_notes_off(synths);
-        let defs: Vec<InstrumentDef> = p.song.instruments.iter().filter_map(|i| InstrumentDef::from_params(i.id, &i.name, &i.params)).collect();
+        let defs: Vec<InstrumentDef> = p.defs.clone();
         let accurate = score::is_strict(&p.song);
         synths.rack.accurate = accurate;
         synths.rack.max_units = if accurate { 1 } else { 16 };

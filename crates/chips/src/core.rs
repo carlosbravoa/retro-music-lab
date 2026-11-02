@@ -18,6 +18,9 @@ pub enum VoiceKind {
     Pokey,
     /// SID voice: tri/saw/pulse/noise with hardware ADSR, ring/sync, filter.
     Sid,
+    /// Sampler voice: plays a WAV at a speed set by `freq_hz` against the
+    /// sample's root pitch.
+    Sample,
 }
 
 /// What the instrument layer asks of a voice. Cores quantize to their real
@@ -65,6 +68,16 @@ pub trait ChipCore: Send {
     /// `pair=1` (16-bit with the next channel); GB `wave=0..` or `wave=0123456789abcdef...`,
     /// `pan=l|r|c`; NES nothing yet.
     fn set_param(&mut self, voice: usize, key: &str, value: &str);
+    /// Attach the sample a voice plays next (sampler voices; NES DPCM), or
+    /// None to detach it. Called by the rack at note-on before the first
+    /// `set_voice`; the voice starts the sample from its beginning. Cores
+    /// without sample voices ignore it. Only clones `Arc`s: no allocation.
+    fn set_sample(&mut self, _voice: usize, _sample: Option<&crate::instrument::SampleSlot>) {}
+    /// The voice's sample has played to its end (or it has none): the rack
+    /// frees the note even if its envelope is still open.
+    fn voice_done(&self, _voice: usize) -> bool {
+        false
+    }
     /// Silence everything immediately and reset state.
     fn reset(&mut self);
     /// Add `out.len()/2` stereo frames (interleaved, -1..1) into `out`.

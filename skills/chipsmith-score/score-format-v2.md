@@ -60,6 +60,8 @@ tracks: 2
   `c64`, `atari`, `gameboy`) or `sf2=` (a SoundFont id, `gm` = the bundled one).
   Other keys are chip specific (`voice`, `duty`, `env`, `vib`, `sweep`, `wave`,
   `filter`...) or SoundFont (`bank`, `program`). `bank=128` or `kit=` mark a kit.
+  A sample instrument needs neither: `sample="file.wav"` (or `kit=sample`, below)
+  makes it play on the sampler (see "Samples").
 - `## SECTION "name" bars=a-b [repeat=n] [transpose=+n] [inst=t:i,...]` —
   arrangement labels, 1-based inclusive; `transpose=` and `inst=` are
   playback settings (see below).
@@ -120,6 +122,35 @@ the checker apply them the same way.
   005:01.00  60
   009:01.00  100
   ```
+
+## Samples
+
+An instrument can play WAV files (PCM 8/16/24/32-bit or float, mono or
+stereo, any rate; stereo is mixed to mono):
+
+```
+## INSTRUMENT 7  "kick"   sample="kick.wav"  root=C4  loop=0  gain=100
+## INSTRUMENT 8  "pad"    sample="pad.wav"   root=A3  loop=1200-48000  env=0.3,0,1,0.8
+## INSTRUMENT 9  "mykit"  kit=sample  Kick="kick.wav"  Snare="snare.wav"  HiHatC="hat.wav"
+```
+
+- `sample=` — the file. A relative path starts at the score file's folder.
+  When the app saves a song, it copies every sample from elsewhere into
+  `<song name>.samples/` beside the score and writes that relative path, so
+  the folder is self-contained.
+- `root=` — the key at which the sample plays at its own speed (default
+  `C4`); other keys play faster or slower (`2^((key-root)/12)`).
+- `loop=` — `0` plays once (default), `1` loops the whole file while the note
+  is held, `start-end` loops those frames of the WAV.
+- `gain=` — percent, default `100` (for chips `gain` is a factor 0..2).
+- `env=` — like the chips; the default is a 2 ms attack, full sustain and a
+  50 ms release. Note-off enters the release.
+- `poly=` — notes at once (default 8, also with `strict: 1`: a sampler is not
+  hardware and the checker does not count its voices).
+- `kit=sample` — drum keys map to files (`Kick=`, `Snare=`, any GM drum name
+  or `n36=`). Each plays once at its own speed, to its end.
+
+A missing or unreadable file is a checker warning; that voice is silent.
 
 ## Note lines
 

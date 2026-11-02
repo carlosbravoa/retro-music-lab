@@ -95,6 +95,11 @@ chipsmith song.mid --save song.score               # MIDI -> .score (GM tracks)
   param=volume` block (after the tracks) for fades and a quieter verse;
   `inst=0:2` on a SECTION line so the lead switches sound in the chorus;
   `transpose=+2` on the last chorus's SECTION line for the key change.
+- **Samples.** `## INSTRUMENT n "kick" sample="kick.wav" root=C4` plays a WAV
+  (pitched from `root`, `loop=1` to sustain); `kit=sample Kick="k.wav"
+  Snare="s.wav"` is a drum kit of WAVs. Paths are relative to the score. Only
+  use files the user has; `--check` warns about missing ones. Details in
+  `score-format-v2.md`, "Samples", and `chips.md`.
 - **Effects per note** when the chip supports them: `arp=0,3,7`, `slide=+2`
   (portamento into the note), `duty=25` (NES/GB), `vib=5/0.3`, `cut=0.5`
   (staccato). Lead lines gain life from `vib` on held notes and `duty` changes

@@ -102,11 +102,14 @@ pub struct Document {
     /// Bumped on every change so views can cheaply detect staleness.
     pub revision: u64,
     last_edit: Option<(String, std::time::Instant)>,
+    /// WAVs the song's sample instruments play, read once and kept here (see
+    /// [`chips::sample::SampleBank`]). A mutex only so `playable(&self)` can fill it.
+    samples: std::sync::Mutex<chips::sample::SampleBank>,
 }
 
 impl Document {
     pub fn new(song: Song, path: Option<PathBuf>) -> Self {
-        Document { song, path, dirty: false, undo: Vec::new(), redo: Vec::new(), revision: 0, last_edit: None }
+        Document { song, path, dirty: false, undo: Vec::new(), redo: Vec::new(), revision: 0, last_edit: None, samples: Default::default() }
     }
 
     pub fn song(&self) -> &Song {
@@ -218,7 +221,72 @@ impl Document {
     }
 
     pub fn playable(&self) -> Arc<Playable> {
-        Arc::new(Playable::new(Arc::new(self.song.clone())))
+        let base = self.sample_base();
+        let mut bank = self.samples.lock().unwrap_or_else(|e| e.into_inner());
+        Arc::new(Playable::with_samples(Arc::new(self.song.clone()), &mut |p| bank.get(&score::resolve_sample_path(base.as_deref(), p)).ok()))
+    }
+
+    /// The directory relative sample paths start from: the score's folder
+    /// (None before the first save: the current directory).
+    pub fn sample_base(&self) -> Option<PathBuf> {
+        self.path.as_ref().and_then(|p| p.parent()).map(|p| if p.as_os_str().is_empty() { PathBuf::from(".") } else { p.to_path_buf() })
+    }
+
+    /// Forget cached samples that failed to load, so the next
+    /// [`Document::playable`] looks for them again (after an import).
+    pub fn reload_missing_samples(&self) {
+        self.samples.lock().unwrap_or_else(|e| e.into_inner()).retry_missing();
+    }
+
+    /// Copy every sample the song plays from outside the score's folder into
+    /// `<score name>.samples/` beside `score`, and point the instrument at
+    /// the copy with a relative path, so the song folder is self-contained.
+    /// Missing files are left as they are (the checker reports them).
+    /// Returns how many files were copied.
+    pub fn gather_samples(&mut self, score: &std::path::Path) -> std::io::Result<usize> {
+        let old_base = self.sample_base();
+        let dir = score.parent().map(|p| if p.as_os_str().is_empty() { std::path::Path::new(".") } else { p }).unwrap_or(std::path::Path::new("."));
+        let stem = score.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "song".into());
+        let folder = format!("{stem}.samples");
+        let mut copied = 0;
+        for inst in &mut self.song.instruments {
+            let kit = score::attr(&inst.params, "kit") == Some("sample");
+            for (k, v) in inst.params.iter_mut() {
+                if !(k == "sample" || (kit && score::model::sample_kit_key(k).is_some())) {
+                    continue;
+                }
+                let src = score::resolve_sample_path(old_base.as_deref(), v);
+                if !src.is_file() {
+                    continue;
+                }
+                let inside = std::path::Path::new(v.as_str()).is_relative() && old_base.as_deref().map(|b| same_dir(b, dir)).unwrap_or(false);
+                if inside {
+                    continue; // already beside the score
+                }
+                let name = src.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "sample.wav".into());
+                let target_dir = dir.join(&folder);
+                std::fs::create_dir_all(&target_dir)?;
+                let bytes = std::fs::read(&src)?;
+                // a different file of the same name gets a number
+                let (base, ext) = name.rsplit_once('.').map(|(b, e)| (b.to_string(), format!(".{e}"))).unwrap_or((name.clone(), String::new()));
+                let mut n = 1;
+                let target = loop {
+                    let file = if n == 1 { name.clone() } else { format!("{base}-{n}{ext}") };
+                    let t = target_dir.join(&file);
+                    match std::fs::read(&t) {
+                        Ok(existing) if existing == bytes => break (file, false),
+                        Ok(_) => n += 1,
+                        Err(_) => break (file, true),
+                    }
+                };
+                if target.1 {
+                    std::fs::write(target_dir.join(&target.0), &bytes)?;
+                    copied += 1;
+                }
+                *v = format!("{folder}/{}", target.0);
+            }
+        }
+        Ok(copied)
     }
 
     pub fn text(&self) -> String {
@@ -232,11 +300,19 @@ impl Document {
     }
 
     pub fn save_as(&mut self, path: &std::path::Path) -> anyhow::Result<()> {
+        self.gather_samples(path)?;
         let text = self.text();
         std::fs::write(path, text)?;
         self.path = Some(path.to_path_buf());
         self.dirty = false;
         Ok(())
+    }
+}
+
+fn same_dir(a: &std::path::Path, b: &std::path::Path) -> bool {
+    match (a.canonicalize(), b.canonicalize()) {
+        (Ok(x), Ok(y)) => x == y,
+        _ => a == b,
     }
 }
 
@@ -311,5 +387,66 @@ mod tests {
         assert_eq!(d.undo_labels().count(), 1);
         let span = d.undo().unwrap().1;
         assert_eq!((span.lo, span.hi, span.notes), (0, 960, 4));
+    }
+
+    /// A tiny 16-bit mono WAV.
+    pub(crate) fn wav_bytes(frames: &[i16], rate: u32) -> Vec<u8> {
+        let data: Vec<u8> = frames.iter().flat_map(|v| v.to_le_bytes()).collect();
+        let mut b = Vec::new();
+        b.extend_from_slice(b"RIFF");
+        b.extend_from_slice(&(36 + data.len() as u32).to_le_bytes());
+        b.extend_from_slice(b"WAVEfmt ");
+        for v in [16u32.to_le_bytes().to_vec(), 1u16.to_le_bytes().to_vec(), 1u16.to_le_bytes().to_vec(), rate.to_le_bytes().to_vec(), (rate * 2).to_le_bytes().to_vec(), 2u16.to_le_bytes().to_vec(), 16u16.to_le_bytes().to_vec()] {
+            b.extend_from_slice(&v);
+        }
+        b.extend_from_slice(b"data");
+        b.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        b.extend_from_slice(&data);
+        b
+    }
+
+    fn scratch(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("chipsmith-doc-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn saving_copies_samples_beside_the_score_and_loads_them() {
+        let dir = scratch("gather");
+        let outside = dir.join("elsewhere");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("kick.wav"), wav_bytes(&[1000; 100], 22050)).unwrap();
+        let abs = outside.join("kick.wav").to_string_lossy().into_owned();
+        let text = format!("## INSTRUMENT 1 \"k\" sample=\"{abs}\"\n## INSTRUMENT 2 \"kit\" kit=sample Snare=\"{abs}\" Kick=gone.wav\n## TRACK \"a\" channel=0 instrument=1\n001:01.00 C4 1 v100\n");
+        let mut d = Document::new(score::parse_score(&text).unwrap(), None);
+        let song_dir = dir.join("songs");
+        std::fs::create_dir_all(&song_dir).unwrap();
+        let path = song_dir.join("tune.score");
+        d.save_as(&path).unwrap();
+        assert!(song_dir.join("tune.samples/kick.wav").is_file(), "copied");
+        let i1 = d.song().instrument(1).unwrap();
+        assert_eq!(i1.get("sample"), Some("tune.samples/kick.wav"));
+        let i2 = d.song().instrument(2).unwrap();
+        assert_eq!(i2.get("Snare"), Some("tune.samples/kick.wav"), "the same file is copied once");
+        assert_eq!(i2.get("Kick"), Some("gone.wav"), "a missing file is left alone");
+        assert!(std::fs::read_to_string(&path).unwrap().contains("sample=tune.samples/kick.wav"));
+        // saved again in place: nothing more to copy
+        assert_eq!(d.gather_samples(&path).unwrap(), 0);
+        // the playable has the data; a missing file stays silent
+        let p = d.playable();
+        let def = p.defs.iter().find(|d| d.id == 1).unwrap();
+        let s = def.sample.as_ref().unwrap().data.as_ref().expect("loaded");
+        assert_eq!((s.rate, s.data.len()), (22050, 100));
+        let kit = p.defs.iter().find(|d| d.id == 2).unwrap();
+        assert!(kit.sample_for(38).unwrap().data.is_some());
+        assert!(kit.sample_for(36).unwrap().data.is_none());
+        // a different file with the same name does not overwrite the first copy
+        std::fs::write(outside.join("kick.wav"), wav_bytes(&[-1000; 50], 22050)).unwrap();
+        d.edit("other", |s| score::set_attr(&mut s.instruments[0].params, "sample", abs.clone()));
+        d.save_as(&path).unwrap();
+        assert_eq!(d.song().instrument(1).unwrap().get("sample"), Some("tune.samples/kick-2.wav"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

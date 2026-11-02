@@ -6,3 +6,4 @@ license.workspace = true
 description = "Clean-room sound chip cores (POKEY, SID, 2A03, GB APU) driven as synths"
 
 [dependencies]
+score = { workspace = true }

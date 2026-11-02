@@ -80,11 +80,50 @@ impl Instrument {
     pub fn get(&self, key: &str) -> Option<&str> {
         attr(&self.params, key)
     }
+    /// The chip the instrument plays on: `chip=`, or `sampler` for a
+    /// sample instrument written without one (`sample=` or `kit=sample`).
     pub fn chip(&self) -> Option<&str> {
-        self.get("chip")
+        self.get("chip").or_else(|| (!self.is_sf2() && self.uses_samples()).then_some("sampler"))
+    }
+    /// The instrument plays WAV files: `sample=` or `kit=sample`.
+    pub fn uses_samples(&self) -> bool {
+        self.get("sample").is_some() || self.get("kit") == Some("sample")
+    }
+    /// Every WAV the instrument names, as written: `sample=` (key None) and,
+    /// for `kit=sample`, each drum key's file (`Kick="kick.wav"`).
+    pub fn sample_refs(&self) -> Vec<(Option<u8>, &str)> {
+        let mut out = Vec::new();
+        if let Some(p) = self.get("sample") {
+            out.push((None, p));
+        }
+        if self.get("kit") == Some("sample") {
+            for (k, v) in &self.params {
+                if let Some(key) = sample_kit_key(k) {
+                    out.push((Some(key), v.as_str()));
+                }
+            }
+        }
+        out
     }
     pub fn is_sf2(&self) -> bool {
         self.get("sf2").is_some()
+    }
+}
+
+/// The drum key a `kit=sample` parameter names (`Kick`, `HiHatC`, `n36`),
+/// or None for any other parameter.
+pub fn sample_kit_key(param: &str) -> Option<u8> {
+    crate::notes::drum_to_midi(param).or_else(|| param.strip_prefix('n').and_then(|n| n.parse::<u8>().ok()).filter(|n| *n <= 127))
+}
+
+/// Where a sample path written in a score points: absolute paths as they
+/// are, relative ones against the score file's directory (`base`), or the
+/// current directory when the song has not been saved.
+pub fn resolve_sample_path(base: Option<&std::path::Path>, path: &str) -> std::path::PathBuf {
+    let p = std::path::Path::new(path);
+    match base {
+        Some(b) if p.is_relative() => b.join(p),
+        _ => p.to_path_buf(),
     }
 }
 

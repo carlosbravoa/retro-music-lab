@@ -215,6 +215,9 @@ dependencies = [
 [[package]]
 name = "chips"
 version = "0.1.0"
+dependencies = [
+ "score",
+]
 
 [[package]]
 name = "chipsmith"

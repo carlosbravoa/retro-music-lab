@@ -2,6 +2,7 @@
 //! envelope/macro state that drives a chip voice at 60 Hz, tracker style.
 
 use crate::core::{VoiceKind, VoiceState};
+use crate::sample::Sample;
 
 pub const FRAME_HZ: f32 = 60.0;
 
@@ -76,6 +77,77 @@ pub struct KitSound {
     pub pulse_width: f32,
     /// Extra chip params applied to the voice (e.g. SID adsr).
     pub params: Vec<(String, String)>,
+    /// A sample kit's WAV for this key (`kit=sample Kick="kick.wav"`).
+    pub sample: Option<SampleSlot>,
+}
+
+/// How a sample loops (`loop=`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SampleLoop {
+    /// `loop=0`: plays once.
+    Off,
+    /// `loop=1`: the whole sample, for as long as the note is held.
+    Whole,
+    /// `loop=start-end`: these frames (of the WAV), end exclusive.
+    Range(u32, u32),
+}
+
+impl SampleLoop {
+    /// `0`, `1` or `start-end`; None when it is none of these.
+    pub fn parse(s: &str) -> Option<SampleLoop> {
+        match s.trim() {
+            "0" | "off" | "no" => Some(SampleLoop::Off),
+            "1" | "on" | "yes" => Some(SampleLoop::Whole),
+            r => {
+                let (a, b) = r.split_once('-')?;
+                let (a, b) = (a.trim().parse().ok()?, b.trim().parse().ok()?);
+                (b > a).then_some(SampleLoop::Range(a, b))
+            }
+        }
+    }
+    /// Loop points in frames for a sample of `len` frames (None: no loop).
+    pub fn frames(&self, len: usize) -> Option<(usize, usize)> {
+        match *self {
+            SampleLoop::Off => None,
+            SampleLoop::Whole => (len > 1).then_some((0, len)),
+            SampleLoop::Range(a, b) => {
+                let b = (b as usize).min(len);
+                ((a as usize) < b).then_some((a as usize, b))
+            }
+        }
+    }
+}
+
+/// One WAV an instrument plays, as written in the score and as loaded.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SampleSlot {
+    /// The path as written (`sample=` or a kit key's value).
+    pub path: String,
+    /// The decoded file; None until loaded, or when it is missing (the voice
+    /// is then silent).
+    pub data: Option<Sample>,
+    /// MIDI key at which the sample plays at its own speed (`root=`, default C4).
+    pub root: u8,
+    pub looping: SampleLoop,
+    /// Level factor (`gain=` percent / 100).
+    pub gain: f32,
+}
+
+impl SampleSlot {
+    pub fn new(path: &str) -> SampleSlot {
+        SampleSlot { path: path.to_string(), data: None, root: 60, looping: SampleLoop::Off, gain: 1.0 }
+    }
+}
+
+/// `root=C4`, `root=n60` or `root=60`.
+fn parse_root(s: &str) -> Option<u8> {
+    s.parse::<u8>().ok().filter(|n| *n <= 127).or_else(|| score::notes::name_to_midi(s))
+}
+
+/// Default envelope of a sampler: a 2 ms attack, full sustain and a short
+/// release; the sampler also smooths every level change, so neither end clicks.
+pub fn sampler_env() -> Envelope {
+    Envelope { attack: 0.002, decay: 0.0, sustain: 1.0, release: 0.05, hardware: false }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -117,6 +189,8 @@ pub struct InstrumentDef {
     pub voice_params: Vec<(String, String)>,
     pub chip_params: Vec<(String, String)>,
     pub gain: f32,
+    /// The WAV a sample instrument plays (`sample=`); kits keep theirs per sound.
+    pub sample: Option<SampleSlot>,
 }
 
 pub fn parse_duty(chip: &str, s: &str) -> Option<u8> {
@@ -195,7 +269,8 @@ impl InstrumentDef {
     /// Build from `## INSTRUMENT` params. Returns None for SoundFont instruments.
     pub fn from_params(id: u32, name: &str, params: &[(String, String)]) -> Option<InstrumentDef> {
         let get = |k: &str| params.iter().find(|(pk, _)| pk == k).map(|(_, v)| v.as_str());
-        let chip = match get("chip")? {
+        let sampled = get("sample").is_some() || get("kit") == Some("sample");
+        let chip = match get("chip").or(if sampled && get("sf2").is_none() { Some("sampler") } else { None })? {
             "gb" => "gameboy",
             "sid" => "c64",
             "pokey" => "atari",
@@ -205,9 +280,10 @@ impl InstrumentDef {
         let default_kind = match chip.as_str() {
             "c64" => VoiceKind::Sid,
             "atari" => VoiceKind::Pokey,
+            "sampler" => VoiceKind::Sample,
             _ => VoiceKind::Pulse,
         };
-        let kind = get("voice").and_then(|v| parse_voice_kind(&chip, v)).unwrap_or(default_kind);
+        let kind = if chip == "sampler" { VoiceKind::Sample } else { get("voice").and_then(|v| parse_voice_kind(&chip, v)).unwrap_or(default_kind) };
         let mut def = InstrumentDef {
             id,
             name: name.to_string(),
@@ -221,7 +297,11 @@ impl InstrumentDef {
                 _ => 2,                   // 50 % duty
             },
             pulse_width: 0.5,
-            env: if chip == "c64" { Envelope::named("hw").unwrap() } else { Envelope::named("lead").unwrap() },
+            env: match chip.as_str() {
+                "c64" => Envelope::named("hw").unwrap(),
+                "sampler" => sampler_env(),
+                _ => Envelope::named("lead").unwrap(),
+            },
             vib: None,
             arp: Vec::new(),
             arp_speed: 1,
@@ -234,10 +314,25 @@ impl InstrumentDef {
             voice_params: Vec::new(),
             chip_params: Vec::new(),
             gain: 1.0,
+            sample: None,
         };
+        // sample settings shared by `sample=` and every kit sound
+        let mut slot = SampleSlot::new("");
+        if let Some(r) = get("root").and_then(parse_root) {
+            slot.root = r;
+        }
+        if let Some(l) = get("loop").and_then(SampleLoop::parse) {
+            slot.looping = l;
+        }
+        let sample_kit = get("kit") == Some("sample");
         for (k, v) in params {
+            if sample_kit && score::model::sample_kit_key(k).is_some() {
+                continue; // a kit sound, built below
+            }
             match k.as_str() {
-                "chip" | "voice" | "poly" => {}
+                "chip" | "voice" | "poly" | "root" | "loop" => {}
+                "sample" => def.sample = Some(SampleSlot { path: v.clone(), ..slot.clone() }),
+                "gain" if chip == "sampler" => slot.gain = v.parse::<f32>().map(|g| (g / 100.0).clamp(0.0, 4.0)).unwrap_or(1.0),
                 "duty" | "wave" | "dist" | "timbre" => {
                     if let Some(t) = parse_timbre(&chip, kind, v) {
                         def.timbre = t;
@@ -262,6 +357,7 @@ impl InstrumentDef {
                 "detune" => def.detune_cents = v.parse().unwrap_or(0.0),
                 "hz" | "pitch" => def.fixed_hz = v.parse().ok(),
                 "gain" => def.gain = v.parse().unwrap_or(1.0),
+                "kit" if v == "sample" => {}
                 "kit" => def.kit = crate::presets::kit(&chip, v),
                 // chip-level params
                 "fmode" | "cutoff" | "res" | "vol" | "poly9" => def.chip_params.push((k.clone(), v.clone())),
@@ -273,20 +369,58 @@ impl InstrumentDef {
             // software envelope on SID: open the hardware envelope fully
             def.voice_params.push(("adsr".into(), "0,0,15,0".into()));
         }
-        if def.kit.is_some() {
+        if let Some(s) = &mut def.sample {
+            s.gain = slot.gain;
+        }
+        if sample_kit {
+            let mut sounds: Vec<(u8, KitSound)> = Vec::new();
+            for (k, v) in params {
+                let Some(key) = score::model::sample_kit_key(k) else { continue };
+                // each sound plays at its own speed: its pitch is its root
+                let hz = crate::key_to_hz(slot.root as f32);
+                let sample = Some(SampleSlot { path: v.clone(), looping: SampleLoop::Off, ..slot.clone() });
+                let env = if get("env").is_some() { def.env.clone() } else { Envelope { attack: 0.0, decay: 0.0, sustain: 1.0, release: 0.02, hardware: false } };
+                sounds.retain(|(sk, _)| *sk != key);
+                sounds.push((key, KitSound { kind, timbre: def.timbre, hz, hz_end: hz, sweep_frames: 1, env, pulse_width: 0.5, params: Vec::new(), sample }));
+            }
+            def.kit = Some(Kit { name: "sample".into(), sounds });
+        }
+        if def.kit.is_some() && (def.chip != "sampler" || def.poly > 0) {
             def.poly = def.poly.max(3);
         }
         Some(def)
     }
 
+    /// Every sample slot of the instrument (its own and its kit's).
+    pub fn sample_slots_mut(&mut self) -> impl Iterator<Item = &mut SampleSlot> {
+        self.sample.iter_mut().chain(self.kit.iter_mut().flat_map(|k| k.sounds.iter_mut().filter_map(|(_, s)| s.sample.as_mut())))
+    }
+
+    /// Fill every sample slot through `load` (path as written -> data; None
+    /// leaves the slot silent). Main thread only: `load` reads files.
+    pub fn load_samples(&mut self, load: &mut dyn FnMut(&str) -> Option<Sample>) {
+        for slot in self.sample_slots_mut() {
+            slot.data = load(&slot.path);
+        }
+    }
+
+    /// The sample slot a note plays: the kit sound's, else the instrument's.
+    pub fn sample_for(&self, key: u8) -> Option<&SampleSlot> {
+        match &self.kit {
+            Some(k) => k.sound(key).and_then(|s| s.sample.as_ref()),
+            None => self.sample.as_ref(),
+        }
+    }
+
     /// Notes this instrument may sound at once: `poly=` when set; otherwise
     /// one on accurate hardware (a chip channel plays one note) and up to
     /// [`AUTO_POLY`] when chips are added as needed, so a chord played on a
-    /// lead simply takes more channels.
+    /// lead simply takes more channels. A sampler is not hardware: it takes
+    /// [`AUTO_POLY`] notes either way.
     pub fn poly_limit(&self, accurate: bool) -> usize {
         if self.poly > 0 {
             self.poly as usize
-        } else if accurate {
+        } else if accurate && self.chip != "sampler" {
             1
         } else {
             AUTO_POLY

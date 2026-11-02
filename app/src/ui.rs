@@ -254,7 +254,7 @@ impl App {
             return;
         }
         self.set_status(format!("Rendering {} …", p.display()));
-        self.wav_job = Some(crate::render::WavJob::start(self.doc.song().clone(), p));
+        self.wav_job = Some(crate::render::WavJob::start(self.doc.song().clone(), p, self.doc.path.clone()));
     }
 
     /// Called every frame: progress of a running WAV export, then its result.
