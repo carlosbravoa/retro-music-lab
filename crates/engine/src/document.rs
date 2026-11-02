@@ -221,9 +221,15 @@ impl Document {
     }
 
     pub fn playable(&self) -> Arc<Playable> {
+        self.playable_of(self.song.clone())
+    }
+
+    /// A playable of another song with this document's samples and sample
+    /// folder: a preview (the sound picker's audition) that is not an edit.
+    pub fn playable_of(&self, song: Song) -> Arc<Playable> {
         let base = self.sample_base();
         let mut bank = self.samples.lock().unwrap_or_else(|e| e.into_inner());
-        Arc::new(Playable::with_samples(Arc::new(self.song.clone()), &mut |p| bank.get(&score::resolve_sample_path(base.as_deref(), p)).ok()))
+        Arc::new(Playable::with_samples(Arc::new(song), &mut |p| bank.get(&score::resolve_sample_path(base.as_deref(), p)).ok()))
     }
 
     /// The directory relative sample paths start from: the score's folder

@@ -28,6 +28,7 @@ mod pads_ui;
 mod platform;
 mod settings;
 mod song_build;
+mod sound_picker;
 mod theme;
 mod tracks_ui;
 mod tutorial;
@@ -142,6 +143,8 @@ pub struct App {
     pub uist: ui::UiState,
     pub editor: inst_editor::EditorState,
     pub tracks_ui: tracks_ui::TracksState,
+    /// The sound picker, when open ([`sound_picker`]).
+    pub picker: Option<sound_picker::PickerState>,
     pub quit: bool,
     pub last_autosave: Option<std::time::Instant>,
     /// The unsaved song as text for the panic hook ([`crash`]), and the
@@ -266,6 +269,7 @@ impl App {
             uist: ui::UiState { show_keys: true, show_scope: true, key_rows: true, hints: true, ..Default::default() },
             editor: inst_editor::EditorState::default(),
             tracks_ui: tracks_ui::TracksState::default(),
+            picker: None,
             quit: false,
             last_autosave: None,
             recovery: std::sync::Arc::new(std::sync::Mutex::new(None)),
@@ -1195,6 +1199,10 @@ impl App {
     /// with two fingers.
     pub fn finger(&mut self, phase: egui::TouchPhase, finger_id: i64, pos: egui::Pos2) {
         use egui::TouchPhase;
+        // the sound picker covers the piano and pads: a finger lands on it, not them
+        if self.picker.is_some() && phase == TouchPhase::Start {
+            return;
+        }
         let key = self.key_hits.iter().find(|(_, r)| r.contains(pos)).map(|(k, _)| *k);
         // the wheels: a finger that lands on one drives it until it lifts
         match phase {
@@ -1729,6 +1737,7 @@ impl App {
                 let (bar, _) = song.bar_beat(song.end_tick().saturating_sub(1));
                 return self.seek_reveal(song.tick_of_bar(bar));
             }
+            Some(Keycode::Escape) if self.picker.is_some() => return self.picker_cancel(),
             Some(Keycode::Escape) => {
                 // all notes off; with nothing held, also drop the roll selection
                 self.handle.send(Command::Panic);
@@ -1965,10 +1974,13 @@ struct Cli {
     check: bool,
     save: Option<PathBuf>,
     tutorial: Option<String>,
+    /// `--picker CAT`: open the sound picker on the selected track at that
+    /// category (screenshots of it; song|gm|chips|samples|presets|advanced).
+    picker: Option<String>,
 }
 
 fn parse_cli() -> Result<Cli> {
-    let mut cli = Cli { path: None, render: None, nsf: None, seconds: None, screenshot: None, frames: 30, frames_set: false, play: false, demo: None, grid: false, pads: false, no_mcp: false, midi_out: None, midi_in: None, midi_all: false, scale: None, size: (1280, 760), check: false, save: None, tutorial: None };
+    let mut cli = Cli { path: None, render: None, nsf: None, seconds: None, screenshot: None, frames: 30, frames_set: false, play: false, demo: None, grid: false, pads: false, no_mcp: false, midi_out: None, midi_in: None, midi_all: false, scale: None, size: (1280, 760), check: false, save: None, tutorial: None, picker: None };
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -1983,6 +1995,7 @@ fn parse_cli() -> Result<Cli> {
             "--play" => cli.play = true,
             "--check" => cli.check = true,
             "--tutorial" => cli.tutorial = Some(args.next().context("--tutorial needs an id: first-beat|melody|accompany|sound|arrange")?),
+            "--picker" => cli.picker = Some(args.next().context("--picker needs a category: song|gm|chips|samples|presets|advanced")?),
             "--save" => cli.save = Some(PathBuf::from(args.next().context("--save needs a .score path")?)),
             "--grid" => cli.grid = true,
             "--pads" => cli.pads = true,
@@ -1998,7 +2011,7 @@ fn parse_cli() -> Result<Cli> {
             "--midi-in" => cli.midi_in = Some(args.next().context("--midi-in needs a port name substring or all")?),
             "--demo" => cli.demo = Some(args.next().context("--demo needs a chip: nes|gameboy|c64|atari|gm")?),
             "-h" | "--help" => {
-                println!("chipsmith [song.score|song.mid] [--demo nes|gameboy|c64|atari|gm] [--play] [--check] [--save out.score] [--render out.wav [--seconds N]] [--nsf out.nsf] [--grid] [--pads] [--tutorial id] [--no-mcp] [--midi-out name] [--midi-in name|all] [--scale N] [--size WxH (UI points)] [--screenshot out.ppm [--frames N]]");
+                println!("chipsmith [song.score|song.mid] [--demo nes|gameboy|c64|atari|gm] [--play] [--check] [--save out.score] [--render out.wav [--seconds N]] [--nsf out.nsf] [--grid] [--pads] [--tutorial id] [--picker song|gm|chips|samples|presets|advanced] [--no-mcp] [--midi-out name] [--midi-in name|all] [--scale N] [--size WxH (UI points)] [--screenshot out.ppm [--frames N]]");
                 std::process::exit(0);
             }
             other if !other.starts_with('-') => cli.path = Some(PathBuf::from(other)),
@@ -2240,6 +2253,12 @@ pub fn run() -> Result<()> {
     if let Some(id) = &cli.tutorial {
         app.start_tutorial_by_id(id);
     }
+    if let Some(cat) = &cli.picker {
+        app.open_picker(app.selected.unwrap_or(0));
+        if let (Some(st), Some(c)) = (app.picker.as_mut(), sound_picker::Category::from_id(cat)) {
+            st.cat = c;
+        }
+    }
     if !cli.no_mcp {
         // Calls are answered on the UI thread, which may be idling in
         // wait_event_timeout: a forwarding thread pushes an SDL event per call
@@ -2315,6 +2334,7 @@ pub fn run() -> Result<()> {
                 Event::KeyDown { keycode: Some(Keycode::AcBack), .. } => {
                     // Android back: all notes off and close what is open; never quits
                     app.handle.send(Command::Panic);
+                    app.picker_cancel();
                     app.uist.show_help = false;
                     app.uist.about = false;
                     app.browser = None;

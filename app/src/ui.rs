@@ -1014,6 +1014,7 @@ impl App {
         }
 
         self.help_window(ctx);
+        self.sound_picker_window(ctx);
         self.tutorial_window(ctx);
         self.template_dialog(ctx);
         self.file_browser_window(ctx);
