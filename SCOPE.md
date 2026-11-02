@@ -5,10 +5,22 @@ not collide with the existing Python engine, also named `retro-music-maker`.*
 
 Scoped 2026-10-27 with Carlos. Decisions below are locked unless he says otherwise.
 
-**Status (2026-10-28):** M0–M4 done, M5 nearly done (MCP server, MIDI out,
-settings, MIDI hints landed; snap packaging and SoundFont bundling pending).
-See README.md for what works today and docs/mcp-tools.md for the agent API.
+**Status (2026-11-02):** M0–M5 done except the snap build: snap packaging is
+yaml ready, build pending disk space (`snap/snapcraft.yaml` bundles the FluidR3
+GM SoundFont and fonts; procedure in `docs/packaging.md`, licenses in
+`docs/licenses.md`). See README.md for what works today, `docs/manual.md` for
+the user manual and docs/mcp-tools.md for the agent API.
 2026-11-01: MIDI-in is built (ports, a virtual "Chipsmith in" port, channel 10 to drums, sustain, Start/Stop), with keypad / touch pads.
+
+2026-11-02, overnight roadmap run (waves A to E, `docs/plans/wave-*.md`): song
+building got tempo markers, echo, volume automation, per-section sound swaps,
+transpose/modulate and swing; a sampler and the NES DPCM channel landed; songs
+export to NSF; sections take repeat markers; the roll render work cut 113 draw
+calls a frame (measured; no texture cache was needed); CI runs
+`scripts/ci.sh`; the user manual is written; live MIDI controllers drive the
+app; a test proves the audio thread allocation-free; the SoundFont loads on a
+thread; a crash writes an autosave; and the UI got a dock and a two-row
+transport for touch and narrow windows.
 
 ## 1. What it is
 
