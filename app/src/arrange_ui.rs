@@ -36,6 +36,26 @@ impl App {
         }
     }
 
+    /// Swap track `ti`'s sound inside section `si` (`None`: the track's own
+    /// sound again), as one undo step.
+    pub fn set_section_sound(&mut self, si: usize, ti: usize, inst: Option<u32>) {
+        let song = self.doc.song();
+        let (Some(sec), Some(tr)) = (song.sections.get(si), song.tracks.get(ti)) else { return };
+        let what = match inst.and_then(|id| song.instrument(id)) {
+            Some(i) => format!("section {}: {} plays {}", sec.name, tr.name, i.name),
+            None => format!("section {}: {} plays its own sound", sec.name, tr.name),
+        };
+        self.doc.edit(what.clone(), |s| {
+            let pairs = &mut s.sections[si].instruments;
+            pairs.retain(|(t, _)| *t as usize != ti);
+            if let Some(id) = inst {
+                pairs.push((ti as u32, id));
+                pairs.sort();
+            }
+        });
+        self.set_status(what);
+    }
+
     pub fn apply_variation(&mut self, v: Variation, label: &str) {
         let Some(ti) = self.selected else {
             self.set_status("Select a track to vary");
@@ -67,6 +87,45 @@ impl App {
     }
 }
 
+/// One row per track: its sound inside section `si`, "(track default)" or
+/// any of the song's sounds.
+fn section_sounds_menu(ui: &mut egui::Ui, app: &mut App, si: usize) {
+    let song = app.doc.song();
+    let Some(sec) = song.sections.get(si) else { return };
+    ui.label(RichText::new(format!("Sounds in section {} (bars {}-{})", sec.name, sec.start_bar, sec.end_bar)).small().weak());
+    let insts: Vec<(u32, String)> = song.instruments.iter().map(|i| (i.id, i.name.clone())).collect();
+    let rows: Vec<(usize, String, Option<u32>, String)> = song
+        .tracks
+        .iter()
+        .enumerate()
+        .map(|(ti, t)| {
+            let own = song.instrument_for_track(t).map(|i| i.name.clone()).unwrap_or_else(|| if t.is_percussion() { "GM drums".into() } else { format!("GM {}", score::notes::gm_name(t.program)) });
+            (ti, t.name.clone(), sec.instruments.iter().find(|(x, _)| *x as usize == ti).map(|(_, i)| *i), own)
+        })
+        .collect();
+    let mut pick: Option<(usize, Option<u32>)> = None;
+    egui::Grid::new(("sec_sounds", si)).num_columns(2).show(ui, |ui| {
+        for (ti, name, cur, own) in &rows {
+            ui.label(name);
+            let shown = cur.and_then(|id| insts.iter().find(|(i, _)| *i == id)).map(|(_, n)| n.clone()).unwrap_or_else(|| format!("(track default: {own})"));
+            egui::ComboBox::from_id_salt(("sec_sound", si, *ti)).selected_text(shown).width(180.0).show_ui(ui, |ui| {
+                if ui.selectable_label(cur.is_none(), format!("(track default: {own})")).clicked() {
+                    pick = Some((*ti, None));
+                }
+                for (id, n) in &insts {
+                    if ui.selectable_label(*cur == Some(*id), n).clicked() {
+                        pick = Some((*ti, Some(*id)));
+                    }
+                }
+            });
+            ui.end_row();
+        }
+    });
+    if let Some((ti, inst)) = pick {
+        app.set_section_sound(si, ti, inst);
+    }
+}
+
 pub fn arrangement_strip(ui: &mut egui::Ui, app: &mut App) {
     ui.horizontal_wrapped(|ui| {
         ui.label(RichText::new("Sections").strong());
@@ -95,7 +154,7 @@ pub fn arrangement_strip(ui: &mut egui::Ui, app: &mut App) {
         if ui.button("+ section").on_hover_text("Add a section covering the Assist bar range").clicked() {
             let (a, b) = app.assist.bars;
             let name = if app.arr.new_name.trim().is_empty() { format!("S{}", sections.len() + 1) } else { app.arr.new_name.trim().to_string() };
-            app.doc.edit(format!("add section {name}"), |s| s.sections.push(Section { name, start_bar: a, end_bar: b.max(a), repeat: 1 }));
+            app.doc.edit(format!("add section {name}"), |s| s.sections.push(Section { name, start_bar: a, end_bar: b.max(a), repeat: 1, ..Default::default() }));
             app.arr.new_name.clear();
         }
         if let Some(i) = app.arr.selected.filter(|i| *i < sections.len()) {
@@ -122,10 +181,12 @@ pub fn arrangement_strip(ui: &mut egui::Ui, app: &mut App) {
                 app.doc.edit("duplicate section", |song| {
                     arrange::duplicate_bars(song, (s.start_bar, s.end_bar), s.end_bar + 1);
                     let n = s.end_bar - s.start_bar + 1;
-                    song.sections.push(Section { name: format!("{}'", s.name), start_bar: s.end_bar + 1, end_bar: s.end_bar + n, repeat: 1 });
+                    song.sections.push(Section { name: format!("{}'", s.name), start_bar: s.end_bar + 1, end_bar: s.end_bar + n, repeat: 1, ..s.clone() });
                     song.sort_all();
                 });
             }
+            let swaps = sections[i].instruments.len();
+            ui.menu_button(if swaps > 0 { format!("Sounds ({swaps})…") } else { "Sounds…".to_string() }, |ui| section_sounds_menu(ui, app, i)).response.on_hover_text("Give tracks another sound inside this section");
             let mut rep = sections[i].repeat;
             if ui.add(egui::DragValue::new(&mut rep).range(1..=8).prefix("x")).changed() {
                 app.doc.edit("set repeat", |s| s.sections[i].repeat = rep);

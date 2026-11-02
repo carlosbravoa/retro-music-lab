@@ -142,7 +142,7 @@ pub fn reorder_sections(song: &mut Song, order: &[usize]) {
             }
         }
         let start_bar = (cursor / tpb) as u32 + 1;
-        new_sections.push(Section { name: sec.name, start_bar, end_bar: start_bar + n_bars - 1, repeat: sec.repeat });
+        new_sections.push(Section { start_bar, end_bar: start_bar + n_bars - 1, ..sec });
         cursor += n_bars as Tick * tpb;
     }
     for (t, ns) in song.tracks.iter_mut().zip(loose) {

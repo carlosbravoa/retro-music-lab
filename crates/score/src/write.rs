@@ -69,7 +69,11 @@ pub fn write_score(song: &Song) -> String {
     }
     if !song.sections.is_empty() {
         for s in &song.sections {
-            let rep = if s.repeat > 1 { format!("  repeat={}", s.repeat) } else { String::new() };
+            let mut rep = if s.repeat > 1 { format!("  repeat={}", s.repeat) } else { String::new() };
+            if !s.instruments.is_empty() {
+                let pairs: Vec<String> = s.instruments.iter().map(|(t, i)| format!("{t}:{i}")).collect();
+                let _ = write!(rep, "  inst={}", pairs.join(","));
+            }
             let _ = writeln!(o, "## SECTION {}  bars={}-{}{}", quoted(&s.name), s.start_bar, s.end_bar, rep);
         }
         o.push('\n');
@@ -134,7 +138,8 @@ mod tests {
     fn roundtrip_text() {
         let mut s = Song { title: "T".into(), key: Some("C major".into()), ..Default::default() };
         s.instruments.push(Instrument { id: 0, name: "lead".into(), params: vec![("chip".into(), "nes".into()), ("voice".into(), "pulse".into())] });
-        s.sections.push(Section { name: "A".into(), start_bar: 1, end_bar: 4, repeat: 2 });
+        s.sections.push(Section { name: "A".into(), start_bar: 1, end_bar: 4, repeat: 2, instruments: vec![(0, 0), (1, 0)] });
+        s.sections.push(Section { name: "B".into(), start_bar: 5, end_bar: 8, repeat: 1, ..Default::default() });
         s.tempos.push(TempoChange { tick: s.tick_at(3, 1.0), bpm: 90.0 });
         let mut t = Track::new("Lead", 0, 80);
         t.instrument = Some(0);

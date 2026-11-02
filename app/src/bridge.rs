@@ -239,7 +239,7 @@ impl App {
                 Ok(json!({"id": id, "name": i.name, "params": i.params}))
             }
             Request::SectionsSet { sections } => {
-                let secs: Vec<Section> = sections.into_iter().map(|(name, a, b, r)| Section { name, start_bar: a.max(1), end_bar: b.max(a), repeat: r.max(1) }).collect();
+                let secs: Vec<Section> = sections.into_iter().map(|(name, a, b, r)| Section { name, start_bar: a.max(1), end_bar: b.max(a), repeat: r.max(1), ..Default::default() }).collect();
                 self.doc.edit("agent: set sections", |s| s.sections = secs);
                 Ok(json!({"sections": self.doc.song().sections.len()}))
             }

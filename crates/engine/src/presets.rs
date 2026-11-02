@@ -40,8 +40,8 @@ pub fn demo_song(preset: &str) -> Song {
     let key = crate::theory::Key::parse("A minor").unwrap();
     song.title = format!("{} demo", chips::presets::chip_display_name(preset));
     song.tempos[0].bpm = 150.0;
-    song.sections.push(Section { name: "A".into(), start_bar: 1, end_bar: 4, repeat: 1 });
-    song.sections.push(Section { name: "B".into(), start_bar: 5, end_bar: 8, repeat: 1 });
+    song.sections.push(Section { name: "A".into(), start_bar: 1, end_bar: 4, repeat: 1, ..Default::default() });
+    song.sections.push(Section { name: "B".into(), start_bar: 5, end_bar: 8, repeat: 1, ..Default::default() });
     let q = PPQ as Tick; // one beat
     let e = q / 2;
     // chords: Am F C G, two bars each -> roots A2 F2 C3 G2

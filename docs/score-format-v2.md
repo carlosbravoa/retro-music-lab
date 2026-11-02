@@ -60,7 +60,8 @@ tracks: 2
   `c64`, `atari`, `gameboy`) or `sf2=` (a SoundFont id, `gm` = the bundled one).
   Other keys are chip specific (`voice`, `duty`, `env`, `vib`, `sweep`, `wave`,
   `filter`...) or SoundFont (`bank`, `program`). `bank=128` or `kit=` mark a kit.
-- `## SECTION "name" bars=a-b [repeat=n]` — arrangement labels, 1-based inclusive.
+- `## SECTION "name" bars=a-b [repeat=n] [inst=t:i,...]` — arrangement labels,
+  1-based inclusive; `inst=` swaps sounds inside the section (see below).
 - `## TEMPO bar:beat N bpm` — tempo change at that position.
 - `## AUTOMATION track=N param=volume` — followed by `bar:beat value` lines; see
   "Playback settings" below.
@@ -82,6 +83,17 @@ the checker apply them the same way.
 
   ```
   ## TRACK 0  "Lead"  channel=0  program=80  instrument=0  echo=0.75  echo_n=2
+  ```
+
+- **Section sound swaps** — `inst=0:2,1:3` on a SECTION line: notes of track 0
+  that start in the section play instrument 2, track 1 plays instrument 3 (pairs
+  of 0-based track index and `## INSTRUMENT` id). Sections should not overlap;
+  the first matching one wins. A chip sound can stand in on any track; a
+  SoundFont sound only on a General MIDI melodic track (it changes the
+  channel's program). Echoes keep their written note's sound.
+
+  ```
+  ## SECTION "B"  bars=5-12  inst=0:2,1:3
   ```
 
 - **Volume automation** — a block after the tracks, one per track and

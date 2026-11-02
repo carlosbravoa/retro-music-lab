@@ -5,6 +5,8 @@
 //!
 //! - `echo=<beats> echo_vol=<percent> echo_n=<repeats>` on a TRACK line adds
 //!   delayed, quieter copies of every note, clipped to the song end.
+//! - `inst=track:instrument,...` on a SECTION line swaps a track's sound for
+//!   the notes that start in that section (echoes follow their written note).
 
 use crate::model::{attr, Note, Song, Tick, Track, PPQ};
 
@@ -44,6 +46,8 @@ pub struct Sounding {
     pub src: usize,
     /// 0 for the written note, k for its k-th echo.
     pub echo: u32,
+    /// The section's sound swap for this note, if any (`Section::instruments`).
+    pub inst: Option<u32>,
 }
 
 /// The echo copies of a track's notes (not the written notes themselves),
@@ -64,7 +68,7 @@ pub fn echo_notes(track: &Track, song_end: Tick) -> Vec<Sounding> {
             let dur = n.dur.min(song_end - start).max(1);
             let mut note = Note { start, dur, pitch: n.pitch, vel: vel.round() as u8, effects: n.effects.clone() };
             note.vel = note.vel.max(1);
-            out.push(Sounding { note, src: i, echo: k });
+            out.push(Sounding { note, src: i, echo: k, inst: None });
         }
     }
     out
@@ -74,8 +78,11 @@ pub fn echo_notes(track: &Track, song_end: Tick) -> Vec<Sounding> {
 /// sorted by start.
 pub fn sounding_notes(song: &Song, ti: usize) -> Vec<Sounding> {
     let Some(track) = song.tracks.get(ti) else { return Vec::new() };
-    let mut out: Vec<Sounding> = track.notes.iter().enumerate().map(|(i, n)| Sounding { note: n.clone(), src: i, echo: 0 }).collect();
+    let mut out: Vec<Sounding> = track.notes.iter().enumerate().map(|(i, n)| Sounding { note: n.clone(), src: i, echo: 0, inst: None }).collect();
     out.extend(echo_notes(track, song.end_tick()));
+    for s in &mut out {
+        s.inst = song.section_instrument(ti, track.notes[s.src].start);
+    }
     out.sort_by_key(|s| (s.note.start, s.note.pitch, s.echo));
     out
 }
@@ -164,6 +171,18 @@ mod tests {
         assert_eq!(got, want);
         assert!(Echo::of(&s.tracks[0]).is_none());
         assert_eq!(sounding_notes(&s, 0).len(), 6, "nothing doubles after freezing");
+    }
+
+    #[test]
+    fn section_swaps_the_sound_of_notes_starting_in_it() {
+        let mut s = song_with_echo("2", None, None);
+        s.sections.push(crate::model::Section { name: "B".into(), start_bar: 2, end_bar: 2, repeat: 1, instruments: vec![(0, 7)] });
+        let snd = sounding_notes(&s, 0);
+        // bar 1 note and its echo (which lands in bar 1): track sound; bar 2 note: 7
+        let got: Vec<(Tick, Option<u32>)> = snd.iter().map(|x| (x.note.start, x.inst)).collect();
+        let q = PPQ as Tick;
+        assert_eq!(got, vec![(0, None), (2 * q, None), (4 * q, Some(7)), (6 * q, Some(7))]);
+        assert!(sounding_notes(&s, 1).iter().all(|x| x.inst.is_none()), "other tracks keep theirs");
     }
 
     #[test]

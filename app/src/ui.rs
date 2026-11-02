@@ -1489,6 +1489,7 @@ impl App {
                             ("Ctrl+Shift+V", "paste after the last note of the track"),
                             ("Right-click empty roll", "Paste here / Select all in this bar"),
                             ("Vol (roll, left of the velocity lane)", "volume automation lane: click adds a point, drag moves, right-click removes, double-click clears (touch: tap, drag, long-press, double-tap)"),
+                            ("Sections > Sounds…", "with a section selected: give tracks another sound inside it"),
                             ("Sound tab > Echo", "delayed, quieter copies of a track's notes (also the track's right-click menu); Freeze writes them as notes"),
                             ("Right-click a bar number", "roll and grid: tempo change from that bar (touch: long-press); Song tab > Tempo lists them"),
                             ("Ctrl+Z / Ctrl+Y", "undo / redo (also ↶ ↷ in the transport); the view scrolls to the change and selects its track"),

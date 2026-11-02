@@ -88,13 +88,16 @@ impl Instrument {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct Section {
     pub name: String,
     /// 1-based inclusive bar range.
     pub start_bar: u32,
     pub end_bar: u32,
     pub repeat: u32,
+    /// Sound swaps inside the section (`inst=0:2,1:3`): (track index,
+    /// instrument id). Notes starting in the section play that instrument.
+    pub instruments: Vec<(u32, u32)>,
 }
 
 /// An automation lane (`## AUTOMATION track=N param=volume`): points of
@@ -338,12 +341,33 @@ impl Song {
         }
     }
 
-    /// Remove track `i` and its automation; later lanes follow their tracks.
+    /// The section bar `bar` (1-based) is in; the first match when they overlap.
+    pub fn section_at_bar(&self, bar: u32) -> Option<&Section> {
+        self.sections.iter().find(|s| bar >= s.start_bar && bar <= s.end_bar)
+    }
+
+    /// The instrument a note of track `ti` starting at `tick` plays, when its
+    /// section swaps it (`inst=` on the SECTION line).
+    pub fn section_instrument(&self, ti: usize, tick: Tick) -> Option<u32> {
+        let sec = self.section_at_bar(self.bar_beat(tick).0)?;
+        sec.instruments.iter().find(|(t, _)| *t as usize == ti).map(|(_, i)| *i)
+    }
+
+    /// Remove track `i` and what refers to it (automation, section sound
+    /// swaps); later tracks' references follow them.
     pub fn remove_track(&mut self, i: usize) -> Track {
         self.automation.retain(|a| a.track != i);
         for a in &mut self.automation {
             if a.track > i {
                 a.track -= 1;
+            }
+        }
+        for s in &mut self.sections {
+            s.instruments.retain(|(t, _)| *t as usize != i);
+            for p in &mut s.instruments {
+                if p.0 as usize > i {
+                    p.0 -= 1;
+                }
             }
         }
         self.tracks.remove(i)
@@ -357,6 +381,15 @@ impl Song {
                 a.track = j;
             } else if a.track == j {
                 a.track = i;
+            }
+        }
+        for s in &mut self.sections {
+            for p in &mut s.instruments {
+                if p.0 as usize == i {
+                    p.0 = j as u32;
+                } else if p.0 as usize == j {
+                    p.0 = i as u32;
+                }
             }
         }
     }

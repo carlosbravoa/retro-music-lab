@@ -45,6 +45,12 @@ pub struct Event {
     /// Index of the note in its track (for per-note effects).
     pub note: u32,
     pub kind: EventKind,
+    /// A section's sound swap: route to this chip instrument instead of the
+    /// track's route (None: the track's route).
+    pub route: Option<RouteKind>,
+    /// A section's sound swap to a SoundFont sound on a GM track: play the
+    /// track's channel with this program.
+    pub program: Option<u8>,
 }
 
 #[derive(Debug)]
@@ -61,16 +67,17 @@ impl Playable {
     pub fn new(song: Arc<Song>) -> Playable {
         let routes = allocate_routes(&song);
         let mut events = Vec::new();
-        for ti in 0..song.tracks.len() {
+        for (ti, route) in routes.iter().enumerate() {
             // written notes plus echoes (score::expand); `note` stays the
             // written note's index so its effects apply to the copies too
             for snd in score::expand::sounding_notes(&song, ti) {
                 let (n, ni) = (&snd.note, snd.src);
-                events.push(Event { tick: n.start, track: ti as u16, note: ni as u32, kind: EventKind::NoteOn { key: n.pitch, vel: n.vel } });
+                let (route, program) = swap_route(&song, route, snd.inst);
+                events.push(Event { tick: n.start, track: ti as u16, note: ni as u32, kind: EventKind::NoteOn { key: n.pitch, vel: n.vel }, route, program });
                 // `cut=<beats>` shortens the sounding length (staccato) without changing the written one
                 let cut = score::attr(&n.effects, "cut").and_then(|v| v.parse::<f64>().ok()).filter(|b| *b > 0.0).map(|b| (b * score::PPQ as f64).round() as score::Tick);
                 let off = cut.map(|c| (n.start + c).min(n.end()).max(n.start + 1)).unwrap_or_else(|| n.end());
-                events.push(Event { tick: off, track: ti as u16, note: ni as u32, kind: EventKind::NoteOff { key: n.pitch } });
+                events.push(Event { tick: off, track: ti as u16, note: ni as u32, kind: EventKind::NoteOff { key: n.pitch }, route, program });
             }
         }
         // offs before ons at the same tick so retriggers work
@@ -90,6 +97,22 @@ impl Playable {
     pub fn event_index_at(&self, tick: Tick) -> usize {
         self.events.partition_point(|e| e.tick < tick)
     }
+}
+
+/// Where a section's sound swap sends a note: a chip instrument goes to the
+/// rack; a SoundFont sound on a GM track changes the channel's program; any
+/// other swap (a SoundFont sound on a chip or MIDI track) keeps the track's
+/// sound, which the checker reports.
+fn swap_route(song: &Song, route: &Route, inst: Option<u32>) -> (Option<RouteKind>, Option<u8>) {
+    let Some(i) = inst.and_then(|id| song.instrument(id)) else { return (None, None) };
+    if i.chip().is_some() {
+        return (Some(RouteKind::Inst(i.id)), None);
+    }
+    if i.is_sf2() && route.kind == RouteKind::Gm && route.bank != 128 {
+        let program = i.get("program").and_then(|p| p.parse::<u8>().ok()).unwrap_or(0) & 127;
+        return (None, Some(program));
+    }
+    (None, None)
 }
 
 fn is_muted(tr: &Track) -> bool {
@@ -153,6 +176,22 @@ fn allocate_routes(song: &Song) -> Vec<Route> {
             Route { kind: RouteKind::Gm, channel, program: program & 127, bank: if is_perc { 128 } else { 0 }, muted, gain, pan }
         })
         .collect()
+}
+
+#[cfg(test)]
+mod swap_tests {
+    use super::*;
+    #[test]
+    fn a_note_in_the_section_plays_the_swapped_sound() {
+        let text = "# SCORE v2\ntempo: 120 bpm\n## INSTRUMENT 0 \"a\" chip=nes voice=pulse\n## INSTRUMENT 2 \"b\" chip=nes voice=tri\n## INSTRUMENT 3 \"pno\" sf2=gm program=0\n## SECTION \"B\" bars=2-2 inst=0:2,1:3\n## TRACK 0 \"L\" channel=0 program=80 instrument=0\n001:01.00 C4 1 v100\n002:01.00 D4 1 v100\n## TRACK 1 \"G\" channel=1 program=48\n002:01.00 E4 1 v100\n";
+        let p = Playable::new(Arc::new(score::parse_score(text).unwrap()));
+        let on = |track: u16, key: u8| p.events.iter().find(|e| e.track == track && e.kind == EventKind::NoteOn { key, vel: 100 }).copied().unwrap();
+        assert_eq!(on(0, 60).route, None, "outside the section: the track's instrument");
+        assert_eq!(on(0, 62).route, Some(RouteKind::Inst(2)));
+        let off = p.events.iter().find(|e| e.track == 0 && e.kind == EventKind::NoteOff { key: 62 }).unwrap();
+        assert_eq!(off.route, Some(RouteKind::Inst(2)), "the note-off goes where the note-on went");
+        assert_eq!((on(1, 64).route, on(1, 64).program), (None, Some(0)), "GM track: program change");
+    }
 }
 
 #[cfg(test)]

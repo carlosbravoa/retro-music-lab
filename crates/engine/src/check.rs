@@ -303,6 +303,9 @@ pub fn check(song: &Song) -> Report {
         // note-level checks
         let mut bad_effects = Vec::new();
         let mut spans: Vec<(score::model::Tick, score::model::Tick, VoiceKind)> = Vec::new();
+        // notes a section swaps to another chip sound use that sound's voices
+        let mut swapped: Vec<(String, score::model::Tick, score::model::Tick, VoiceKind)> = Vec::new();
+        let voice_of = |d: &InstrumentDef, pitch: u8| if let Some(kit) = &d.kit { kit.sound(pitch).map(|s| s.kind).unwrap_or(d.kind) } else { d.kind };
         for n in &tr.notes {
             if n.dur == 0 {
                 r.push(Level::Error, format!("{label}: zero-length note at {}", pos(song, n.start)));
@@ -312,8 +315,12 @@ pub fn check(song: &Song) -> Report {
                     bad_effects.push(k.clone());
                 }
             }
+            if let Some(sd) = song.section_instrument(ti, n.start).and_then(|id| defs.get(&id)) {
+                swapped.push((sd.chip.clone(), n.start, n.end().max(n.start + 1), voice_of(sd, n.pitch)));
+                continue;
+            }
             if let Some(d) = def {
-                let kind = if let Some(kit) = &d.kit { kit.sound(n.pitch).map(|s| s.kind).unwrap_or(d.kind) } else { d.kind };
+                let kind = voice_of(d, n.pitch);
                 if is_kit && d.kit.as_ref().unwrap().sound(n.pitch).is_none() {
                     r.push(Level::Warning, format!("{label}: {} at {} has no sound in the {} kit (use Kick Snare Snare2 Clap Stick HiHatC HiHatP HiHatO TomLo..TomHi Crash Ride Cowbell)", drum_or_note(n.pitch), pos(song, n.start), d.kit.as_ref().unwrap().name));
                 }
@@ -325,13 +332,18 @@ pub fn check(song: &Song) -> Report {
                 spans.push((n.start, n.end().max(n.start + 1), kind));
             }
         }
-        // echo copies take voices too
-        if let Some(d) = def {
-            for e in score::expand::echo_notes(tr, song.end_tick()) {
-                let n = &e.note;
-                let kind = if let Some(kit) = &d.kit { kit.sound(n.pitch).map(|s| s.kind).unwrap_or(d.kind) } else { d.kind };
-                spans.push((n.start, n.end().max(n.start + 1), kind));
+        // echo copies take voices too (with their written note's sound)
+        for e in score::expand::echo_notes(tr, song.end_tick()) {
+            let n = &e.note;
+            let src_start = tr.notes[e.src].start;
+            if let Some(sd) = song.section_instrument(ti, src_start).and_then(|id| defs.get(&id)) {
+                swapped.push((sd.chip.clone(), n.start, n.end().max(n.start + 1), voice_of(sd, n.pitch)));
+            } else if let Some(d) = def {
+                spans.push((n.start, n.end().max(n.start + 1), voice_of(d, n.pitch)));
             }
+        }
+        for (chip, start, end, kind) in swapped {
+            usage.entry(chip).or_default().events.extend([(start, 1, kind, label.clone()), (end, -1, kind, label.clone())]);
         }
         if let Some(d) = def {
             if is_kit && score::is_strict(song) {
@@ -407,6 +419,25 @@ pub fn check(song: &Song) -> Report {
         }
         if worst.0 > 16 && !strict {
             r.push(Level::Error, format!("chip {chip}: more than 16 chips needed; notes will be stolen"));
+        }
+    }
+
+    // ---- section sound swaps -------------------------------------------------
+    for s in &song.sections {
+        for &(t, id) in &s.instruments {
+            let what = format!("section \"{}\": inst={t}:{id}", s.name);
+            let Some(tr) = song.tracks.get(t as usize) else {
+                r.push(Level::Warning, format!("{what}: there is no track {t} (tracks are numbered from 0)"));
+                continue;
+            };
+            let Some(inst) = song.instrument(id) else {
+                r.push(Level::Error, format!("{what}: instrument {id} is not defined"));
+                continue;
+            };
+            let track_chip = song.instrument_for_track(tr).map(|i| i.chip().is_some()).unwrap_or(false);
+            if inst.chip().is_none() && (track_chip || tr.is_percussion()) {
+                r.push(Level::Warning, format!("{what}: a SoundFont sound only swaps on a General MIDI melodic track; track {t} keeps its own sound"));
+            }
         }
     }
 
@@ -491,6 +522,16 @@ mod tests {
         assert_eq!(plain.errors(), 0, "{}", plain.to_text());
         let echoed = check(&score::parse_score(&base.replace("{echo}", " echo=0.5 echo_n=2")).unwrap());
         assert!(echoed.to_text().contains("needs 2 chips"), "{}", echoed.to_text());
+    }
+
+    #[test]
+    fn section_swaps_are_checked_and_use_their_own_voices() {
+        let text = "# SCORE v2\ntempo: 120 bpm\nstrict: 1\n\n## INSTRUMENT 0 \"lead\" chip=nes voice=pulse\n## INSTRUMENT 1 \"bass\" chip=nes voice=tri\n## SECTION \"B\" bars=2-2 inst=0:1,0:9,5:1\n\n## TRACK 0 \"Lead\" channel=0 program=80 instrument=0\n001:01.00 C4 1 v100\n002:01.00 C3 1 v100\n## TRACK 1 \"Bass\" channel=1 program=33 instrument=1\n002:01.00 C2 1 v100\n";
+        let r = check(&score::parse_score(text).unwrap());
+        let t = r.to_text();
+        assert!(t.contains("there is no track 5"), "{t}");
+        // two triangle notes at bar 2 (the lead swapped to the bass sound): one NES has one triangle
+        assert!(t.contains("needs 2 chips"), "{t}");
     }
 
     #[test]

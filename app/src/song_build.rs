@@ -182,6 +182,20 @@ mod tests {
     }
 
     #[test]
+    fn section_sound_swap_is_one_undo_step_and_round_trips() {
+        let mut app = app("nes");
+        app.load_song(engine::presets::demo_song("nes"), None, String::new());
+        let bass = app.doc.song().tracks[1].instrument.unwrap();
+        app.set_section_sound(1, 0, Some(bass));
+        assert_eq!(app.doc.song().sections[1].instruments, vec![(0, bass)]);
+        assert!(app.doc.undo_labels().next().unwrap().starts_with("section B: "));
+        let back = score::parse_score(&score::write_score(app.doc.song())).unwrap();
+        assert_eq!(back.sections, app.doc.song().sections);
+        app.set_section_sound(1, 0, None);
+        assert!(app.doc.song().sections[1].instruments.is_empty());
+    }
+
+    #[test]
     fn echo_set_and_freeze_is_one_undo_step() {
         let mut app = app("nes");
         let q = PPQ as Tick;

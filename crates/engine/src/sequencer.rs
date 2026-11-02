@@ -87,8 +87,12 @@ pub struct Sequencer {
     next_event: usize,
     looping: Option<(Tick, Tick)>,
     mutes: Vec<bool>,
-    /// (track, key) pairs currently sounding from the sequencer, for clean stops.
-    active: Vec<(u16, u8)>,
+    /// (track, key, where it went) for notes sounding from the sequencer,
+    /// for clean stops (a section's sound swap routes a note elsewhere).
+    active: Vec<(u16, u8, RouteKind)>,
+    /// Program last sent on each GM channel (255: unknown), so a section's
+    /// sound swap changes it only when needed.
+    chan_prog: [u8; 16],
     sample_rate: f64,
     metronome: bool,
     /// Count-in ticks remaining; while > 0 the transport clicks but does not move.
@@ -137,7 +141,7 @@ impl Click {
 
 impl Sequencer {
     fn new(sample_rate: u32) -> Self {
-        Sequencer { playable: None, playing: false, pos: 0.0, next_event: 0, looping: None, mutes: Vec::new(), active: Vec::with_capacity(256), sample_rate: sample_rate as f64, metronome: false, countin: 0.0, countin_total: 0.0, last_click_beat: i64::MIN, click: Click::default(), loop_wraps: 0, free_run: false }
+        Sequencer { playable: None, playing: false, pos: 0.0, next_event: 0, looping: None, mutes: Vec::new(), active: Vec::with_capacity(256), chan_prog: [255; 16], sample_rate: sample_rate as f64, metronome: false, countin: 0.0, countin_total: 0.0, last_click_beat: i64::MIN, click: Click::default(), loop_wraps: 0, free_run: false }
     }
 
     fn set_song(&mut self, p: Arc<Playable>, synths: &mut Synths) {
@@ -151,6 +155,7 @@ impl Sequencer {
         for r in &p.routes {
             match r.kind {
                 RouteKind::Gm => {
+                    self.chan_prog[r.channel as usize & 15] = r.program;
                     if let Some(gm) = synths.gm.as_mut() {
                         gm.bank_select(r.channel, r.bank);
                         gm.program_change(r.channel, r.program);
@@ -174,9 +179,9 @@ impl Sequencer {
 
     fn all_notes_off(&mut self, synths: &mut Synths) {
         if let Some(p) = &self.playable {
-            for (track, key) in self.active.drain(..) {
+            for (track, key, kind) in self.active.drain(..) {
                 if let Some(r) = p.routes.get(track as usize) {
-                    synths.note_off(r.kind, r.channel, key);
+                    synths.note_off(kind, r.channel, key);
                 }
             }
         }
@@ -196,6 +201,7 @@ impl Sequencer {
         let Some(p) = self.playable.clone() else { return };
         let e = p.events[idx];
         let Some(r) = p.routes.get(e.track as usize) else { return };
+        let kind = e.route.unwrap_or(r.kind);
         match e.kind {
             EventKind::NoteOn { key, vel } => {
                 if self.mutes.get(e.track as usize).copied().unwrap_or(false) {
@@ -205,14 +211,23 @@ impl Sequencer {
                 // volume automation is read at the note's start (a held note keeps its level)
                 let gain = r.gain * p.volume_at(e.track as usize, e.tick);
                 let vel = ((vel as f32 * gain).round() as i32).clamp(1, 127) as u8;
-                synths.note_on(r.kind, r.channel, key, vel, effects);
+                if kind == RouteKind::Gm {
+                    // a section's swap (or the end of one) changes the channel's program
+                    let ch = r.channel as usize & 15;
+                    let want = e.program.unwrap_or(r.program);
+                    if self.chan_prog[ch] != want {
+                        self.chan_prog[ch] = want;
+                        synths.program_change(r.channel, want);
+                    }
+                }
+                synths.note_on(kind, r.channel, key, vel, effects);
                 if self.active.len() < self.active.capacity() {
-                    self.active.push((e.track, key));
+                    self.active.push((e.track, key, kind));
                 }
             }
             EventKind::NoteOff { key } => {
-                synths.note_off(r.kind, r.channel, key);
-                if let Some(i) = self.active.iter().position(|a| *a == (e.track, key)) {
+                synths.note_off(kind, r.channel, key);
+                if let Some(i) = self.active.iter().position(|a| (a.0, a.1) == (e.track, key)) {
                     self.active.swap_remove(i);
                 }
             }
@@ -387,6 +402,15 @@ impl Synths {
             }
         }
     }
+    /// Program change on a GM channel (SoundFont, or the MIDI output when GM
+    /// tracks go there).
+    fn program_change(&mut self, channel: u8, program: u8) {
+        if self.gm_to_midi && self.midi.is_some() {
+            self.midi_send([0xC0 | (channel & 15), program & 127, 0]);
+        } else if let Some(g) = self.gm.as_mut() {
+            g.program_change(channel, program);
+        }
+    }
     fn midi_send(&mut self, msg: MidiMsg) {
         if let Some(tx) = self.midi.as_mut() {
             let _ = tx.push(msg);
@@ -485,12 +509,11 @@ impl AudioEngine {
                 if m {
                     if let Some(p) = self.seq.playable.clone() {
                         if let Some(r) = p.routes.get(t as usize) {
-                            let kind = r.kind;
                             let ch = r.channel;
                             let mut i = 0;
                             while i < self.seq.active.len() {
                                 if self.seq.active[i].0 == t {
-                                    let (_, key) = self.seq.active.swap_remove(i);
+                                    let (_, key, kind) = self.seq.active.swap_remove(i);
                                     self.synths.note_off(kind, ch, key);
                                 } else {
                                     i += 1;
@@ -550,7 +573,7 @@ impl AudioEngine {
         }
         self.status.peak.store((peak * 1000.0) as u32, Ordering::Relaxed);
         let mut bits = [0u64; 2];
-        for (_, key) in &self.seq.active {
+        for (_, key, _) in &self.seq.active {
             bits[(key / 64) as usize & 1] |= 1u64 << (key % 64);
         }
         self.status.active_keys[0].store(bits[0], Ordering::Relaxed);

@@ -353,6 +353,7 @@ fn parse_section(toks: &[String], line: usize) -> Result<Section, ParseError> {
     let mut name: Option<String> = None;
     let mut bars: Option<(u32, u32)> = None;
     let mut repeat = 1;
+    let mut instruments = Vec::new();
     for t in toks {
         if let Some((k, v)) = split_kv(t) {
             match k {
@@ -366,6 +367,13 @@ fn parse_section(toks: &[String], line: usize) -> Result<Section, ParseError> {
                     bars = Some((a, b));
                 }
                 "repeat" => repeat = v.parse().map_err(|_| err(line, format!("bad repeat='{v}'")))?,
+                "inst" => {
+                    for pair in v.split(',').filter(|p| !p.is_empty()) {
+                        let bad = || err(line, format!("bad inst='{v}', want track:instrument pairs like 0:2,1:3"));
+                        let (t, i) = pair.split_once(':').ok_or_else(bad)?;
+                        instruments.push((t.trim().parse::<u32>().map_err(|_| bad())?, i.trim().parse::<u32>().map_err(|_| bad())?));
+                    }
+                }
                 _ => return Err(err(line, format!("unknown SECTION attribute '{k}'"))),
             }
         } else if name.is_none() {
@@ -375,7 +383,7 @@ fn parse_section(toks: &[String], line: usize) -> Result<Section, ParseError> {
         }
     }
     let (start_bar, end_bar) = bars.ok_or_else(|| err(line, "SECTION needs bars=a-b"))?;
-    Ok(Section { name: name.unwrap_or_else(|| "section".into()), start_bar, end_bar, repeat: repeat.max(1) })
+    Ok(Section { name: name.unwrap_or_else(|| "section".into()), start_bar, end_bar, repeat: repeat.max(1), instruments })
 }
 
 #[cfg(test)]
