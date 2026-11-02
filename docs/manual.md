@@ -62,11 +62,12 @@ another one the same way, without a restart.
   the playhead).
 - **Sections** strip: the song's sections, a name box, + section and Vary
   (see [Arranging](#arranging)).
-- **Tracks** (left): one row per track with its sound, mute (M), solo (S)
-  and volume. Click a track to select it: the selected track is what the
-  keyboard plays and what recording writes into. Right-click (long-press)
-  for rename, change sound, echo, move up and down, delete. + Add track adds
-  one.
+- **Tracks** (left): one row per track with mute (M), solo (S), volume and,
+  under the name, the sound button (its kind and name, e.g. `NES lead`),
+  which opens the [sound picker](#sounds). Click a track to select it: the
+  selected track is what the keyboard plays and what recording writes into.
+  Right-click (long-press) for rename, change sound, echo, move up and down,
+  delete. + Add track adds one.
 - **Piano roll** (centre): notes of the selected track, the other tracks as
   faint ghost notes, the bar header with sections and tempo flags, the
   velocity lane and, behind Vol, the volume lane.
@@ -180,11 +181,48 @@ Assist > Timing tidies a take afterwards (see [Assist](#assist)).
 
 ## Sounds
 
-The **Sound tab** edits the selected track's sound:
+![The sound picker on the NES demo's lead](img/picker.png)
 
-- The sound menu picks one of the song's sounds; **+ New sound** adds one
-  from the chip templates, the drum kits, your presets (My presets), a
-  SoundFont program, a MIDI output, or the Sampler.
+Every track's sound is chosen in the **sound picker**. Open it with the
+sound button under the track's name, **Change sound…** at the top of the
+Sound tab or in the track's right-click (long-press) menu, or Ctrl+I for the
+selected track. The track it opens for becomes the selected one.
+
+- The **search box** at the top looks through every list at once (try
+  `bass`, `piano`, `kit`, `nes`); the categories on the left then show how
+  many matches each has.
+- **This song**: the song's sounds, with their kind and the tracks that use
+  them. Picking one shares it with this track.
+- **General MIDI**: the 128 SoundFont programs under their 16 families
+  (Piano, Chromatic percussion, Organ, … Sound effects), with the Drum kit
+  first on a drum track. On a plain GM track a program changes the track's
+  program, no new sound. When the track has a SoundFont sound, that sound
+  gets the new program if no other track uses it, else the track gets its
+  own copy. A melodic program on a drum track moves it off channel 10.
+- **Chips**: the templates of each chip (NES, Game Boy, C64 SID, Atari
+  POKEY): leads, bass, pluck, organ, pad, noise, arpeggio chords and the
+  drum kit. Each one adds a new sound to the song.
+- **Samples**: a WAV file (the file dialog opens after Use), a kit of WAVs,
+  an NES DMC sample or DMC kit (see [Samples](#samples)).
+- **My presets**: your saved sounds; right-click (long-press) one to delete
+  it.
+- **Advanced**: MIDI out (hardware synth). It says whether a MIDI port is
+  open; without one, Use asks first, since the track stays silent until you
+  pick a port in Song tab > Output.
+
+The current sound is marked ● in orange. Click a sound to choose it, then
+**▶ Audition** plays a short phrase on the track with that sound (kick, hat,
+snare, hat for kits) and **Use** puts it on the track as one undo step
+(`sound of Lead: Pluck`); a double-click uses it at once. On a touch
+screen a tap chooses and plays it. Cancel, Esc, Back or a click outside the
+picker leaves the track as it was. Audition plays over the song if it is
+running, so you hear the sound in context.
+
+The **Sound tab** shows the selected track's sound and edits it:
+
+- **Change sound…** opens the picker; the small **+ New sound** menu still
+  adds a template, kit, preset, SoundFont program, MIDI output or sampler
+  sound straight into the editor.
 - **Track effects**: Echo (see [Building a song](#building-a-song)).
 - **Instrument editor**: name, Audition, Save preset (to your library, for
   every song), then the chip's controls: voice (pulse, triangle, noise,
@@ -216,9 +254,9 @@ Any WAV (8/16/24/32-bit or float, mono or stereo, any rate) can be a sound:
 - **File > Import sample…**, or drop a `.wav` on the window (desktop): a new
   sound named after the file on a new track, playing the file at its own
   speed on C4 and pitched from there.
-- **Sound tab > + New sound > Sampler**: a WAV for this track, a kit of WAVs
-  (add drums in the editor and pick a file for each; each plays to its end),
-  or the NES DMC.
+- **The sound picker's Samples** (or Sound tab > + New sound > Sampler): a
+  WAV for this track, a kit of WAVs (add drums in the editor and pick a file
+  for each; each plays to its end), or the NES DMC.
 - In the editor, **Sample…** replaces the file; Root sets the key that plays
   it unchanged, Loop holds it while the key is down, and the envelope shapes
   it (2 ms attack by default, so nothing clicks).
@@ -332,8 +370,9 @@ exports write what they sound like, and the checker counts them):
 
 ## MIDI out
 
-A track can play on a hardware synth: + New sound > MIDI out, with its
-channel and program. Song tab > Output > MIDI out picks the port; *Play General MIDI
+A track can play on a hardware synth: the sound picker's Advanced > MIDI
+out (or + New sound > MIDI out), with the track's channel and program.
+Song tab > Output > MIDI out picks the port; *Play General MIDI
 tracks on the MIDI output* (or `--midi-all`) sends every GM track there
 instead of the SoundFont (`chipsmith --demo gm --midi-out DOREMiDi
 --midi-all`).
@@ -358,7 +397,7 @@ Space play / stop · Home / End start / last bar · Ctrl+R record · Ctrl+L
 loop · Ctrl+M metronome · Ctrl+K scale lock · Ctrl+H chord mode · Ctrl+E step
 entry · Tab roll / grid · Ctrl+S save · Ctrl+O open · Ctrl+Z / Ctrl+Y undo /
 redo · Ctrl+A select all · Ctrl+C / Ctrl+X / Ctrl+V copy, cut, paste ·
-Ctrl+Shift+V paste after the track · Ctrl+D duplicate · Ctrl+Shift+L loop the
+Ctrl+Shift+V paste after the track · Ctrl+D duplicate · Ctrl+I sound picker · Ctrl+Shift+L loop the
 selection · Delete remove · Arrows nudge (roll) or move the cursor (grid) ·
 F2 / F3 velocity · PageUp / PageDown octave · Esc all notes off and clear the
 selection · F1 the full list. Piano: `Z`–`/` from C3, `Q`–`]` from C4.
@@ -410,7 +449,8 @@ chipsmith --demo c64 --save demo.score  # write a demo to study
 ```
 
 `--screenshot out.ppm [--frames N]` renders N frames (default 30), writes
-the window as a PPM and quits.
+the window as a PPM and quits. `--picker song|gm|chips|samples|presets|advanced`
+opens the sound picker on that category, for screenshots of it.
 
 ## For developers
 
