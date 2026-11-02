@@ -275,10 +275,14 @@ impl RollView {
         let (resp, painter) = ui.allocate_painter(avail, Sense::click_and_drag());
         let rect = resp.rect;
         let kw = key_w(self.row_h);
-        let auto_h = if self.show_volume { AUTO_H } else { 0.0 };
+        // a short roll (docks open on a tablet) shrinks the lanes so the notes keep most of it
+        let small = rect.height() < 360.0;
+        let lane_h = |full: f32| if small { (rect.height() * 0.15).clamp(26.0, full) } else { full };
+        let vel_h = lane_h(VEL_H);
+        let auto_h = if self.show_volume { lane_h(AUTO_H) } else { 0.0 };
         let alane = Rect::from_min_max(Pos2::new(rect.min.x + kw, rect.max.y - auto_h), rect.max);
-        let lane = Rect::from_min_max(Pos2::new(rect.min.x + kw, rect.max.y - VEL_H - auto_h), Pos2::new(rect.max.x, rect.max.y - auto_h));
-        let grid = Rect::from_min_max(Pos2::new(rect.min.x + kw, rect.min.y + HEADER_H), Pos2::new(rect.max.x, rect.max.y - VEL_H - auto_h));
+        let lane = Rect::from_min_max(Pos2::new(rect.min.x + kw, rect.max.y - vel_h - auto_h), Pos2::new(rect.max.x, rect.max.y - auto_h));
+        let grid = Rect::from_min_max(Pos2::new(rect.min.x + kw, rect.min.y + HEADER_H), Pos2::new(rect.max.x, rect.max.y - vel_h - auto_h));
         let mut action = RollAction::None;
         let quant = quant.max(1);
         let perc = selected.and_then(|t| song.tracks.get(t)).map(|t| t.is_percussion()).unwrap_or(false);
@@ -989,7 +993,10 @@ impl RollView {
 
         // Vol: the volume lane toggle, in the key column next to the velocity lane
         let touch = crate::platform::touch_first();
-        let vb = Rect::from_min_size(Pos2::new(rect.min.x + 2.0, lane.min.y + 15.0), Vec2::new(kw - 4.0, if touch { 28.0 } else { 18.0 }));
+        // under the "vel" label when the lane is tall enough, else over it
+        let vb_h = (if touch { 28.0 } else { 18.0_f32 }).min(lane.height() - 2.0);
+        let vb_y = if lane.height() >= vb_h + 15.0 { lane.min.y + 15.0 } else { lane.max.y - vb_h - 1.0 };
+        let vb = Rect::from_min_size(Pos2::new(rect.min.x + 2.0, vb_y), Vec2::new(kw - 4.0, vb_h));
         let b = egui::Button::selectable(self.show_volume, egui::RichText::new("Vol").size(11.0)).wrap_mode(egui::TextWrapMode::Extend);
         if ui.put(vb, b).on_hover_text("Volume automation lane for the selected track (View > Volume lane)").clicked() {
             self.show_volume = !self.show_volume;
