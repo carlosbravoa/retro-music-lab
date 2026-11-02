@@ -259,3 +259,93 @@ fn touch_texts_point_at_the_pads_and_buttons() {
     assert!(tutorial::touch_text("first-beat", 1).unwrap().contains("pads"));
     assert!(tutorial::touch_text("first-beat", 7).unwrap().contains("pad"));
 }
+
+#[test]
+fn the_dock_switches_tabs_and_collapses_to_its_tab_row() {
+    use crate::dock::Tab;
+    let (_eng, mut app) = app("nes");
+    let u = &mut app.uist;
+    (u.show_pads, u.show_channels, u.show_check) = (true, true, true);
+    u.dock_tab = Tab::Pads;
+    assert!(u.dock_open, "a new app shows the dock open");
+    assert_eq!(u.dock_tabs(), vec![Tab::Pads, Tab::Channels, Tab::Check]);
+    // another tab switches the body
+    u.dock_click(Tab::Channels);
+    assert!(u.dock_showing(Tab::Channels) && !u.dock_showing(Tab::Pads));
+    // the active tab collapses the dock
+    u.dock_click(Tab::Channels);
+    assert!(!u.dock_open && u.dock_tab == Tab::Channels);
+    // any tab opens it again, on that tab
+    u.dock_click(Tab::Check);
+    assert!(u.dock_showing(Tab::Check));
+    u.dock_click(Tab::Check);
+    u.dock_click(Tab::Check);
+    assert!(u.dock_showing(Tab::Check));
+}
+
+#[test]
+fn hiding_the_active_tab_picks_the_next_and_the_last_one_hides_the_dock() {
+    use crate::dock::Tab;
+    let (_eng, mut app) = app("nes");
+    let u = &mut app.uist;
+    (u.show_pads, u.show_channels, u.show_check) = (true, true, true);
+    u.dock_tab = Tab::Channels;
+    // View > Channels off: the next tab
+    u.dock_set_shown(Tab::Channels, false);
+    assert_eq!((u.dock_tab, u.dock_tabs()), (Tab::Check, vec![Tab::Pads, Tab::Check]));
+    // ✕ on the last tab of the row wraps round to the first
+    u.dock_hide();
+    assert_eq!((u.dock_tab, u.dock_tabs()), (Tab::Pads, vec![Tab::Pads]));
+    // hiding a tab that is not active leaves the active one
+    u.dock_set_shown(Tab::Check, true);
+    u.dock_click(Tab::Pads);
+    u.dock_set_shown(Tab::Check, false);
+    assert_eq!(u.dock_tab, Tab::Pads);
+    // the last tab: no dock
+    u.dock_hide();
+    assert!(u.dock_tabs().is_empty());
+    assert!(!u.dock_showing(Tab::Pads));
+    // View brings a tab back open
+    u.dock_open = false;
+    u.dock_set_shown(Tab::Channels, true);
+    assert!(u.dock_showing(Tab::Channels));
+}
+
+#[test]
+fn the_status_bar_verdict_shows_check_song_and_collapses_it_again() {
+    use crate::dock::Tab;
+    let (_eng, mut app) = app("nes");
+    let u = &mut app.uist;
+    (u.show_pads, u.show_channels, u.show_check) = (true, false, false);
+    u.dock_tab = Tab::Pads;
+    // Check song off in View: the click turns it on, open
+    u.verdict_click();
+    assert!(u.show_check && u.dock_showing(Tab::Check));
+    // a second click collapses the dock (the tab stays)
+    u.verdict_click();
+    assert!(u.show_check && !u.dock_open && u.dock_tab == Tab::Check);
+    // from the collapsed dock, or from another tab, it shows Check song again
+    u.verdict_click();
+    assert!(u.dock_showing(Tab::Check));
+    u.dock_click(Tab::Pads);
+    u.verdict_click();
+    assert!(u.dock_showing(Tab::Check));
+}
+
+#[test]
+fn the_default_dock_tab_is_the_first_shown_one() {
+    use crate::dock::Tab;
+    let (_eng, mut app) = app("nes");
+    // desktop defaults: no pads, Check song on
+    let mut s = settings::Settings::defaults();
+    (s.show_pads, s.show_channels, s.show_check) = (false, false, true);
+    app.settings = s;
+    app.apply_settings();
+    assert_eq!((app.uist.dock_tab, app.uist.dock_open), (Tab::Check, true));
+    // a saved tab comes back
+    app.uist.show_channels = true;
+    app.uist.dock_click(Tab::Channels);
+    app.uist.dock_click(Tab::Channels);
+    app.snapshot_settings();
+    assert_eq!((app.settings.dock_tab, app.settings.dock_open), (Tab::Channels, false));
+}

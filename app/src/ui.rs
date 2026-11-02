@@ -30,20 +30,20 @@ pub struct UiState {
     pub key_rows: bool,
     /// Show context hints in the status bar once the last message is old.
     pub hints: bool,
-    /// On-screen pads above the piano (View > Pads).
+    /// Pads tab of the bottom dock (View > Pads).
     pub show_pads: bool,
-    /// Pads panel open; collapsed to its header when false.
-    pub pads_open: bool,
-    /// Channel view: every chip channel and what is on it (View > Channels).
+    /// Channels tab of the bottom dock: every chip channel and what is on it
+    /// (View > Channels).
     pub show_channels: bool,
     /// Pitch bend ribbon and mod wheel beside the piano (View > Wheels).
     pub show_wheels: bool,
-    /// Channel view open; collapsed to its header when false.
-    pub channels_open: bool,
-    /// Check song panel (View > Check song, or the status bar verdict).
+    /// Check song tab of the bottom dock (View > Check song, or the status
+    /// bar verdict).
     pub show_check: bool,
-    /// Check song panel open; collapsed to its header when false.
-    pub check_open: bool,
+    /// The dock's active tab (one of those shown; see `dock.rs`).
+    pub dock_tab: crate::dock::Tab,
+    /// The dock shows its active tab's body; collapsed to its tab row when false.
+    pub dock_open: bool,
     /// Height of the Check song list as last drawn (the panel sizes to it).
     pub check_content_h: Option<f32>,
     /// Widths of the transport bar's two groups as last drawn, to decide
@@ -603,10 +603,17 @@ impl App {
                     }
                     ui.separator();
                     ui.checkbox(&mut self.uist.show_keys, "Keyboard strip");
-                    ui.checkbox(&mut self.uist.show_pads, "Pads").on_hover_text("16 pads for drums, scale notes or chords; the numeric keypad plays them");
-                    ui.checkbox(&mut self.uist.show_channels, "Channels").on_hover_text("The hardware channels of each chip and what plays on them");
-                    if ui.checkbox(&mut self.uist.show_check, "Check song").on_hover_text("What the song checker finds, with a Go button to each place (the status bar shows the verdict)").changed() && self.uist.show_check {
-                        self.uist.check_open = true;
+                    // the dock's tabs: turning one on shows it open
+                    use crate::dock::Tab;
+                    for (t, tip) in [
+                        (Tab::Pads, "A tab of the dock above the piano: 16 pads for drums, scale notes or chords; the numeric keypad plays them"),
+                        (Tab::Channels, "A tab of the dock above the piano: the hardware channels of each chip and what plays on them"),
+                        (Tab::Check, "A tab of the dock above the piano: what the song checker finds, with a Go button to each place (the status bar shows the verdict)"),
+                    ] {
+                        let mut on = self.uist.tab_shown(t);
+                        if ui.checkbox(&mut on, t.title()).on_hover_text(tip).changed() {
+                            self.uist.dock_set_shown(t, on);
+                        }
                     }
                     ui.checkbox(&mut self.uist.big_keys, "Big piano keys (touch)");
                     ui.checkbox(&mut self.uist.show_wheels, "Wheels").on_hover_text("A pitch bend ribbon (springs back) and a mod wheel (vibrato) left of the piano; a MIDI keyboard's wheels move them too");
@@ -733,13 +740,11 @@ impl App {
                     }
                     ui.add_space(4.0);
                     fixed_label(ui, &format!("load {:>3}%", st.load_pct.load(Ordering::Relaxed).min(999)), 10, egui::Align::Max).on_hover_text("Audio render time, in percent of the time the sound card allows");
-                    // the checker's verdict; a click opens the Check song panel
+                    // the checker's verdict; a click shows the Check song tab
                     let (text, color) = crate::check_ui::verdict(self.check_report());
                     let b = egui::Button::new(RichText::new(format!("{text:>11}")).monospace().color(color)).frame(false).min_size(Vec2::new(0.0, if crate::platform::touch_first() { 26.0 } else { 0.0 }));
-                    if ui.add(b).on_hover_text("Song check (View > Check song): click for the list").clicked() {
-                        let open = !(self.uist.show_check && self.uist.check_open);
-                        self.uist.show_check = open;
-                        self.uist.check_open = open;
+                    if ui.add(b).on_hover_text("Song check: click for the list in the Check song tab (again to collapse it)").clicked() {
+                        self.uist.verdict_click();
                     }
                     if self.uist.show_scope {
                         let (r, p) = ui.allocate_painter(Vec2::new(160.0, 18.0), Sense::hover());
@@ -802,71 +807,12 @@ impl App {
                 crate::keyboard_strip::keyboard_strip(ui, self);
             });
         }
-        // above the piano (panels stack outward in the order they are shown):
-        // together they take at most dock::MAX_SHARE of the central area, so
-        // the roll or grid keeps the rest; past that they shrink from the
-        // bottom one up (and scroll when squeezed below their size)
+        // above the piano: the dock (Pads, Channels, Check song tabs), at
+        // most dock::MAX_SHARE of the central area so the roll or grid keeps
+        // the rest
         self.pad_hits.clear();
         self.pads.follow_track(self.selected_is_percussion());
-        let central = ctx.available_rect().height();
-        let check_body = self.uist.check_content_h.map(|h| h.clamp(crate::check_ui::MIN_HEIGHT, crate::check_ui::HEIGHT)).unwrap_or(crate::check_ui::HEIGHT);
-        let mut sizes = [
-            crate::dock::Size { default_h: crate::pads_ui::height(), min_h: crate::pads_ui::MIN_HEIGHT, max_outer: f32::MAX, fit_body: None },
-            crate::dock::Size { default_h: crate::channels_ui::HEIGHT, min_h: crate::channels_ui::MIN_HEIGHT, max_outer: f32::MAX, fit_body: None },
-            crate::dock::Size { default_h: crate::check_ui::HEIGHT, min_h: crate::check_ui::MIN_HEIGHT, max_outer: f32::MAX, fit_body: Some(check_body) },
-        ];
-        let shown = [(self.uist.show_pads, self.uist.pads_open, "pads"), (self.uist.show_channels, self.uist.channels_open, "channels"), (self.uist.show_check, self.uist.check_open, "check")];
-        let wants: Vec<(usize, crate::dock::Want)> = shown.iter().enumerate().filter(|(_, s)| s.0).map(|(i, s)| (i, sizes[i].want(ctx, s.2, s.1))).collect();
-        let fit = crate::dock::plan(&wants.iter().map(|w| w.1).collect::<Vec<_>>(), central * crate::dock::MAX_SHARE);
-        for ((i, _), h) in wants.iter().zip(fit) {
-            sizes[*i].max_outer = h;
-        }
-        if self.uist.show_pads {
-            let (mut open, mut show) = (self.uist.pads_open, self.uist.show_pads);
-            let bank = self.pads.current().name.clone();
-            let was_open = open;
-            crate::dock::section(ctx, "pads", "Pads", &mut open, &mut show, sizes[0], |ui, part| match part {
-                crate::dock::Part::Header => {
-                    if !was_open {
-                        ui.add(egui::Label::new(RichText::new(format!("· {bank} bank")).color(TEXT_DIM)).selectable(false));
-                    }
-                    ui.add_space(8.0);
-                    crate::pads_ui::target_menu(ui, self);
-                }
-                // the pads scale to the height the panel gets
-                crate::dock::Part::Body => crate::pads_ui::pads_panel(ui, self),
-            });
-            self.uist.pads_open = open;
-            self.uist.show_pads = show;
-        }
-        if self.uist.show_channels {
-            self.poll_channels();
-            let (mut open, mut show) = (self.uist.channels_open, self.uist.show_channels);
-            crate::dock::section(ctx, "channels", "Channels", &mut open, &mut show, sizes[1], |ui, part| {
-                if part == crate::dock::Part::Body {
-                    crate::channels_ui::channels_panel(ui, self);
-                }
-            });
-            self.uist.channels_open = open;
-            self.uist.show_channels = show;
-            // the levels move while anything sounds
-            if self.handle.status.is_playing() || self.channels.iter().any(|v| v.note.is_some()) {
-                ctx.request_repaint_after(std::time::Duration::from_millis(50));
-            }
-        }
-
-        if self.uist.show_check {
-            let (mut open, mut show) = (self.uist.check_open, self.uist.show_check);
-            let (text, color) = crate::check_ui::verdict(self.check_report());
-            crate::dock::section(ctx, "check", "Check song", &mut open, &mut show, sizes[2], |ui, part| match part {
-                crate::dock::Part::Header => {
-                    ui.add(egui::Label::new(RichText::new(format!("· {text}")).color(color)).selectable(false));
-                }
-                crate::dock::Part::Body => crate::check_ui::check_panel(ui, self),
-            });
-            self.uist.check_open = open;
-            self.uist.show_check = show;
-        }
+        crate::dock::dock_panel(ctx, self);
 
         // ---------------------------------------------------------- side panels
         egui::SidePanel::left("tracks").default_width(250.0).min_width(200.0).show(ctx, |ui| {

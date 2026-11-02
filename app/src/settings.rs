@@ -29,23 +29,26 @@ pub struct Settings {
     pub key_rows: bool,
     /// Context hints in the status bar (View > Hints).
     pub hints: bool,
-    /// On-screen pads (View > Pads); defaults to on for touch screens.
+    /// Pads tab of the bottom dock (View > Pads); defaults to on for touch
+    /// screens.
     pub show_pads: bool,
-    /// Pads panel open; collapsed to its header when false.
-    pub pads_open: bool,
     /// Pad banks, as written by `Pads::to_setting`.
     pub pads: String,
     /// Track the pads play on: `auto` or a track index.
     pub pads_track: String,
-    /// Channel view (View > Channels), hidden by default, and whether it is open.
+    /// Channels tab of the bottom dock (View > Channels), hidden by default.
     pub show_channels: bool,
-    pub channels_open: bool,
     /// Piano roll row height in points (0: the platform default).
     pub roll_row_h: f32,
     /// Volume automation lane under the velocity lane (View > Volume lane).
     pub volume_lane: bool,
-    /// Check song panel (View > Check song).
+    /// Check song tab of the bottom dock (View > Check song).
     pub show_check: bool,
+    /// The dock's active tab (`dock_tab=pads|channels|check`); when it is not
+    /// shown, the next shown tab is active.
+    pub dock_tab: crate::dock::Tab,
+    /// The dock shows its active tab (`dock_open=1`) or only its tab row.
+    pub dock_open: bool,
     /// Other tracks' notes drawn faintly behind the selected track's (View > Ghost notes).
     pub show_ghosts: bool,
     /// Pitch bend ribbon and mod wheel beside the on-screen piano (View >
@@ -65,10 +68,23 @@ fn path() -> Option<PathBuf> {
 }
 
 impl Settings {
+    /// Settings before the file is read.
+    pub fn defaults() -> Settings {
+        Settings { quant_div: 4, velocity: 100, show_keys: true, show_scope: true, big_keys: crate::platform::touch_first(), key_rows: true, hints: true, midi_ch10_drums: true, show_pads: crate::platform::touch_first(), dock_open: true, show_ghosts: true, show_wheels: crate::platform::touch_first(), bend_range: 2, ..Default::default() }
+    }
+
     pub fn load() -> Settings {
-        let mut s = Settings { quant_div: 4, velocity: 100, show_keys: true, show_scope: true, big_keys: crate::platform::touch_first(), key_rows: true, hints: true, midi_ch10_drums: true, show_pads: crate::platform::touch_first(), pads_open: true, channels_open: true, show_ghosts: true, show_wheels: crate::platform::touch_first(), bend_range: 2, ..Default::default() };
+        let mut s = Settings::defaults();
         let Some(p) = path() else { return s };
         let Ok(text) = std::fs::read_to_string(p) else { return s };
+        s.parse(&text);
+        s
+    }
+
+    /// Read `key=value` lines over these settings; unknown keys (an older
+    /// version's, such as `pads_open`) are ignored, missing ones keep their value.
+    pub fn parse(&mut self, text: &str) {
+        let s = self;
         let map: BTreeMap<&str, &str> = text.lines().filter_map(|l| l.split_once('=')).map(|(k, v)| (k.trim(), v.trim())).collect();
         let get = |k: &str| map.get(k).copied();
         if let Some(v) = get("midi_port") {
@@ -121,9 +137,6 @@ impl Settings {
         if let Some(v) = get("show_pads") {
             s.show_pads = v == "1";
         }
-        if let Some(v) = get("pads_open") {
-            s.pads_open = v == "1";
-        }
         if let Some(v) = get("pads") {
             s.pads = v.to_string();
         }
@@ -133,9 +146,6 @@ impl Settings {
         if let Some(v) = get("show_channels") {
             s.show_channels = v == "1";
         }
-        if let Some(v) = get("channels_open") {
-            s.channels_open = v == "1";
-        }
         if let Some(v) = get("roll_row_h") {
             s.roll_row_h = v.parse().unwrap_or(0.0);
         }
@@ -144,6 +154,12 @@ impl Settings {
         }
         if let Some(v) = get("show_check") {
             s.show_check = v == "1";
+        }
+        if let Some(t) = get("dock_tab").and_then(crate::dock::Tab::from_id) {
+            s.dock_tab = t;
+        }
+        if let Some(v) = get("dock_open") {
+            s.dock_open = v == "1";
         }
         if let Some(v) = get("show_ghosts") {
             s.show_ghosts = v == "1";
@@ -160,7 +176,6 @@ impl Settings {
         if let Some(v) = get("tutorials") {
             s.tutorials_done = v.split('|').filter(|x| !x.is_empty()).map(str::to_string).collect();
         }
-        s
     }
 
     pub fn push_recent(&mut self, path: &str) {
@@ -174,8 +189,13 @@ impl Settings {
         if let Some(dir) = p.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
-        let text = format!(
-            "midi_port={}\nmidi_in_port={}\nmidi_ch10_drums={}\nquant_div={}\nquant_triplet={}\nmetronome={}\nvelocity={}\noctave={}\nsoundfont={}\nlast_file={}\nui_scale={}\nrecent={}\nshow_keys={}\nshow_scope={}\nbig_keys={}\nkey_rows={}\nhints={}\nshow_pads={}\npads_open={}\npads={}\npads_track={}\nshow_channels={}\nchannels_open={}\nroll_row_h={}\nvolume_lane={}\nshow_check={}\nshow_ghosts={}\nshow_wheels={}\nbend_range={}\naudio_backend={}\ntutorials={}\n",
+        let _ = std::fs::write(p, self.to_text());
+    }
+
+    /// The settings file's text.
+    pub fn to_text(&self) -> String {
+        format!(
+            "midi_port={}\nmidi_in_port={}\nmidi_ch10_drums={}\nquant_div={}\nquant_triplet={}\nmetronome={}\nvelocity={}\noctave={}\nsoundfont={}\nlast_file={}\nui_scale={}\nrecent={}\nshow_keys={}\nshow_scope={}\nbig_keys={}\nkey_rows={}\nhints={}\nshow_pads={}\npads={}\npads_track={}\nshow_channels={}\nroll_row_h={}\nvolume_lane={}\nshow_check={}\ndock_tab={}\ndock_open={}\nshow_ghosts={}\nshow_wheels={}\nbend_range={}\naudio_backend={}\ntutorials={}\n",
             self.midi_port,
             self.midi_in_port,
             self.midi_ch10_drums as u8,
@@ -194,20 +214,56 @@ impl Settings {
             self.key_rows as u8,
             self.hints as u8,
             self.show_pads as u8,
-            self.pads_open as u8,
             self.pads,
             if self.pads_track.is_empty() { "auto" } else { &self.pads_track },
             self.show_channels as u8,
-            self.channels_open as u8,
             self.roll_row_h,
             self.volume_lane as u8,
             self.show_check as u8,
+            self.dock_tab.id(),
+            self.dock_open as u8,
             self.show_ghosts as u8,
             self.show_wheels as u8,
             self.bend_range,
             if self.audio_opensles { "opensles" } else { "aaudio" },
             self.tutorials_done.join("|")
-        );
-        let _ = std::fs::write(p, text);
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::dock::Tab;
+
+    #[test]
+    fn the_dock_tab_and_open_state_round_trip() {
+        for (tab, open) in [(Tab::Channels, false), (Tab::Check, true), (Tab::Pads, false)] {
+            let mut s = Settings::defaults();
+            s.show_channels = true;
+            s.pads_track = "auto".into();
+            s.dock_tab = tab;
+            s.dock_open = open;
+            let text = s.to_text();
+            assert!(text.contains(&format!("dock_tab={}\n", tab.id())), "{text}");
+            let mut back = Settings::defaults();
+            back.parse(&text);
+            assert_eq!((back.dock_tab, back.dock_open, back.show_channels), (tab, open, true));
+            assert_eq!(back, s);
+        }
+    }
+
+    #[test]
+    fn an_old_settings_file_without_the_dock_keys_loads() {
+        // written before the dock had tabs: the old per-section keys are ignored
+        let old = "show_pads=1\npads_open=0\nshow_channels=1\nchannels_open=0\nshow_check=1\nvelocity=90\n";
+        let mut s = Settings::defaults();
+        s.parse(old);
+        assert!(s.show_pads && s.show_channels && s.show_check);
+        assert_eq!((s.dock_tab, s.dock_open, s.velocity), (Tab::Pads, true, 90));
+        assert!(!s.to_text().contains("pads_open"));
+        // an unknown tab name keeps the default
+        s.parse("dock_tab=piano\ndock_open=0\n");
+        assert_eq!((s.dock_tab, s.dock_open), (Tab::Pads, false));
     }
 }

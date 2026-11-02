@@ -266,7 +266,7 @@ impl App {
             roll: RollView::default(),
             grid: GridView::default(),
             view: View::Roll,
-            uist: ui::UiState { show_keys: true, show_scope: true, key_rows: true, hints: true, ..Default::default() },
+            uist: ui::UiState { show_keys: true, show_scope: true, key_rows: true, hints: true, dock_open: true, ..Default::default() },
             editor: inst_editor::EditorState::default(),
             tracks_ui: tracks_ui::TracksState::default(),
             picker: None,
@@ -362,14 +362,14 @@ impl App {
         self.uist.hints = s.hints;
         self.midi_ch10_drums = s.midi_ch10_drums;
         self.uist.show_pads = s.show_pads;
-        self.uist.pads_open = s.pads_open;
         self.uist.show_channels = s.show_channels;
-        self.uist.channels_open = s.channels_open;
         self.uist.show_wheels = s.show_wheels;
         self.set_bend_range(s.bend_range);
         self.roll.show_ghosts = s.show_ghosts;
         self.uist.show_check = s.show_check;
-        self.uist.check_open = s.show_check;
+        self.uist.dock_tab = s.dock_tab;
+        self.uist.dock_open = s.dock_open;
+        self.uist.dock_fix();
         self.roll.show_volume = s.volume_lane;
         self.pads.load_setting(&s.pads);
         self.pads.target = pads::PadTarget::from_setting(&s.pads_track);
@@ -404,11 +404,9 @@ impl App {
         self.settings.midi_in_port = self.midi_in_choice.clone();
         self.settings.midi_ch10_drums = self.midi_ch10_drums;
         self.settings.show_pads = self.uist.show_pads;
-        self.settings.pads_open = self.uist.pads_open;
         self.settings.show_channels = self.uist.show_channels;
         self.settings.show_wheels = self.uist.show_wheels;
         self.settings.bend_range = self.bend_range;
-        self.settings.channels_open = self.uist.channels_open;
         self.settings.pads = self.pads.to_setting();
         self.settings.pads_track = self.pads.target.to_setting();
         self.settings.last_file = self.doc.path.as_ref().map(|p| p.display().to_string()).unwrap_or_default();
@@ -420,6 +418,8 @@ impl App {
         self.settings.roll_row_h = self.roll.row_h;
         self.settings.show_ghosts = self.roll.show_ghosts;
         self.settings.show_check = self.uist.show_check;
+        self.settings.dock_tab = self.uist.dock_tab;
+        self.settings.dock_open = self.uist.dock_open;
         self.settings.volume_lane = self.roll.show_volume;
     }
 
@@ -2254,7 +2254,7 @@ pub fn run() -> Result<()> {
         app.view = View::Grid;
     }
     if cli.pads {
-        app.uist.show_pads = true;
+        app.uist.dock_show(dock::Tab::Pads);
     }
     if let Some(id) = &cli.tutorial {
         app.start_tutorial_by_id(id);
