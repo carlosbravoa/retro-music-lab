@@ -131,12 +131,29 @@ pub struct SampleSlot {
     pub looping: SampleLoop,
     /// Level factor (`gain=` percent / 100).
     pub gain: f32,
+    /// NES DPCM rate index 0..15 the sample is encoded at (`rate=`, default 15).
+    pub rate: u8,
+    /// NES DPCM: the sample encoded to 1-bit deltas at `rate` (filled at load).
+    pub dpcm: Option<std::sync::Arc<[u8]>>,
 }
 
 impl SampleSlot {
     pub fn new(path: &str) -> SampleSlot {
-        SampleSlot { path: path.to_string(), data: None, root: 60, looping: SampleLoop::Off, gain: 1.0 }
+        SampleSlot { path: path.to_string(), data: None, root: 60, looping: SampleLoop::Off, gain: 1.0, rate: 15, dpcm: None }
     }
+
+    /// Encode the loaded data for the NES DPCM channel at `rate`.
+    pub fn encode_dpcm(&mut self) {
+        self.dpcm = self.data.as_ref().map(|d| {
+            let at = crate::sample::resample(&d.data, d.rate, crate::sample::dpcm_rate_hz(self.rate).round() as u32);
+            crate::sample::encode_dpcm(&at).into()
+        });
+    }
+}
+
+/// The drum key of a sample kit's per-key DPCM rate (`Kick_rate=12`).
+pub fn kit_rate_key(param: &str) -> Option<u8> {
+    param.strip_suffix("_rate").and_then(score::model::sample_kit_key)
 }
 
 /// `root=C4`, `root=n60` or `root=60`.
@@ -212,6 +229,7 @@ pub fn parse_voice_kind(chip: &str, s: &str) -> Option<VoiceKind> {
         (_, "tri") | (_, "triangle") => VoiceKind::Triangle,
         (_, "wave") => VoiceKind::Wave,
         (_, "noise") => VoiceKind::Noise,
+        ("nes", "dpcm") | ("nes", "pcm") => VoiceKind::Dpcm,
         ("atari", _) => VoiceKind::Pokey,
         ("c64", _) => VoiceKind::Sid,
         _ => return None,
@@ -294,12 +312,15 @@ impl InstrumentDef {
                 ("c64", _) => 4,          // pulse
                 ("atari", _) => 5,        // pure tone
                 (_, VoiceKind::Noise) => 0,
+                (_, VoiceKind::Dpcm) => u8::from(get("voice") == Some("pcm")),
                 _ => 2,                   // 50 % duty
             },
             pulse_width: 0.5,
             env: match chip.as_str() {
                 "c64" => Envelope::named("hw").unwrap(),
                 "sampler" => sampler_env(),
+                // DPCM has no volume: the note gates the sample
+                _ if kind == VoiceKind::Dpcm => Envelope::named("organ").unwrap(),
                 _ => Envelope::named("lead").unwrap(),
             },
             vib: None,
@@ -324,13 +345,16 @@ impl InstrumentDef {
         if let Some(l) = get("loop").and_then(SampleLoop::parse) {
             slot.looping = l;
         }
+        if let Some(r) = get("rate").and_then(|r| r.parse::<u8>().ok()) {
+            slot.rate = r.min(15);
+        }
         let sample_kit = get("kit") == Some("sample");
         for (k, v) in params {
-            if sample_kit && score::model::sample_kit_key(k).is_some() {
-                continue; // a kit sound, built below
+            if sample_kit && (score::model::sample_kit_key(k).is_some() || kit_rate_key(k).is_some()) {
+                continue; // a kit sound (or its DPCM rate), built below
             }
             match k.as_str() {
-                "chip" | "voice" | "poly" | "root" | "loop" => {}
+                "chip" | "voice" | "poly" | "root" | "loop" | "rate" => {}
                 "sample" => def.sample = Some(SampleSlot { path: v.clone(), ..slot.clone() }),
                 "gain" if chip == "sampler" => slot.gain = v.parse::<f32>().map(|g| (g / 100.0).clamp(0.0, 4.0)).unwrap_or(1.0),
                 "duty" | "wave" | "dist" | "timbre" => {
@@ -372,13 +396,17 @@ impl InstrumentDef {
         if let Some(s) = &mut def.sample {
             s.gain = slot.gain;
         }
+        if kind == VoiceKind::Dpcm {
+            def.chip_params.push(("dmc".into(), "1".into()));
+        }
         if sample_kit {
             let mut sounds: Vec<(u8, KitSound)> = Vec::new();
             for (k, v) in params {
                 let Some(key) = score::model::sample_kit_key(k) else { continue };
                 // each sound plays at its own speed: its pitch is its root
                 let hz = crate::key_to_hz(slot.root as f32);
-                let sample = Some(SampleSlot { path: v.clone(), looping: SampleLoop::Off, ..slot.clone() });
+                let rate = params.iter().find(|(rk, _)| kit_rate_key(rk) == Some(key)).and_then(|(_, r)| r.parse::<u8>().ok()).map(|r| r.min(15)).unwrap_or(slot.rate);
+                let sample = Some(SampleSlot { path: v.clone(), looping: SampleLoop::Off, rate, ..slot.clone() });
                 let env = if get("env").is_some() { def.env.clone() } else { Envelope { attack: 0.0, decay: 0.0, sustain: 1.0, release: 0.02, hardware: false } };
                 sounds.retain(|(sk, _)| *sk != key);
                 sounds.push((key, KitSound { kind, timbre: def.timbre, hz, hz_end: hz, sweep_frames: 1, env, pulse_width: 0.5, params: Vec::new(), sample }));
@@ -399,8 +427,12 @@ impl InstrumentDef {
     /// Fill every sample slot through `load` (path as written -> data; None
     /// leaves the slot silent). Main thread only: `load` reads files.
     pub fn load_samples(&mut self, load: &mut dyn FnMut(&str) -> Option<Sample>) {
+        let dpcm = self.kind == VoiceKind::Dpcm && self.timbre == 0;
         for slot in self.sample_slots_mut() {
             slot.data = load(&slot.path);
+            if dpcm {
+                slot.encode_dpcm();
+            }
         }
     }
 

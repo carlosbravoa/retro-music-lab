@@ -294,7 +294,7 @@ impl Rack {
                 unit.core.set_param(v, k, val);
             }
         }
-        if kind == VoiceKind::Sample {
+        if matches!(kind, VoiceKind::Sample | VoiceKind::Dpcm) {
             unit.core.set_sample(v, def.sample_for(key));
         }
         if paired {
@@ -745,6 +745,29 @@ mod tests {
     }
 
     #[test]
+    fn dpcm_is_the_fifth_nes_channel_with_one_voice_when_accurate() {
+        let mk = |accurate: bool| {
+            let mut r = Rack::new(48000);
+            r.accurate = accurate;
+            r.max_units = if accurate { 1 } else { 16 };
+            r.configure(vec![sample_def(1, &[("chip", "nes"), ("voice", "dpcm"), ("sample", "a.wav"), ("loop", "1")], vec![0.5; 4800]), def(2, &[("chip", "nes"), ("voice", "pulse")])]);
+            r.note_on(2, 60, 100, &[]);
+            r.note_on(1, 60, 100, &[]);
+            r.note_on(1, 64, 100, &[]);
+            r
+        };
+        let r = mk(true);
+        assert_eq!((r.unit_count("nes"), r.active_voices("nes")), (1, 2), "the second DPCM note steals the channel");
+        let mut snap = Vec::new();
+        r.snapshot_into(&mut snap);
+        assert_eq!(snap.len(), 5);
+        assert_eq!(snap[4].kind, VoiceKind::Dpcm);
+        assert_eq!(snap[4].note.map(|n| n.key), Some(64));
+        let r = mk(false);
+        assert_eq!((r.unit_count("nes"), r.active_voices("nes")), (2, 3), "loose mode adds a chip");
+    }
+
+    #[test]
     fn snapshot_lists_every_channel_of_every_unit() {
         let mut r = Rack::new(48000);
         r.configure(vec![def(0, &[("chip", "nes"), ("voice", "pulse")]), def(1, &[("chip", "nes"), ("voice", "tri")])]);
@@ -757,9 +780,9 @@ mod tests {
         r.note_on(1, 45, 90, &[]);
         r.note_off(0, 64);
         r.snapshot_into(&mut v);
-        assert_eq!(v.len(), 8, "two NES units, four channels each");
+        assert_eq!(v.len(), 10, "two NES units, five channels each");
         assert!(v.iter().all(|i| i.chip == "nes"));
-        assert_eq!(v.iter().map(|i| i.unit).collect::<Vec<_>>(), vec![0, 0, 0, 0, 1, 1, 1, 1]);
+        assert_eq!(v.iter().map(|i| i.unit).collect::<Vec<_>>(), vec![0, 0, 0, 0, 0, 1, 1, 1, 1, 1]);
         assert_eq!(v[2].kind, VoiceKind::Triangle);
         let n = v[0].note.unwrap();
         assert_eq!((n.inst, n.key, n.vel, n.gate), (0, 60, 100, true));
@@ -767,7 +790,8 @@ mod tests {
         assert_eq!(v[1].note.map(|n| (n.key, n.gate)), Some((64, false)), "released, still ringing");
         assert_eq!(v[2].note.map(|n| n.key), Some(45));
         assert!(v[3].note.is_none(), "noise channel empty");
-        assert_eq!(v[4].note.map(|n| n.key), Some(67));
+        assert_eq!(v[4].kind, VoiceKind::Dpcm);
+        assert_eq!(v[5].note.map(|n| n.key), Some(67));
         let cap = v.capacity();
         r.snapshot_into(&mut v);
         assert_eq!(v.capacity(), cap, "buffer reused");

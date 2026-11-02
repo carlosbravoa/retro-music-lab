@@ -152,6 +152,24 @@ stereo, any rate; stereo is mixed to mono):
 
 A missing or unreadable file is a checker warning; that voice is silent.
 
+**NES DMC.** On `chip=nes`, `voice=dpcm` plays a sample on the console's
+fifth channel as 1-bit delta modulation (encoded at load, as the hardware
+would play it), `voice=pcm` as 7-bit direct PCM at the WAV's own rate:
+
+```
+## INSTRUMENT 4  "dmc kit"  chip=nes voice=dpcm kit=sample Kick="kick.wav" Snare="snare.wav" Snare_rate=13
+## INSTRUMENT 5  "bass"     chip=nes voice=dpcm sample="bass.wav" root=C3 rate=9 loop=1
+## INSTRUMENT 6  "voice"    chip=nes voice=pcm sample="hey.wav"
+```
+
+`rate=0..15` is the hardware rate (NTSC: 0 = 4.2 kHz … 15 = 33.1 kHz,
+default 15); in a kit `Kick_rate=` sets one key's rate. A pitched DPCM note
+plays at the table rate nearest to `rate` moved by the key against `root`,
+so leave headroom (rate 15 cannot go higher). DPCM has no volume: velocity
+and `env` only start and stop it; PCM follows velocity. With `strict: 1` the
+DMC is one voice, so DMC notes cut each other; otherwise extra chips are
+added as for the other channels.
+
 ## Note lines
 
 ```

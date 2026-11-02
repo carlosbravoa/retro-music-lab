@@ -70,7 +70,8 @@ chipsmith song.mid --save song.score               # MIDI -> .score (GM tracks)
   overlapping notes steal each other. The classic chiptune way to a chord is
   `arp=0,4,7` on one note, or separate tracks; use that when the song must
   fit the real chip.
-- **Voice budget is optional.** A real NES has 2 pulse + 1 triangle + 1 noise,
+- **Voice budget is optional.** A real NES has 2 pulse + 1 triangle + 1 noise
+  (+ the DMC sample channel),
   a Game Boy 2 pulse + 1 wave + 1 noise, a C64 3 voices of any waveform, a
   POKEY 4 channels (a 16-bit `pair=1` instrument takes 2). By default Chipsmith
   adds another copy of the chip when a song needs more, and drums ring
@@ -97,7 +98,8 @@ chipsmith song.mid --save song.score               # MIDI -> .score (GM tracks)
   `transpose=+2` on the last chorus's SECTION line for the key change.
 - **Samples.** `## INSTRUMENT n "kick" sample="kick.wav" root=C4` plays a WAV
   (pitched from `root`, `loop=1` to sustain); `kit=sample Kick="k.wav"
-  Snare="s.wav"` is a drum kit of WAVs. Paths are relative to the score. Only
+  Snare="s.wav"` is a drum kit of WAVs; on NES add `chip=nes voice=dpcm` to
+  play them on the DMC channel as 1-bit DPCM. Paths are relative to the score. Only
   use files the user has; `--check` warns about missing ones. Details in
   `score-format-v2.md`, "Samples", and `chips.md`.
 - **Effects per note** when the chip supports them: `arp=0,3,7`, `slide=+2`

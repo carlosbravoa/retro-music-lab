@@ -690,7 +690,7 @@ mod tests {
         let mut buf = vec![0f32; 512];
         eng.render(&mut buf);
         let v = h.status.voices.lock().unwrap().clone();
-        assert_eq!(v.len(), 4);
+        assert_eq!(v.len(), 5, "an NES has five channels");
         assert_eq!(v[0].note.map(|n| (n.inst, n.key)), Some((3, 69)));
     }
 }

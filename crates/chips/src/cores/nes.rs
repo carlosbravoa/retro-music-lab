@@ -1,6 +1,9 @@
 //! NES / Famicom 2A03 APU core (clean-room, register-level) driven as a synth.
 //!
-//! Voices, in hardware order: pulse 1, pulse 2, triangle, noise. No DPCM yet.
+//! Voices, in hardware order: pulse 1, pulse 2, triangle, noise, DMC. The
+//! DMC (delta modulation channel) plays 1-bit DPCM at one of the 16 NTSC
+//! rates, or 7-bit direct PCM written at the sample's own rate (what games
+//! do with `$4011` writes).
 //! Everything is simulated in native CPU cycles (NTSC, 1,789,773 Hz) and
 //! box-averaged down to the output rate, so pitches are exactly what the
 //! 11-bit timers would produce on the real chip. Instead of stepping every
@@ -9,12 +12,15 @@
 //! per-sample cost small.
 
 use crate::core::{ChipCore, Decimator, VoiceKind, VoiceState};
+use crate::instrument::{SampleLoop, SampleSlot};
+use crate::sample::{dpcm_rate_hz, nearest_dpcm_rate, Sample, DPCM_PERIODS, DPCM_START};
+use std::sync::Arc;
 
 /// NTSC 2A03 CPU clock in Hz.
 pub const CPU_HZ: f64 = 1_789_773.0;
 
-const VOICES: [VoiceKind; 4] =
-    [VoiceKind::Pulse, VoiceKind::Pulse, VoiceKind::Triangle, VoiceKind::Noise];
+const VOICES: [VoiceKind; 5] =
+    [VoiceKind::Pulse, VoiceKind::Pulse, VoiceKind::Triangle, VoiceKind::Noise, VoiceKind::Dpcm];
 
 /// Duty sequences, MSB first: step `i` reads bit `7 - i`.
 /// 12.5% `01000000`, 25% `01100000`, 50% `01111000`, 75% `10011111`.
@@ -179,12 +185,113 @@ impl NoiseCh {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DmcMode {
+    Off,
+    Dpcm,
+    Pcm,
+}
+
+/// The DMC. Its 7-bit output level is held when it stops (as on the
+/// console); the core's DC blocker takes the offset out.
+struct DmcCh {
+    mode: DmcMode,
+    /// Output level 0..127.
+    level: u8,
+    /// CPU cycles to the next bit (DPCM) or the next sample (PCM).
+    next: u32,
+    /// DPCM: encoded bytes, the next bit index, the timer period, the rate
+    /// index the sample was encoded at, and whether it loops.
+    bytes: Option<Arc<[u8]>>,
+    bit: usize,
+    period: u32,
+    base_rate: u8,
+    looping: bool,
+    /// PCM: the sample, the frame index, CPU cycles per frame (fractional).
+    pcm: Option<Sample>,
+    pos: usize,
+    pcm_period: f64,
+    pcm_frac: f64,
+    pcm_loop: Option<(usize, usize)>,
+    /// PCM is written by software, so velocity can scale it.
+    vol: f32,
+    root_hz: f32,
+    /// The sample has ended (or there is none).
+    done: bool,
+}
+
+impl DmcCh {
+    fn new() -> Self {
+        DmcCh { mode: DmcMode::Off, level: 0, next: u32::MAX, bytes: None, bit: 0, period: 54, base_rate: 15, looping: false, pcm: None, pos: 0, pcm_period: 1.0, pcm_frac: 0.0, pcm_loop: None, vol: 1.0, root_hz: 261.63, done: true }
+    }
+
+    fn stop(&mut self) {
+        self.mode = DmcMode::Off;
+        self.next = u32::MAX;
+        self.done = true;
+    }
+
+    fn pcm_level(&self) -> u8 {
+        let x = self.pcm.as_ref().and_then(|s| s.data.get(self.pos).copied()).unwrap_or(0.0);
+        (x * self.vol * 63.5 + 64.0).clamp(0.0, 127.0) as u8
+    }
+
+    fn pcm_next(&mut self) -> u32 {
+        self.pcm_frac += self.pcm_period;
+        let n = self.pcm_frac.floor().max(1.0);
+        self.pcm_frac -= n;
+        n as u32
+    }
+
+    fn clock(&mut self) {
+        match self.mode {
+            DmcMode::Off => self.next = u32::MAX,
+            DmcMode::Dpcm => {
+                let Some(bytes) = &self.bytes else { return self.stop() };
+                if self.bit >= bytes.len() * 8 {
+                    if self.looping && !bytes.is_empty() {
+                        self.bit = 0;
+                    } else {
+                        return self.stop();
+                    }
+                }
+                if bytes[self.bit / 8] >> (self.bit % 8) & 1 == 1 {
+                    if self.level <= 125 {
+                        self.level += 2;
+                    }
+                } else if self.level >= 2 {
+                    self.level -= 2;
+                }
+                self.bit += 1;
+                self.next = self.period;
+            }
+            DmcMode::Pcm => {
+                let len = self.pcm.as_ref().map(|s| s.data.len()).unwrap_or(0);
+                self.pos += 1;
+                if let Some((a, b)) = self.pcm_loop {
+                    if self.pos >= b {
+                        self.pos = a;
+                    }
+                }
+                if self.pos >= len {
+                    return self.stop();
+                }
+                self.level = self.pcm_level();
+                self.next = self.pcm_next();
+            }
+        }
+    }
+}
+
 pub struct Nes {
     sample_rate: u32,
     dec: Decimator,
     pulse: [PulseCh; 2],
     tri: TriangleCh,
     noise: NoiseCh,
+    dmc: DmcCh,
+    /// Mixer scale (see `new`), for the DMC term computed on the fly.
+    scale: f32,
     /// Nonlinear pulse mixer, indexed by `p1 + p2` (0..30), pre-scaled.
     pulse_lut: [f32; 31],
     /// Nonlinear triangle/noise mixer, indexed by `tri * 16 + noise`, pre-scaled.
@@ -233,6 +340,8 @@ impl Nes {
             pulse: [PulseCh::new(); 2],
             tri: TriangleCh::new(),
             noise: NoiseCh::new(),
+            dmc: DmcCh::new(),
+            scale: scale as f32,
             pulse_lut,
             tnd_lut,
             noise_log_rate,
@@ -263,8 +372,15 @@ impl Nes {
     #[inline]
     fn level(&self) -> f32 {
         let p = (self.pulse[0].out() + self.pulse[1].out()) as usize;
-        let tn = (self.tri.out() as usize) * 16 + self.noise.out() as usize;
-        self.pulse_lut[p] + self.tnd_lut[tn]
+        let (t, n) = (self.tri.out(), self.noise.out());
+        let tnd = if self.dmc.level == 0 {
+            self.tnd_lut[t as usize * 16 + n as usize]
+        } else {
+            // tnd_out = 159.79 / (1 / (t / 8227 + n / 12241 + dmc / 22638) + 100)
+            let x = t as f32 / 8227.0 + n as f32 / 12241.0 + self.dmc.level as f32 / 22638.0;
+            159.79 / (1.0 / x + 100.0) * self.scale
+        };
+        self.pulse_lut[p] + tnd
     }
 }
 
@@ -322,11 +438,78 @@ impl ChipCore for Nes {
                     ch.next = ch.next.min(ch.period());
                 }
             }
+            4 => {
+                let ch = &mut self.dmc;
+                if Self::volume4(state) == 0 {
+                    if ch.mode != DmcMode::Off {
+                        ch.stop();
+                    }
+                    return;
+                }
+                ch.vol = state.volume.clamp(0.0, 1.0);
+                if state.freq_hz > 0.0 && ch.root_hz > 0.0 {
+                    let ratio = state.freq_hz / ch.root_hz;
+                    match ch.mode {
+                        // pitched DPCM: the nearest of the 16 hardware rates
+                        DmcMode::Dpcm => ch.period = DPCM_PERIODS[nearest_dpcm_rate(dpcm_rate_hz(ch.base_rate) * ratio) as usize] as u32,
+                        DmcMode::Pcm => {
+                            let rate = ch.pcm.as_ref().map(|s| s.rate).unwrap_or(8000) as f64;
+                            ch.pcm_period = CPU_HZ / (rate * ratio as f64).max(1.0);
+                        }
+                        DmcMode::Off => {}
+                    }
+                }
+            }
             _ => {}
         }
     }
 
-    fn set_param(&mut self, _voice: usize, _key: &str, _value: &str) {}
+    fn set_sample(&mut self, voice: usize, sample: Option<&SampleSlot>) {
+        if voice != 4 {
+            return;
+        }
+        let ch = &mut self.dmc;
+        ch.stop();
+        let Some(s) = sample else { return };
+        ch.root_hz = crate::key_to_hz(s.root as f32);
+        if let Some(bytes) = &s.dpcm {
+            // a `$4011` write sets the start level, then the bits play
+            ch.bytes = Some(bytes.clone());
+            ch.bit = 0;
+            ch.base_rate = s.rate.min(15);
+            ch.period = DPCM_PERIODS[ch.base_rate as usize] as u32;
+            ch.looping = s.looping != SampleLoop::Off;
+            ch.level = DPCM_START;
+            ch.mode = DmcMode::Dpcm;
+            ch.next = ch.period;
+            ch.done = false;
+        } else if let Some(d) = s.data.as_ref().filter(|d| !d.data.is_empty()) {
+            ch.pcm = Some(d.clone());
+            ch.pos = 0;
+            ch.pcm_loop = if s.looping == SampleLoop::Off { None } else { s.looping.frames(d.data.len()) };
+            ch.pcm_period = CPU_HZ / d.rate.max(1) as f64;
+            ch.pcm_frac = 0.0;
+            ch.mode = DmcMode::Pcm;
+            ch.level = ch.pcm_level();
+            ch.next = ch.pcm_next();
+            ch.done = false;
+        }
+    }
+
+    fn voice_done(&self, voice: usize) -> bool {
+        voice == 4 && self.dmc.done
+    }
+
+    /// `dmc=1` (chip-wide, set when a song has a DPCM instrument): the DMC
+    /// rests at the level its samples start from, so the first hit does not
+    /// thump. The DC blocker moves with it, so the change itself is silent.
+    fn set_param(&mut self, voice: usize, key: &str, value: &str) {
+        if voice == usize::MAX && key == "dmc" && value == "1" && self.dmc.level == 0 && self.dmc.mode == DmcMode::Off {
+            let before = self.level();
+            self.dmc.level = DPCM_START;
+            self.dc_x += self.level() - before;
+        }
+    }
 
     fn reset(&mut self) {
         self.pulse = [PulseCh::new(); 2];
@@ -335,6 +518,8 @@ impl ChipCore for Nes {
         let step = self.tri.step;
         self.tri = TriangleCh { step, ..TriangleCh::new() };
         self.noise = NoiseCh::new();
+        // the DMC holds its level, like the triangle
+        self.dmc.stop();
         self.dec = Decimator::new(CPU_HZ, self.sample_rate.max(1));
     }
 
@@ -352,7 +537,8 @@ impl ChipCore for Nes {
                     .min(self.pulse[0].next)
                     .min(self.pulse[1].next)
                     .min(self.tri.next)
-                    .min(self.noise.next);
+                    .min(self.noise.next)
+                    .min(self.dmc.next);
                 acc += self.level() * d as f32;
                 remaining -= d;
 
@@ -369,6 +555,12 @@ impl ChipCore for Nes {
                 self.noise.next -= d;
                 if self.noise.next == 0 {
                     self.noise.clock();
+                }
+                if self.dmc.mode != DmcMode::Off {
+                    self.dmc.next -= d;
+                    if self.dmc.next == 0 {
+                        self.dmc.clock();
+                    }
                 }
             }
             let x = acc / n as f32;
@@ -592,5 +784,57 @@ mod tests {
         nes.render_add(&mut buf);
         let dt = t0.elapsed();
         assert!(dt.as_millis() < 150, "render took {dt:?}");
+    }
+
+    fn dpcm_slot(seconds: f32, rate: u8, pcm: bool) -> SampleSlot {
+        let sr = 22050;
+        let data: Vec<f32> = (0..(seconds * sr as f32) as usize).map(|i| 0.7 * (i as f32 * 440.0 * std::f32::consts::TAU / sr as f32).sin()).collect();
+        let mut s = SampleSlot::new("t.wav");
+        s.data = Some(Sample::new(data, sr));
+        s.rate = rate;
+        if !pcm {
+            s.encode_dpcm();
+        }
+        s
+    }
+
+    #[test]
+    fn dmc_plays_dpcm_then_holds_and_reports_done() {
+        let mut nes = Nes::new(SR);
+        assert_eq!(nes.voices()[4], VoiceKind::Dpcm);
+        nes.set_param(usize::MAX, "dmc", "1");
+        let quiet = render_mono(&mut nes, 0.05);
+        assert!(quiet.iter().all(|v| v.abs() < 1e-3), "resting at the start level is silent");
+        nes.set_sample(4, Some(&dpcm_slot(0.1, 15, false)));
+        nes.set_voice(4, &state(crate::key_to_hz(60.0), 1.0, 0, true));
+        assert!(!nes.voice_done(4));
+        let y = render_mono(&mut nes, 0.08);
+        let rms = (y.iter().map(|v| v * v).sum::<f32>() / y.len() as f32).sqrt();
+        assert!(rms > 0.02, "it sounds: {rms}");
+        // 440 Hz survives the 1-bit coding
+        let hz = rising_crossings(&y[400..]) as f32 / ((y.len() - 400) as f32 / SR as f32);
+        assert!((hz - 440.0).abs() < 25.0, "{hz} Hz");
+        render_mono(&mut nes, 0.1);
+        assert!(nes.voice_done(4), "the one-shot ended");
+    }
+
+    #[test]
+    fn pitched_dpcm_picks_the_nearest_rate_and_pcm_plays_at_its_own_rate() {
+        let mut nes = Nes::new(SR);
+        nes.set_sample(4, Some(&dpcm_slot(0.5, 7, false)));
+        nes.set_voice(4, &state(crate::key_to_hz(72.0), 1.0, 0, true));
+        // rate 7 (~8.4 kHz) an octave up is ~16.7 kHz: index 12 (16.9 kHz)
+        assert_eq!(nes.dmc.period, DPCM_PERIODS[12] as u32);
+        // PCM: a frame every CPU / 22050 cycles at the root
+        let mut nes = Nes::new(SR);
+        nes.set_sample(4, Some(&dpcm_slot(0.2, 15, true)));
+        nes.set_voice(4, &state(crate::key_to_hz(60.0), 1.0, 0, true));
+        assert!(nes.dmc.mode == DmcMode::Pcm);
+        let y = render_mono(&mut nes, 0.1);
+        let hz = rising_crossings(&y[400..]) as f32 / ((y.len() - 400) as f32 / SR as f32);
+        assert!((hz - 440.0).abs() < 15.0, "{hz} Hz");
+        // a note-off (volume 0) stops it
+        nes.set_voice(4, &state(0.0, 0.0, 0, false));
+        assert!(nes.voice_done(4));
     }
 }

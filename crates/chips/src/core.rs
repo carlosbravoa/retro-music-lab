@@ -21,6 +21,9 @@ pub enum VoiceKind {
     /// Sampler voice: plays a WAV at a speed set by `freq_hz` against the
     /// sample's root pitch.
     Sample,
+    /// NES delta-modulation channel: 1-bit DPCM at one of 16 hardware rates,
+    /// or 7-bit direct PCM (`timbre` 0 = DPCM, 1 = PCM).
+    Dpcm,
 }
 
 /// What the instrument layer asks of a voice. Cores quantize to their real

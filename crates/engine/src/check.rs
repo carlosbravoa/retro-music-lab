@@ -92,7 +92,7 @@ impl Report {
 fn chip_voices(chip: &str) -> &'static [VoiceKind] {
     use VoiceKind::*;
     match chip {
-        "nes" => &[Pulse, Pulse, Triangle, Noise],
+        "nes" => &[Pulse, Pulse, Triangle, Noise, Dpcm],
         "gameboy" => &[Pulse, Pulse, Wave, Noise],
         "c64" => &[Sid, Sid, Sid],
         "atari" => &[Pokey, Pokey, Pokey, Pokey],
@@ -116,7 +116,7 @@ const KNOWN_CHIPS: [&str; 5] = ["nes", "gameboy", "c64", "atari", "sampler"];
 fn known_keys(chip: &str) -> &'static [&'static str] {
     const COMMON: &[&str] = &["chip", "voice", "poly", "env", "vib", "arp", "arpspeed", "dutyseq", "dutyspeed", "transpose", "detune", "hz", "pitch", "gain", "kit", "timbre", "pan"];
     match chip {
-        "nes" => &["chip", "voice", "poly", "env", "vib", "arp", "arpspeed", "dutyseq", "dutyspeed", "transpose", "detune", "hz", "pitch", "gain", "kit", "timbre", "pan", "duty"],
+        "nes" => &["chip", "voice", "poly", "env", "vib", "arp", "arpspeed", "dutyseq", "dutyspeed", "transpose", "detune", "hz", "pitch", "gain", "kit", "timbre", "pan", "duty", "sample", "root", "loop", "rate"],
         "gameboy" => &["chip", "voice", "poly", "env", "vib", "arp", "arpspeed", "dutyseq", "dutyspeed", "transpose", "detune", "hz", "pitch", "gain", "kit", "timbre", "pan", "duty", "wave"],
         "c64" => &["chip", "voice", "poly", "env", "vib", "arp", "arpspeed", "dutyseq", "dutyspeed", "transpose", "detune", "hz", "pitch", "gain", "kit", "timbre", "pan", "wave", "pw", "pulse_width", "adsr", "filter", "fmode", "cutoff", "res", "sync", "ring", "vol"],
         "atari" => &["chip", "voice", "poly", "env", "vib", "arp", "arpspeed", "dutyseq", "dutyspeed", "transpose", "detune", "hz", "pitch", "gain", "kit", "timbre", "pan", "dist", "clock", "pair", "poly9"],
@@ -212,12 +212,22 @@ pub fn check(song: &Song) -> Report {
             }
             let keys = known_keys(chip);
             let sample_kit = inst.get("kit") == Some("sample");
+            let dmc = chip == "nes" && matches!(inst.get("voice"), Some("dpcm") | Some("pcm"));
+            if dmc && !inst.uses_samples() {
+                r.push(Level::Warning, format!("{label}: voice={} needs sample=\"file.wav\" or kit=sample with drum keys; it is silent", inst.get("voice").unwrap_or("")));
+            }
+            if chip == "nes" && !dmc && inst.uses_samples() {
+                r.push(Level::Warning, format!("{label}: samples play only on the DMC channel; add voice=dpcm (or voice=pcm)"));
+            }
             if chip == "sampler" && !inst.uses_samples() {
                 r.push(Level::Warning, format!("{label}: a sampler needs sample=\"file.wav\" or kit=sample with drum keys (Kick=\"kick.wav\"); it is silent"));
             }
             for (k, v) in &inst.params {
-                if sample_kit && score::model::sample_kit_key(k).is_some() {
-                    continue; // a kit sound's file
+                if sample_kit && (score::model::sample_kit_key(k).is_some() || chips::instrument::kit_rate_key(k).is_some()) {
+                    if chips::instrument::kit_rate_key(k).is_some() && v.parse::<u8>().map(|r| r > 15).unwrap_or(true) {
+                        r.push(Level::Error, format!("{label}: {k} '{v}' must be a DPCM rate 0..15"));
+                    }
+                    continue; // a kit sound's file or DPCM rate
                 }
                 if !keys.contains(&k.as_str()) {
                     r.push(Level::Warning, format!("{label}: '{k}' is not a {chip} parameter and will be ignored"));
@@ -225,7 +235,7 @@ pub fn check(song: &Song) -> Report {
                 match k.as_str() {
                     "voice" => {
                         let ok = match chip {
-                            "nes" => matches!(v.as_str(), "pulse" | "square" | "tri" | "triangle" | "noise"),
+                            "nes" => matches!(v.as_str(), "pulse" | "square" | "tri" | "triangle" | "noise" | "dpcm" | "pcm"),
                             "gameboy" => matches!(v.as_str(), "pulse" | "square" | "wave" | "noise"),
                             _ => true,
                         };
@@ -272,10 +282,15 @@ pub fn check(song: &Song) -> Report {
                         }
                     }
                     "kit" if v == "sample" => {
-                        if chip != "sampler" {
-                            r.push(Level::Error, format!("{label}: kit=sample is for sample instruments; drop chip={chip_raw}"));
+                        if chip != "sampler" && !dmc {
+                            r.push(Level::Error, format!("{label}: kit=sample is for sample instruments (no chip=) or the NES DMC (chip=nes voice=dpcm); drop chip={chip_raw}"));
                         } else if inst.sample_refs().is_empty() {
                             r.push(Level::Warning, format!("{label}: kit=sample maps no drum key; add Kick=\"kick.wav\" Snare=\"snare.wav\" ..."));
+                        }
+                    }
+                    "rate" => {
+                        if v.parse::<u8>().map(|r| r > 15).unwrap_or(true) {
+                            r.push(Level::Error, format!("{label}: rate '{v}' must be a DPCM rate 0..15 (15 = 33.1 kHz, 0 = 4.2 kHz)"));
                         }
                     }
                     "loop" => {
@@ -664,6 +679,19 @@ mod tests {
         assert_eq!(missing.len(), 3, "{}", r.to_text());
         assert_eq!(missing[1].instrument, Some(1));
         assert!(missing[1].text.contains("(Kick)"));
+    }
+
+    #[test]
+    fn dpcm_instruments_are_checked_and_use_the_fifth_channel() {
+        let text = "# SCORE v2\ntempo: 120 bpm\nstrict: 1\n\n## INSTRUMENT 0 \"dmc\" chip=nes voice=dpcm kit=sample Kick=k.wav Snare=s.wav Snare_rate=12\n## INSTRUMENT 1 \"bad\" chip=nes voice=dpcm sample=a.wav rate=16\n## INSTRUMENT 2 \"pulse\" chip=nes sample=a.wav\n## INSTRUMENT 3 \"bass\" chip=nes voice=tri\n## TRACK 0 \"Drums\" channel=9 program=0 instrument=0\n001:01.00 Kick 1 v100\n001:01.00 Snare 1 v100\n## TRACK 1 \"Bass\" channel=1 program=0 instrument=3\n001:01.00 C3 1 v100\n";
+        let r = check(&score::parse_score(text).unwrap());
+        let t = r.to_text();
+        assert_eq!(r.errors(), 1, "rate=16: {t}");
+        assert!(t.contains("rate '16'"), "{t}");
+        assert!(t.contains("only on the DMC channel"), "{t}");
+        assert!(!t.contains("not a nes parameter"), "{t}");
+        // a kit on the one DMC channel cuts itself, and does not take the triangle
+        assert!(!t.contains("needs 2 chips"), "{t}");
     }
 
     #[test]

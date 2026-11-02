@@ -26,6 +26,7 @@ pub fn channel_name(chip: &str, voice: u8, kind: VoiceKind) -> String {
             (_, VoiceKind::Triangle) => "Triangle".into(),
             (_, VoiceKind::Wave) => "Wave".into(),
             (_, VoiceKind::Noise) => "Noise".into(),
+            (_, VoiceKind::Dpcm) => "DPCM".into(),
             _ => format!("Ch {}", voice + 1),
         },
         "c64" => format!("Voice {}", voice + 1),

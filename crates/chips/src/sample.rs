@@ -1,5 +1,6 @@
-//! Sample data for the sampler unit: a small WAV reader (PCM 8/16/24/32-bit
-//! and float, any channel count mixed to mono) and a cache keyed by path.
+//! Sample data for the sampler unit and the NES DPCM channel: a small WAV
+//! reader (PCM 8/16/24/32-bit and float, any channel count mixed to mono),
+//! a cache keyed by path, and the 2A03 delta-modulation encoder.
 //!
 //! Everything here runs on the main thread (song load, import). The audio
 //! thread only ever sees the finished [`Sample`], shared as an `Arc<[f32]>`.
@@ -170,6 +171,86 @@ impl SampleBank {
     }
 }
 
+/// NTSC 2A03 DPCM timer periods in CPU cycles, rate index 0..15.
+pub const DPCM_PERIODS: [u16; 16] = [428, 380, 340, 320, 286, 254, 226, 214, 190, 160, 142, 128, 106, 84, 72, 54];
+
+/// Output bit rate of DPCM rate index `rate` (0..15) in Hz: 4181.7 .. 33143.9.
+pub fn dpcm_rate_hz(rate: u8) -> f32 {
+    (crate::cores::nes::CPU_HZ / DPCM_PERIODS[(rate & 15) as usize] as f64) as f32
+}
+
+/// The DPCM rate index whose bit rate is nearest to `hz` (in pitch terms).
+pub fn nearest_dpcm_rate(hz: f32) -> u8 {
+    let lf = hz.max(1.0).ln();
+    (0..16u8).min_by(|a, b| (dpcm_rate_hz(*a).ln() - lf).abs().total_cmp(&(dpcm_rate_hz(*b).ln() - lf).abs())).unwrap_or(15)
+}
+
+/// Level the DPCM counter is set to before a sample plays (a `$4011` write).
+pub const DPCM_START: u8 = 64;
+
+/// Encode mono `data` (already at the DPCM bit rate) the way the hardware
+/// will decode it: one bit per output step, 1 moves the 7-bit counter up by
+/// 2 and 0 down by 2, clamped to 0..127. Greedy: each bit moves towards the
+/// target. Bits are packed LSB first, padded to a hardware length (16n + 1
+/// bytes) with alternating bits that hold the last level.
+pub fn encode_dpcm(data: &[f32]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(data.len() / 8 + 17);
+    let mut level = DPCM_START as i32;
+    let mut byte = 0u8;
+    let mut nbit = 0;
+    for &x in data {
+        let target = (x.clamp(-1.0, 1.0) * 63.5 + 64.0) as i32;
+        let up = target > level;
+        if up {
+            if level <= 125 {
+                level += 2;
+            }
+            byte |= 1 << nbit;
+        } else if level >= 2 {
+            level -= 2;
+        }
+        nbit += 1;
+        if nbit == 8 {
+            out.push(byte);
+            byte = 0;
+            nbit = 0;
+        }
+    }
+    if nbit > 0 {
+        // finish the byte alternating, so the level does not drift
+        for b in nbit..8 {
+            if (b - nbit) % 2 == 0 {
+                byte |= 1 << b;
+            }
+        }
+        out.push(byte);
+    }
+    while out.len() % 16 != 1 {
+        out.push(0x55);
+    }
+    out
+}
+
+/// Decode DPCM bytes to the 7-bit levels the counter goes through.
+pub fn decode_dpcm(bytes: &[u8]) -> Vec<u8> {
+    let mut level = DPCM_START as i32;
+    let mut out = Vec::with_capacity(bytes.len() * 8);
+    for &b in bytes {
+        for bit in 0..8 {
+            if b >> bit & 1 == 1 {
+                if level <= 125 {
+                    level += 2;
+                }
+            } else if level >= 2 {
+                level -= 2;
+            }
+            out.push(level as u8);
+        }
+    }
+    out
+}
+
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -262,5 +343,35 @@ mod tests {
         let y = resample(&x, 44100, 48000);
         assert_eq!(y.len(), 480);
         assert!((y[240] - x[(240.0 * 44100.0 / 48000.0) as usize]).abs() < 0.1);
+    }
+
+    #[test]
+    fn dpcm_round_trip_tracks_the_signal_within_a_step() {
+        // a slow sine the delta coder can follow (slope below 2 levels per step)
+        let rate = dpcm_rate_hz(15);
+        let x: Vec<f32> = (0..4000).map(|i| 0.6 * (i as f32 * 220.0 * std::f32::consts::TAU / rate).sin()).collect();
+        let bytes = encode_dpcm(&x);
+        assert_eq!(bytes.len() % 16, 1, "hardware sample length");
+        let levels = decode_dpcm(&bytes);
+        assert!(levels.len() >= x.len());
+        for (i, (&l, &v)) in levels.iter().zip(&x).enumerate().skip(64) {
+            let target = v * 63.5 + 64.0;
+            assert!((l as f32 - target).abs() <= 3.0, "step {i}: level {l} vs target {target}");
+        }
+        // the padding holds the last level
+        let last = levels[x.len() - 1] as i32;
+        assert!(levels[x.len()..].iter().all(|&l| (l as i32 - last).abs() <= 2));
+    }
+
+    #[test]
+    fn dpcm_rate_table_is_the_ntsc_one() {
+        assert!((dpcm_rate_hz(0) - 4181.7).abs() < 0.1);
+        assert!((dpcm_rate_hz(15) - 33143.9).abs() < 0.1);
+        for r in 0..15 {
+            assert!(dpcm_rate_hz(r) < dpcm_rate_hz(r + 1));
+        }
+        assert_eq!(nearest_dpcm_rate(33000.0), 15);
+        assert_eq!(nearest_dpcm_rate(4000.0), 0);
+        assert_eq!(nearest_dpcm_rate(dpcm_rate_hz(9)), 9);
     }
 }

@@ -144,7 +144,7 @@ mod tests {
     use super::*;
 
     fn slot(data: Vec<f32>, rate: u32, looping: SampleLoop) -> SampleSlot {
-        SampleSlot { path: "t.wav".into(), data: Some(Sample::new(data, rate)), root: 60, looping, gain: 1.0 }
+        SampleSlot { path: "t.wav".into(), data: Some(Sample::new(data, rate)), root: 60, looping, gain: 1.0, rate: 15, dpcm: None }
     }
 
     fn on(s: &mut Sampler, key: f32) {
