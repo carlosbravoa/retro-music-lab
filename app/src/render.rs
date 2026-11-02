@@ -27,7 +27,8 @@ pub fn render_song_with(song: &Song, seconds: Option<f64>, progress: Option<&Ato
     let doc = engine::Document::new(song.clone(), score.map(Path::to_path_buf));
     handle.send(Command::SetSong(doc.playable()));
     handle.send(Command::Play);
-    let secs = seconds.unwrap_or_else(|| song.duration_seconds() + 1.0);
+    // repeated sections play written out, so the length comes from the played song
+    let secs = seconds.unwrap_or_else(|| engine::arrange::played_song(song).duration_seconds() + 1.0);
     let frames = (secs * SAMPLE_RATE as f64) as usize;
     let mut out = vec![0f32; frames * 2];
     let chunks = out.len().div_ceil(1024).max(1);
