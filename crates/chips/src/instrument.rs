@@ -121,8 +121,9 @@ impl SampleLoop {
 /// One WAV an instrument plays, as written in the score and as loaded.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SampleSlot {
-    /// The path as written (`sample=` or a kit key's value).
-    pub path: String,
+    /// The path as written (`sample=` or a kit key's value). Shared, so the
+    /// rack's per-note copies of a kit sound do not allocate.
+    pub path: std::sync::Arc<str>,
     /// The decoded file; None until loaded, or when it is missing (the voice
     /// is then silent).
     pub data: Option<Sample>,
@@ -139,7 +140,7 @@ pub struct SampleSlot {
 
 impl SampleSlot {
     pub fn new(path: &str) -> SampleSlot {
-        SampleSlot { path: path.to_string(), data: None, root: 60, looping: SampleLoop::Off, gain: 1.0, rate: 15, dpcm: None }
+        SampleSlot { path: path.into(), data: None, root: 60, looping: SampleLoop::Off, gain: 1.0, rate: 15, dpcm: None }
     }
 
     /// Encode the loaded data for the NES DPCM channel at `rate`.
@@ -355,7 +356,7 @@ impl InstrumentDef {
             }
             match k.as_str() {
                 "chip" | "voice" | "poly" | "root" | "loop" | "rate" => {}
-                "sample" => def.sample = Some(SampleSlot { path: v.clone(), ..slot.clone() }),
+                "sample" => def.sample = Some(SampleSlot { path: v.as_str().into(), ..slot.clone() }),
                 "gain" if chip == "sampler" => slot.gain = v.parse::<f32>().map(|g| (g / 100.0).clamp(0.0, 4.0)).unwrap_or(1.0),
                 "duty" | "wave" | "dist" | "timbre" => {
                     if let Some(t) = parse_timbre(&chip, kind, v) {
@@ -406,7 +407,7 @@ impl InstrumentDef {
                 // each sound plays at its own speed: its pitch is its root
                 let hz = crate::key_to_hz(slot.root as f32);
                 let rate = params.iter().find(|(rk, _)| kit_rate_key(rk) == Some(key)).and_then(|(_, r)| r.parse::<u8>().ok()).map(|r| r.min(15)).unwrap_or(slot.rate);
-                let sample = Some(SampleSlot { path: v.clone(), looping: SampleLoop::Off, rate, ..slot.clone() });
+                let sample = Some(SampleSlot { path: v.as_str().into(), looping: SampleLoop::Off, rate, ..slot.clone() });
                 let env = if get("env").is_some() { def.env.clone() } else { Envelope { attack: 0.0, decay: 0.0, sustain: 1.0, release: 0.02, hardware: false } };
                 sounds.retain(|(sk, _)| *sk != key);
                 sounds.push((key, KitSound { kind, timbre: def.timbre, hz, hz_end: hz, sweep_frames: 1, env, pulse_width: 0.5, params: Vec::new(), sample }));

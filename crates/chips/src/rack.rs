@@ -28,7 +28,8 @@ const IDLE_TICKS: u32 = 2;
 pub struct Rack {
     sample_rate: u32,
     units: Vec<Unit>,
-    defs: HashMap<u32, InstrumentDef>,
+    /// Shared so a note-on takes a reference count, not a copy.
+    defs: HashMap<u32, std::sync::Arc<InstrumentDef>>,
     pub max_units: usize,
     /// Hardware-accurate mode: kit hits of the same voice kind cut each other
     /// (same-tick hits resolved by `kit_priority`). Set `max_units` to 1 too.
@@ -88,7 +89,7 @@ impl Rack {
 
     /// Replace the instrument set. Units stay (and keep sounding notes).
     pub fn configure(&mut self, defs: Vec<InstrumentDef>) {
-        self.defs = defs.into_iter().map(|d| (d.id, d)).collect();
+        self.defs = defs.into_iter().map(|d| (d.id, std::sync::Arc::new(d))).collect();
         for u in &mut self.units {
             for d in self.defs.values().filter(|d| d.chip == u.chip) {
                 for (k, v) in &d.chip_params {
