@@ -246,3 +246,16 @@ fn pad_target_rule() {
     assert_eq!(target_track(PadTarget::Auto, PadSound::Drum(36), &melodic, Some(1)), 1);
     assert_eq!(target_track(PadTarget::Auto, PadSound::Empty, &song, None), 0);
 }
+
+#[test]
+fn touch_texts_point_at_the_pads_and_buttons() {
+    let tuts = tutorial::tutorials();
+    for (id, si) in [("first-beat", 1), ("first-beat", 7), ("melody", 1)] {
+        let t = tuts.iter().find(|t| t.id == id).unwrap();
+        assert!(si < t.steps.len());
+        let text = tutorial::touch_text(id, si).unwrap();
+        assert!(!text.contains("Ctrl+") && !text.contains("Space"), "{id} {si}: {text}");
+    }
+    assert!(tutorial::touch_text("first-beat", 1).unwrap().contains("pads"));
+    assert!(tutorial::touch_text("first-beat", 7).unwrap().contains("pad"));
+}

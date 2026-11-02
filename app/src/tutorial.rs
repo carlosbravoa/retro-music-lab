@@ -357,6 +357,32 @@ pub fn tutorials() -> Vec<Tutorial> {
     ]
 }
 
+/// A step's text on a touch screen, where it differs: the pads and the
+/// on-screen piano instead of the PC keyboard, buttons instead of shortcuts.
+pub fn touch_text(tutorial: &str, step: usize) -> Option<&'static str> {
+    Some(match (tutorial, step) {
+        ("first-beat", 1) => "In the Tracks list on the left, tap Drums. The selected track is the one you play and record into, and the Sound tab shows its kit. The pads above the piano play drums (Kick, Snare and the hats are on the bottom rows); the piano plays them too.",
+        ("first-beat", 2) => "Turn on Click in the transport bar, then tap ▶. The metronome ticks at the song tempo; drag the bpm box to change it. Tap ■ to stop.",
+        ("first-beat", 4) => "Turn on Loop and tap ▶. The four bars repeat so you can listen while you change things. Leave it looping if you like.",
+        ("first-beat", 5) => "Tap an empty spot in the roll to add a note on the grid: the row is the drum, the column the time. Add an open hi-hat (HiHatO) on the last eighth of bar 4. Drag a note to move it, drag its right edge to stretch it; long-press it for Delete.",
+        ("first-beat", 7) => "With Loop on, tap the red ●. After one bar of count-in, tap the closed hat pad on every eighth, with the Kick and Snare pads if you like; several fingers work at once. Every pass over the loop adds what you played. Tap ● again to stop.",
+        ("first-beat", 8) => "Tap File > Save and choose a name. Songs are .score files: plain text you can read, edit by hand or hand to a coding agent. That is a beat; next, record a melody over it.",
+        ("melody", 1) => "The strip at the bottom is a piano: tap keys to hear the lead sound, slide to glide, use several fingers for chords. ◀ ▶ at its ends move an octave.",
+        ("melody", 2) => "Turn on Scale in the transport bar. The song key is shown next to it; the pads' Scale bank plays only notes of that key. Chord goes further: one key plays a whole chord.",
+        ("melody", 3) => "Turn Loop off so the song can grow, tap ● and play a short melody on the piano after the count-in. Tap ● again to stop; the notes land in the Lead track.",
+        _ => return None,
+    })
+}
+
+/// The text a step shows on this device.
+fn step_text(tutorial: &str, step: usize, s: &Step) -> &'static str {
+    if crate::platform::touch_first() {
+        touch_text(tutorial, step).unwrap_or(s.text)
+    } else {
+        s.text
+    }
+}
+
 // ----------------------------------------------------------------- driver
 
 impl App {
@@ -454,7 +480,7 @@ impl App {
                 ui.add_space(6.0);
                 ui.label(RichText::new(step.title).size(16.0).strong());
                 ui.add_space(4.0);
-                ui.label(RichText::new(step.text).color(theme::TEXT));
+                ui.label(RichText::new(step_text(t.id, si, step)).color(theme::TEXT));
                 if si + 1 == n {
                     // the last step: where to read more (opens the browser)
                     ui.add_space(4.0);
