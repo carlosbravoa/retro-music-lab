@@ -46,6 +46,9 @@ pub struct UiState {
     pub check_open: bool,
     /// Height of the Check song list as last drawn (the panel sizes to it).
     pub check_content_h: Option<f32>,
+    /// Widths of the transport bar's two groups as last drawn, to decide
+    /// between one row and two.
+    pub transport_w: [f32; 2],
     /// Pads edit mode: a tap or click on a pad opens its sound menu.
     pub pads_edit: bool,
     /// Pad held with the mouse.
@@ -64,6 +67,14 @@ pub struct UiState {
 #[cfg(not(target_os = "android"))]
 fn song_filter() -> rfd::FileDialog {
     rfd::FileDialog::new().add_filter("Chipsmith song / MIDI", &["score", "mid", "midi"]).add_filter("All files", &["*"])
+}
+
+/// Whether the transport bar takes two rows: always on touch screens, and
+/// whenever its two groups (widths as last drawn, 0 before the first frame)
+/// do not fit side by side in `avail` points.
+pub fn transport_two_rows(touch: bool, avail: f32, w1: f32, w2: f32, gap: f32) -> bool {
+    // the separator between the groups, and room for a short meter
+    touch || w1 + w2 + 3.0 * gap + 2.0 + 28.0 > avail
 }
 
 /// Menu label with its shortcut, which a touch screen has no use for.
@@ -670,125 +681,30 @@ impl App {
         // ---------------------------------------------------------- transport
         egui::TopBottomPanel::top("transport").show(ctx, |ui| {
             ui.add_space(2.0);
-            ui.horizontal_wrapped(|ui| {
-                let big = |t: &str| RichText::new(t).size(17.0);
-                if ui.add(egui::Button::new(big("◀◀")).min_size(Vec2::new(34.0, 30.0))).on_hover_text("To start (Home)").clicked() {
-                    self.seek_reveal(0);
-                }
-                let play = ui.add(egui::Button::new(big(if playing { "■" } else { "▶" })).min_size(Vec2::new(44.0, 30.0)).fill(if playing { theme::faint(ACCENT, 90) } else { theme::PANEL_2 }));
-                if play.on_hover_text("Play / stop (Space)").clicked() {
-                    self.toggle_play();
-                }
-                let rec = ui.add(egui::Button::new(RichText::new("●").size(17.0).color(if self.recording { Color32::WHITE } else { REC })).min_size(Vec2::new(34.0, 30.0)).fill(if self.recording { REC } else { theme::PANEL_2 }));
-                if rec.on_hover_text("Record the keyboard into the selected track after a 1-bar count-in (Ctrl+R). With Loop on, every pass adds notes").clicked() {
-                    self.toggle_record();
-                }
-                // one-tap undo / redo (the Edit menu is two taps away on a tablet)
-                let undo_tip = self.doc.undo_labels().next().map(|l| format!("Undo {l}")).unwrap_or_else(|| "Nothing to undo".to_string());
-                if ui.add_enabled(self.doc.can_undo(), egui::Button::new(big("↶")).min_size(Vec2::new(34.0, 30.0))).on_hover_text(undo_tip).on_disabled_hover_text("Nothing to undo").clicked() {
-                    self.undo_steps(1);
-                }
-                let redo_tip = self.doc.redo_labels().next().map(|l| format!("Redo {l}")).unwrap_or_else(|| "Nothing to redo".to_string());
-                if ui.add_enabled(self.doc.can_redo(), egui::Button::new(big("↷")).min_size(Vec2::new(34.0, 30.0))).on_hover_text(redo_tip).on_disabled_hover_text("Nothing to redo").clicked() {
-                    self.redo_steps(1);
-                }
-                let mut lp = self.looping;
-                if ui.add(egui::Button::selectable(lp, RichText::new("⟲ Loop")).min_size(Vec2::new(0.0, 30.0))).on_hover_text("Ctrl+L").clicked() {
-                    lp = !lp;
-                    self.looping = lp;
-                    self.apply_loop();
-                }
-                let mut met = self.metronome;
-                if ui.add(egui::Button::selectable(met, "Click").min_size(Vec2::new(0.0, 30.0))).on_hover_text("Metronome (Ctrl+M)").clicked() {
-                    met = !met;
-                    self.metronome = met;
-                    self.handle.send(Command::SetMetronome(met));
-                }
-                ui.separator();
-                // time display
-                let (bar, beat) = self.doc.song().bar_beat(pos);
-                let countin = self.handle.status.countin.load(Ordering::Relaxed);
-                let time = if countin > 0 { format!("count {}", (countin as f64 / score::PPQ as f64).ceil() as u32) } else { format!("{bar:03}:{beat:05.2}") };
-                let (r, p) = ui.allocate_painter(Vec2::new(118.0, 30.0), Sense::hover());
-                p.rect_filled(r.rect, CornerRadius::same(5), theme::BG);
-                p.text(r.rect.center(), egui::Align2::CENTER_CENTER, time, egui::FontId::monospace(18.0), if countin > 0 { ACCENT } else { theme::TEXT });
-                // inside a repeated section: which pass (the bar shown is the written one)
-                let passes = repeats.passes(pos);
-                if passes > 1 && countin == 0 {
-                    ui.label(RichText::new(format!("{}/{passes}", pass + 1)).monospace().color(TEXT_DIM)).on_hover_text("Pass of the repeated section (the bar shown is the written bar)");
-                }
-                // tempo
-                let mut bpm = self.doc.song().initial_bpm();
-                let r = ui.add(egui::DragValue::new(&mut bpm).range(20.0..=400.0).speed(0.5).suffix(" bpm").max_decimals(1));
-                if r.changed() {
-                    self.doc.edit_coalesced("tempo", |s| s.tempos[0].bpm = bpm);
-                }
-                // time signature
-                let ts = self.doc.song().time_sig;
-                let mut pick: Option<(u8, u8)> = None;
-                egui::ComboBox::from_id_salt("tsig").selected_text(format!("{}/{}", ts.num, ts.den)).width(60.0).show_ui(ui, |ui| {
-                    for (n, d) in [(4, 4), (3, 4), (2, 4), (6, 8), (5, 4), (7, 8), (12, 8)] {
-                        if ui.selectable_label(ts.num == n && ts.den == d, format!("{n}/{d}")).clicked() {
-                            pick = Some((n, d));
-                        }
-                    }
+            // One row when it fits (the desktop at 1280 wide); otherwise, and
+            // always on touch screens, two deliberate rows: transport and
+            // position, then the input tools and views. Each row still wraps
+            // as a last resort, so nothing is ever clipped.
+            let gap = ui.spacing().item_spacing.x;
+            let [w1, w2] = self.uist.transport_w;
+            let two_rows = transport_two_rows(crate::platform::touch_first(), ui.available_width(), w1, w2, gap);
+            if two_rows {
+                let r1 = ui.horizontal_wrapped(|ui| ui.scope(|ui| self.transport_row(ui, playing, pos, pass, &repeats)).response.rect.width()).inner;
+                let r2 = ui.horizontal_wrapped(|ui| {
+                    let w = ui.scope(|ui| self.tools_row(ui)).response.rect.width();
+                    self.transport_meter(ui);
+                    w
                 });
-                if let Some((n, d)) = pick {
-                    self.doc.edit("time signature", |s| s.time_sig = score::TimeSig { num: n, den: d });
-                }
-                // key
-                let song_key = self.doc.song().key.clone().unwrap_or_default();
-                let mut key_text = song_key.clone();
-                let r = ui.add(egui::TextEdit::singleline(&mut key_text).desired_width(78.0).hint_text("key: A minor"));
-                if r.lost_focus() && key_text != song_key {
-                    let k = key_text.trim().to_string();
-                    self.doc.edit("set key", |s| s.key = if k.is_empty() { None } else { Some(k) });
-                }
-                ui.separator();
-                egui::ComboBox::from_id_salt("quant").selected_text(format!("Grid {}", self.quant.label())).show_ui(ui, |ui| {
-                    for (q, l) in Quant::CHOICES {
-                        ui.selectable_value(&mut self.quant, q, l);
-                    }
+                self.uist.transport_w = [r1, r2.inner];
+            } else {
+                ui.horizontal(|ui| {
+                    let r1 = ui.scope(|ui| self.transport_row(ui, playing, pos, pass, &repeats)).response.rect.width();
+                    ui.separator();
+                    let r2 = ui.scope(|ui| self.tools_row(ui)).response.rect.width();
+                    self.uist.transport_w = [r1, r2];
+                    self.transport_meter(ui);
                 });
-                ui.toggle_value(&mut self.step_record, "Step").on_hover_text("Ctrl+E: while stopped, keys write notes at the playhead and advance by the grid");
-                if self.step_record && ui.button("Rest").on_hover_text("Enter: leave a rest, one grid step").clicked() {
-                    self.step_rest();
-                }
-                ui.toggle_value(&mut self.scale_lock, "Scale").on_hover_text("Ctrl+K: keys snap to the song key");
-                ui.toggle_value(&mut self.chord_mode, "Chord").on_hover_text("Ctrl+H: one key plays a diatonic triad");
-                ui.separator();
-                let roll = self.view == View::Roll;
-                if ui.add(egui::Button::selectable(roll, "Roll")).clicked() {
-                    self.view = View::Roll;
-                }
-                if ui.add(egui::Button::selectable(!roll, "Grid")).on_hover_text("Tab").clicked() {
-                    self.view = View::Grid;
-                    self.grid.scroll_to_cursor = true;
-                }
-                if ui.add(egui::Button::selectable(self.roll.follow_pref, "Follow")).on_hover_text("Scroll the roll with the playhead").clicked() {
-                    self.roll.follow_pref = !self.roll.follow_pref;
-                    self.roll.follow = self.roll.follow_pref;
-                }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    // peak meter
-                    let peak = self.handle.status.peak.load(Ordering::Relaxed) as f32 / 1000.0;
-                    // takes what the bar leaves (at 1280 wide the undo buttons
-                    // use most of the room it had), so it never overlaps Follow
-                    let rec_w = if self.recording { 34.0 } else { 0.0 };
-                    // (left out when even 20 points are not there)
-                    let meter_w = (ui.available_width() - rec_w - 8.0).min(90.0);
-                    if meter_w >= 20.0 {
-                        let (r, p) = ui.allocate_painter(Vec2::new(meter_w, 10.0), Sense::hover());
-                        p.rect_filled(r.rect, CornerRadius::same(3), theme::BG);
-                        let w = r.rect.width() * peak.min(1.0);
-                        let c = if peak > 0.95 { REC } else if peak > 0.7 { ACCENT } else { theme::OK };
-                        p.rect_filled(Rect::from_min_size(r.rect.min, Vec2::new(w, r.rect.height())), CornerRadius::same(3), c);
-                    }
-                    if self.recording {
-                        ui.label(RichText::new("REC").color(REC).strong());
-                    }
-                });
-            });
+            }
             ui.add_space(2.0);
         });
 
@@ -1722,6 +1638,136 @@ impl App {
             });
             self.uist.about = open;
         }
+    }
+
+    /// Transport bar, first group: ◀◀ ▶ ● ↶ ↷ Loop Click, the position,
+    /// tempo, time signature and key.
+    fn transport_row(&mut self, ui: &mut egui::Ui, playing: bool, pos: Tick, pass: u32, repeats: &engine::arrange::RepeatMap) {
+        let big = |t: &str| RichText::new(t).size(17.0);
+        if ui.add(egui::Button::new(big("◀◀")).min_size(Vec2::new(34.0, 30.0))).on_hover_text("To start (Home)").clicked() {
+            self.seek_reveal(0);
+        }
+        let play = ui.add(egui::Button::new(big(if playing { "■" } else { "▶" })).min_size(Vec2::new(44.0, 30.0)).fill(if playing { theme::faint(ACCENT, 90) } else { theme::PANEL_2 }));
+        if play.on_hover_text("Play / stop (Space)").clicked() {
+            self.toggle_play();
+        }
+        let rec = ui.add(egui::Button::new(RichText::new("●").size(17.0).color(if self.recording { Color32::WHITE } else { REC })).min_size(Vec2::new(34.0, 30.0)).fill(if self.recording { REC } else { theme::PANEL_2 }));
+        if rec.on_hover_text("Record the keyboard into the selected track after a 1-bar count-in (Ctrl+R). With Loop on, every pass adds notes").clicked() {
+            self.toggle_record();
+        }
+        // one-tap undo / redo (the Edit menu is two taps away on a tablet)
+        let undo_tip = self.doc.undo_labels().next().map(|l| format!("Undo {l}")).unwrap_or_else(|| "Nothing to undo".to_string());
+        if ui.add_enabled(self.doc.can_undo(), egui::Button::new(big("↶")).min_size(Vec2::new(34.0, 30.0))).on_hover_text(undo_tip).on_disabled_hover_text("Nothing to undo").clicked() {
+            self.undo_steps(1);
+        }
+        let redo_tip = self.doc.redo_labels().next().map(|l| format!("Redo {l}")).unwrap_or_else(|| "Nothing to redo".to_string());
+        if ui.add_enabled(self.doc.can_redo(), egui::Button::new(big("↷")).min_size(Vec2::new(34.0, 30.0))).on_hover_text(redo_tip).on_disabled_hover_text("Nothing to redo").clicked() {
+            self.redo_steps(1);
+        }
+        let mut lp = self.looping;
+        if ui.add(egui::Button::selectable(lp, RichText::new("⟲ Loop")).min_size(Vec2::new(0.0, 30.0))).on_hover_text("Ctrl+L").clicked() {
+            lp = !lp;
+            self.looping = lp;
+            self.apply_loop();
+        }
+        let mut met = self.metronome;
+        if ui.add(egui::Button::selectable(met, "Click").min_size(Vec2::new(0.0, 30.0))).on_hover_text("Metronome (Ctrl+M)").clicked() {
+            met = !met;
+            self.metronome = met;
+            self.handle.send(Command::SetMetronome(met));
+        }
+        ui.separator();
+        // time display
+        let (bar, beat) = self.doc.song().bar_beat(pos);
+        let countin = self.handle.status.countin.load(Ordering::Relaxed);
+        let time = if countin > 0 { format!("count {}", (countin as f64 / score::PPQ as f64).ceil() as u32) } else { format!("{bar:03}:{beat:05.2}") };
+        let (r, p) = ui.allocate_painter(Vec2::new(118.0, 30.0), Sense::hover());
+        p.rect_filled(r.rect, CornerRadius::same(5), theme::BG);
+        p.text(r.rect.center(), egui::Align2::CENTER_CENTER, time, egui::FontId::monospace(18.0), if countin > 0 { ACCENT } else { theme::TEXT });
+        // inside a repeated section: which pass (the bar shown is the written one)
+        let passes = repeats.passes(pos);
+        if passes > 1 && countin == 0 {
+            ui.label(RichText::new(format!("{}/{passes}", pass + 1)).monospace().color(TEXT_DIM)).on_hover_text("Pass of the repeated section (the bar shown is the written bar)");
+        }
+        // tempo
+        let mut bpm = self.doc.song().initial_bpm();
+        let r = ui.add(egui::DragValue::new(&mut bpm).range(20.0..=400.0).speed(0.5).suffix(" bpm").max_decimals(1));
+        if r.changed() {
+            self.doc.edit_coalesced("tempo", |s| s.tempos[0].bpm = bpm);
+        }
+        // time signature
+        let ts = self.doc.song().time_sig;
+        let mut pick: Option<(u8, u8)> = None;
+        egui::ComboBox::from_id_salt("tsig").selected_text(format!("{}/{}", ts.num, ts.den)).width(60.0).show_ui(ui, |ui| {
+            for (n, d) in [(4, 4), (3, 4), (2, 4), (6, 8), (5, 4), (7, 8), (12, 8)] {
+                if ui.selectable_label(ts.num == n && ts.den == d, format!("{n}/{d}")).clicked() {
+                    pick = Some((n, d));
+                }
+            }
+        });
+        if let Some((n, d)) = pick {
+            self.doc.edit("time signature", |s| s.time_sig = score::TimeSig { num: n, den: d });
+        }
+        // key
+        let song_key = self.doc.song().key.clone().unwrap_or_default();
+        let mut key_text = song_key.clone();
+        let r = ui.add(egui::TextEdit::singleline(&mut key_text).desired_width(78.0).hint_text("key: A minor"));
+        if r.lost_focus() && key_text != song_key {
+            let k = key_text.trim().to_string();
+            self.doc.edit("set key", |s| s.key = if k.is_empty() { None } else { Some(k) });
+        }
+    }
+
+    /// Transport bar, second group: grid, step entry, scale and chord, the
+    /// view toggles and Follow.
+    fn tools_row(&mut self, ui: &mut egui::Ui) {
+        egui::ComboBox::from_id_salt("quant").selected_text(format!("Grid {}", self.quant.label())).show_ui(ui, |ui| {
+            for (q, l) in Quant::CHOICES {
+                ui.selectable_value(&mut self.quant, q, l);
+            }
+        });
+        ui.toggle_value(&mut self.step_record, "Step").on_hover_text("Ctrl+E: while stopped, keys write notes at the playhead and advance by the grid");
+        if self.step_record && ui.button("Rest").on_hover_text("Enter: leave a rest, one grid step").clicked() {
+            self.step_rest();
+        }
+        ui.toggle_value(&mut self.scale_lock, "Scale").on_hover_text("Ctrl+K: keys snap to the song key");
+        ui.toggle_value(&mut self.chord_mode, "Chord").on_hover_text("Ctrl+H: one key plays a diatonic triad");
+        ui.separator();
+        let roll = self.view == View::Roll;
+        if ui.add(egui::Button::selectable(roll, "Roll")).clicked() {
+            self.view = View::Roll;
+        }
+        if ui.add(egui::Button::selectable(!roll, "Grid")).on_hover_text("Tab").clicked() {
+            self.view = View::Grid;
+            self.grid.scroll_to_cursor = true;
+        }
+        if ui.add(egui::Button::selectable(self.roll.follow_pref, "Follow")).on_hover_text("Scroll the roll with the playhead").clicked() {
+            self.roll.follow_pref = !self.roll.follow_pref;
+            self.roll.follow = self.roll.follow_pref;
+        }
+    }
+
+    /// The peak meter (and REC) at the right end of the transport bar.
+    fn transport_meter(&mut self, ui: &mut egui::Ui) {
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            // peak meter
+            let peak = self.handle.status.peak.load(Ordering::Relaxed) as f32 / 1000.0;
+            // takes what the bar leaves (at 1280 wide the undo buttons
+            // use most of the room it had), so it never overlaps Follow
+            let rec_w = if self.recording { 34.0 } else { 0.0 };
+            // (left out when even 20 points are not there)
+            let meter_w = (ui.available_width() - rec_w - 8.0).min(90.0);
+            if meter_w >= 20.0 {
+                let (r, p) = ui.allocate_painter(Vec2::new(meter_w, 10.0), Sense::hover());
+                p.rect_filled(r.rect, CornerRadius::same(3), theme::BG);
+                let w = r.rect.width() * peak.min(1.0);
+                let c = if peak > 0.95 { REC } else if peak > 0.7 { ACCENT } else { theme::OK };
+                p.rect_filled(Rect::from_min_size(r.rect.min, Vec2::new(w, r.rect.height())), CornerRadius::same(3), c);
+            }
+            if self.recording {
+                ui.label(RichText::new("REC").color(REC).strong());
+            }
+        });
     }
 
     fn template_dialog(&mut self, ctx: &egui::Context) {

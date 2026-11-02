@@ -313,3 +313,13 @@ fn every_tutorial_links_to_a_manual_section_and_the_manual_images_exist() {
         }
     }
 }
+
+#[test]
+fn the_transport_takes_two_rows_on_touch_or_when_one_does_not_fit() {
+    use crate::ui::transport_two_rows;
+    // measured at 1280 wide: about 700 + 450 points of controls
+    assert!(!transport_two_rows(false, 1264.0, 700.0, 450.0, 8.0), "the desktop keeps one row");
+    assert!(transport_two_rows(false, 1040.0, 700.0, 450.0, 8.0), "too narrow: two rows");
+    assert!(transport_two_rows(true, 4000.0, 700.0, 450.0, 8.0), "touch: always two rows");
+    assert!(!transport_two_rows(false, 1264.0, 0.0, 0.0, 8.0), "before the first frame: one row");
+}
