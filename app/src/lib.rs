@@ -2228,6 +2228,8 @@ pub fn run() -> Result<()> {
         }
         egui_state.input.time = Some(start.elapsed().as_secs_f64());
         let t0 = Instant::now();
+        // free what the audio thread handed back (old songs) on this thread
+        app.handle.reclaim();
         egui_ctx.begin_pass(egui_state.input.take());
         app.ui(&egui_ctx);
         let FullOutput { platform_output, textures_delta, shapes, pixels_per_point, viewport_output, .. } = egui_ctx.end_pass();

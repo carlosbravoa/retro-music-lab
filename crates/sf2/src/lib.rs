@@ -50,6 +50,9 @@ pub fn load_soundfont(path: &Path) -> Result<Arc<SoundFont>> {
     Ok(Arc::new(sf))
 }
 
+/// Frames `GmSynth::render_add` renders per call into its scratch buffers.
+const CHUNK: usize = 1024;
+
 pub struct GmSynth {
     synth: Synthesizer,
     pub sample_rate: u32,
@@ -64,7 +67,9 @@ impl GmSynth {
         settings.enable_reverb_and_chorus = false;
         settings.maximum_polyphony = 96;
         let synth = Synthesizer::new(sf, &settings).map_err(|e| anyhow::anyhow!("synth: {e}"))?;
-        Ok(GmSynth { synth, sample_rate, path: path.to_path_buf(), left: Vec::new(), right: Vec::new() })
+        // scratch for one render call, sized here: `render_add` works in
+        // chunks of this size and never grows it (the audio thread calls it)
+        Ok(GmSynth { synth, sample_rate, path: path.to_path_buf(), left: vec![0.0; CHUNK], right: vec![0.0; CHUNK] })
     }
 
     pub fn note_on(&mut self, channel: u8, key: u8, vel: u8) {
@@ -95,15 +100,13 @@ impl GmSynth {
 
     /// Mix `frames` stereo frames into `out` (interleaved L/R, added, not replaced).
     pub fn render_add(&mut self, out: &mut [f32]) {
-        let frames = out.len() / 2;
-        if self.left.len() < frames {
-            self.left.resize(frames, 0.0);
-            self.right.resize(frames, 0.0);
-        }
-        self.synth.render(&mut self.left[..frames], &mut self.right[..frames]);
-        for i in 0..frames {
-            out[2 * i] += self.left[i];
-            out[2 * i + 1] += self.right[i];
+        for block in out.chunks_mut(CHUNK * 2) {
+            let frames = block.len() / 2;
+            self.synth.render(&mut self.left[..frames], &mut self.right[..frames]);
+            for i in 0..frames {
+                block[2 * i] += self.left[i];
+                block[2 * i + 1] += self.right[i];
+            }
         }
     }
 }

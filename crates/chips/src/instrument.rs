@@ -432,7 +432,7 @@ impl InstrumentDef {
         for slot in self.sample_slots_mut() {
             slot.data = load(&slot.path);
             if dpcm {
-                slot.encode_dpcm();
+                slot.dpcm = slot.data.as_ref().map(|d| crate::sample::dpcm_cached(d, slot.rate));
             }
         }
     }
@@ -554,7 +554,9 @@ impl Default for EnvState {
 /// Per-note overrides from the `.score` effects column.
 #[derive(Debug, Clone, Default)]
 pub struct NoteEffects {
-    pub arp: Option<Vec<i8>>,
+    /// Arpeggio steps and how many are used (at most 16; a fixed array so a
+    /// note-on on the audio thread does not allocate).
+    pub arp: Option<([i8; 16], u8)>,
     pub slide_semis: Option<f32>,
     pub timbre: Option<u8>,
     pub vib: Option<Vibrato>,
@@ -566,7 +568,15 @@ impl NoteEffects {
         let mut e = NoteEffects::default();
         for (k, v) in effects {
             match k.as_str() {
-                "arp" => e.arp = Some(v.split(',').filter_map(|x| x.trim().parse().ok()).collect()),
+                "arp" => {
+                    let mut steps = [0i8; 16];
+                    let mut n = 0u8;
+                    for x in v.split(',').filter_map(|x| x.trim().parse().ok()).take(16) {
+                        steps[n as usize] = x;
+                        n += 1;
+                    }
+                    e.arp = Some((steps, n));
+                }
                 "slide" => e.slide_semis = v.trim_start_matches('+').parse().ok(),
                 "duty" | "wave" | "dist" | "timbre" => e.timbre = parse_timbre(chip, kind, v),
                 "vib" => e.vib = Vibrato::parse(v),
@@ -591,7 +601,9 @@ pub struct ActiveNote {
     /// The first frame, pushed at note-on, has not been rendered yet.
     pub fresh: bool,
     pub effects: NoteEffects,
-    pub kit_sound: Option<KitSound>,
+    /// A kit hit: the sound is the instrument's kit sound for `key`, looked
+    /// up each frame (a note-on copies nothing).
+    pub kit: bool,
     /// Last state computed by [`ActiveNote::frame`], before the live controls.
     pub state: VoiceState,
     /// Song track the note came from (`u16::MAX`: none), for the live
@@ -602,7 +614,7 @@ pub struct ActiveNote {
 impl ActiveNote {
     /// Compute the voice state for the current frame, then advance.
     pub fn frame(&mut self, def: &InstrumentDef) -> VoiceState {
-        let sound = self.kit_sound.as_ref();
+        let sound = self.kit_sound(def);
         let env = sound.map(|s| &s.env).unwrap_or(&def.env);
         let level = self.env.step(env, self.gate);
         let t = self.frame as f32 / FRAME_HZ;
@@ -616,7 +628,10 @@ impl ActiveNote {
             fx
         } else {
             let mut semis = self.key as f32 + def.transpose as f32 + def.detune_cents / 100.0;
-            let arp = self.effects.arp.as_ref().unwrap_or(&def.arp);
+            let arp: &[i8] = match &self.effects.arp {
+                Some((steps, n)) => &steps[..*n as usize],
+                None => &def.arp,
+            };
             if !arp.is_empty() {
                 let step = (self.frame / def.arp_speed.max(1) as u32) as usize % arp.len();
                 semis += arp[step] as f32;
@@ -660,6 +675,15 @@ impl ActiveNote {
         }
         self.frame += 1;
         self.state
+    }
+
+    /// The kit sound this note plays (None for a melodic note).
+    pub fn kit_sound<'a>(&self, def: &'a InstrumentDef) -> Option<&'a KitSound> {
+        if self.kit {
+            def.kit.as_ref().and_then(|k| k.sound(self.key))
+        } else {
+            None
+        }
     }
 
     pub fn finished(&self) -> bool {

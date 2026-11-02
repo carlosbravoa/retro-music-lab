@@ -99,10 +99,12 @@ pub struct Pokey {
     pair34: bool,
     /// AUDCTL bit 7: the 17-bit poly is shortened to 9 bits.
     poly9: bool,
-    poly4: Vec<u8>,
-    poly5: Vec<u8>,
-    poly9t: Vec<u8>,
-    poly17: Vec<u8>,
+    /// The LFSR tables, built once and shared by every POKEY (the 17-bit one
+    /// is 128 KB; the rack keeps 16 spare units).
+    poly4: &'static [u8],
+    poly5: &'static [u8],
+    poly9t: &'static [u8],
+    poly17: &'static [u8],
     idx4: u32,
     idx5: u32,
     /// Index into `poly17` or `poly9t`, whichever is selected.
@@ -124,6 +126,14 @@ fn poly_table(bits: u32, tap: u32) -> Vec<u8> {
     }
     debug_assert_eq!(s, 1, "x^{bits} + x^{tap} + 1 is not primitive");
     t
+}
+
+type Tables = (Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>);
+
+/// The 4-, 5-, 9- and 17-bit poly tables, built on first use.
+fn tables() -> &'static Tables {
+    static T: std::sync::OnceLock<Tables> = std::sync::OnceLock::new();
+    T.get_or_init(|| (poly_table(4, 3), poly_table(5, 3), poly_table(9, 5), poly_table(17, 12)))
 }
 
 /// AUDF (8- or 16-bit) whose output is closest to `freq` Hz on `base`.
@@ -161,10 +171,10 @@ impl Pokey {
             pair12: false,
             pair34: false,
             poly9: false,
-            poly4: poly_table(4, 3),
-            poly5: poly_table(5, 3),
-            poly9t: poly_table(9, 5),
-            poly17: poly_table(17, 12),
+            poly4: &tables().0,
+            poly5: &tables().1,
+            poly9t: &tables().2,
+            poly17: &tables().3,
             idx4: 0,
             idx5: 0,
             idx17: 0,
@@ -440,10 +450,10 @@ mod tests {
     fn poly_tables_have_full_period_and_balance() {
         let p = Pokey::new(48_000);
         for (t, len) in [
-            (&p.poly4, POLY4_LEN),
-            (&p.poly5, POLY5_LEN),
-            (&p.poly9t, POLY9_LEN),
-            (&p.poly17, POLY17_LEN),
+            (p.poly4, POLY4_LEN),
+            (p.poly5, POLY5_LEN),
+            (p.poly9t, POLY9_LEN),
+            (p.poly17, POLY17_LEN),
         ] {
             assert_eq!(t.len() as u32, len);
             let ones: u32 = t.iter().map(|&b| b as u32).sum();

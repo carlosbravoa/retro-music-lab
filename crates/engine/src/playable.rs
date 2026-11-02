@@ -67,6 +67,9 @@ pub struct Playable {
     /// The song's chip and sampler instruments, parsed and with their
     /// samples loaded, ready for the rack (nothing is read on the audio thread).
     pub defs: Vec<InstrumentDef>,
+    /// The same instruments as the rack's map, built here so a song swap on
+    /// the audio thread is a pointer swap.
+    pub rack_defs: Arc<chips::rack::DefMap>,
 }
 
 impl Playable {
@@ -81,7 +84,7 @@ impl Playable {
         // repeated sections play written out (see `arrange::RepeatMap`): the
         // playable, and so the transport's ticks, are in played time
         let song = if song.sections.iter().any(|s| s.repeat > 1) { Arc::new(crate::arrange::played_song(&song)) } else { song };
-        let defs = song
+        let defs: Vec<InstrumentDef> = song
             .instruments
             .iter()
             .filter_map(|i| {
@@ -109,7 +112,8 @@ impl Playable {
         events.sort_by_key(|e| (e.tick, matches!(e.kind, EventKind::NoteOn { .. })));
         let end_tick = song.end_tick();
         let volume = (0..song.tracks.len()).map(|ti| song.automation_points(ti, "volume").to_vec()).collect();
-        Playable { song, events, routes, end_tick, volume, defs }
+        let rack_defs = Arc::new(chips::rack::def_map(defs.clone()));
+        Playable { song, events, routes, end_tick, volume, defs, rack_defs }
     }
 
     /// Track `track`'s volume automation at `tick` as a gain factor (1.0

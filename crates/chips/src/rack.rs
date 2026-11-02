@@ -8,9 +8,10 @@ use crate::core::{ChipCore, VoiceKind, VoiceState};
 use crate::cores::new_core;
 use crate::instrument::{ActiveNote, EnvState, InstrumentDef, NoteEffects, FRAME_HZ};
 use std::collections::HashMap;
+use std::sync::Arc;
 
 struct Unit {
-    chip: String,
+    chip: &'static str,
     core: Box<dyn ChipCore>,
     slots: Vec<Option<ActiveNote>>,
     /// Voice reserved as the second half of a 16-bit POKEY pair.
@@ -25,11 +26,26 @@ struct Unit {
 /// voice state to take effect, one more for the decimator to flush.
 const IDLE_TICKS: u32 = 2;
 
+/// The instrument set the rack plays, by id. Built on the main thread (in
+/// the engine's `Playable`) and swapped in whole.
+pub type DefMap = HashMap<u32, Arc<InstrumentDef>>;
+
+/// Chips the rack can spawn, by canonical name.
+const POOL_CHIPS: [&str; 5] = ["nes", "gameboy", "c64", "atari", "sampler"];
+
+/// Units of each chip the rack may run at once (the escape hatch's cap).
+pub const MAX_UNITS: usize = 16;
+
 pub struct Rack {
     sample_rate: u32,
     units: Vec<Unit>,
-    /// Shared so a note-on takes a reference count, not a copy.
-    defs: HashMap<u32, std::sync::Arc<InstrumentDef>>,
+    /// Spare units, built with the rack (on the main thread) so that adding a
+    /// chip while playing only moves one out of here: the audio thread never
+    /// builds a core.
+    pool: Vec<Unit>,
+    /// Shared so a note-on takes a reference count, not a copy, and a song
+    /// swap is a pointer swap.
+    defs: Arc<DefMap>,
     pub max_units: usize,
     /// Hardware-accurate mode: kit hits of the same voice kind cut each other
     /// (same-tick hits resolved by `kit_priority`). Set `max_units` to 1 too.
@@ -141,12 +157,23 @@ const LIMIT_RELEASE_S: f32 = 0.2;
 
 impl Rack {
     pub fn new(sample_rate: u32) -> Self {
-        Rack { sample_rate, units: Vec::new(), defs: HashMap::new(), max_units: 16, accurate: false, frame_acc: 0.0, age: 0, silent: VoiceState::default(), mix: Vec::new(), dc: [(0.0, 0.0); 2], limit: true, env: 0.0, env_release: (-1.0 / (LIMIT_RELEASE_S * sample_rate.max(1) as f32)).exp(), live: vec![LiveCtl::default(); LIVE_TRACKS], bend_range: 2.0 }
+        let pool: Vec<Unit> = POOL_CHIPS.iter().flat_map(|c| (0..MAX_UNITS).filter_map(move |_| Unit::new(c, sample_rate))).collect();
+        let spf = (sample_rate as f64 / FRAME_HZ as f64).ceil() as usize + 1;
+        Rack { sample_rate, units: Vec::with_capacity(pool.len()), pool, defs: Arc::new(HashMap::new()), max_units: 16, accurate: false, frame_acc: 0.0, age: 0, silent: VoiceState::default(), mix: vec![0.0; spf * 2], dc: [(0.0, 0.0); 2], limit: true, env: 0.0, env_release: (-1.0 / (LIMIT_RELEASE_S * sample_rate.max(1) as f32)).exp(), live: vec![LiveCtl::default(); LIVE_TRACKS], bend_range: 2.0 }
     }
 
     /// Replace the instrument set. Units stay (and keep sounding notes).
+    /// Builds the map: for offline use; the engine swaps in a prebuilt one
+    /// with [`Rack::set_defs`].
     pub fn configure(&mut self, defs: Vec<InstrumentDef>) {
-        self.defs = defs.into_iter().map(|d| (d.id, std::sync::Arc::new(d))).collect();
+        self.set_defs(Arc::new(def_map(defs)));
+    }
+
+    /// Swap in an instrument set built elsewhere and return the old one.
+    /// Allocation-free: the caller keeps the old map alive (the engine's
+    /// previous `Playable` holds it) so it is not freed here either.
+    pub fn set_defs(&mut self, defs: Arc<DefMap>) -> Arc<DefMap> {
+        let old = std::mem::replace(&mut self.defs, defs);
         for u in &mut self.units {
             for d in self.defs.values().filter(|d| d.chip == u.chip) {
                 for (k, v) in &d.chip_params {
@@ -154,21 +181,32 @@ impl Rack {
                 }
             }
         }
+        old
     }
 
     /// Fill `out` with one entry per channel of every unit, units in the
-    /// order they were spawned. Reuses the buffer: nothing is allocated once
-    /// it has grown to the number of channels (call from the audio thread).
+    /// order they were spawned. Never grows the buffer: channels past its
+    /// capacity are left out (reserve [`Rack::max_channels`] on the main
+    /// thread), so the audio thread can call it.
     pub fn snapshot_into(&self, out: &mut Vec<VoiceInfo>) {
         out.clear();
         for (ui, u) in self.units.iter().enumerate() {
-            let chip = crate::presets::CHIPS.iter().chain(["sampler"].iter()).find(|c| **c == u.chip).copied().unwrap_or("?");
+            let chip = u.chip;
             let unit = self.units[..ui].iter().filter(|o| o.chip == u.chip).count() as u8;
             for (v, slot) in u.slots.iter().enumerate() {
                 let note = slot.as_ref().map(|n| VoiceNote { inst: n.inst, key: n.key, vel: n.vel, gate: n.gate, volume: (n.state.volume.clamp(0.0, 1.0) * 15.0).round() as u8 });
+                if out.len() == out.capacity() {
+                    return;
+                }
                 out.push(VoiceInfo { chip, unit, voice: v as u8, kind: u.core.voices()[v], note });
             }
         }
+    }
+
+    /// Channels of every unit the rack could ever run (the capacity
+    /// [`Rack::snapshot_into`] needs to never leave one out).
+    pub fn max_channels(&self) -> usize {
+        self.units.iter().chain(self.pool.iter()).map(|u| u.slots.len()).sum()
     }
 
     /// Gain the limiter applies right now (1.0 when the mix is below full scale).
@@ -198,19 +236,22 @@ impl Rack {
         Some(self.units[ui].core.as_mut())
     }
 
+    /// Add a unit of `chip`, taken from the pool (no allocation).
     fn spawn_unit(&mut self, chip: &str) -> Option<usize> {
         // a sampler is not hardware: it may always grow to 16 units
-        let max = if chip == "sampler" { self.max_units.max(16) } else { self.max_units };
+        let max = if chip == "sampler" { self.max_units.max(MAX_UNITS) } else { self.max_units };
         if self.unit_count(chip) >= max {
             return None;
         }
-        let core = new_core(chip, self.sample_rate)?;
-        let n = core.voices().len();
-        let mut unit = Unit { chip: chip.to_string(), core, slots: (0..n).map(|_| None).collect(), partner_of: vec![None; n], idle_ticks: 0 };
+        let i = self.pool.iter().position(|u| u.chip == chip)?;
+        let mut unit = self.pool.swap_remove(i);
         for d in self.defs.values().filter(|d| d.chip == chip) {
             for (k, v) in &d.chip_params {
                 unit.core.set_param(usize::MAX, k, v);
             }
+        }
+        if self.units.len() == self.units.capacity() {
+            return None; // cannot happen: capacity is the whole pool
         }
         self.units.push(unit);
         Some(self.units.len() - 1)
@@ -290,7 +331,7 @@ impl Rack {
         for u in &mut self.units {
             for (v, s) in u.slots.iter().enumerate() {
                 if let Some(n) = s.as_ref().filter(|n| n.track == track) {
-                    u.core.set_voice(v, &ctl.apply(&n.state, range, n.frame, n.kit_sound.is_some()));
+                    u.core.set_voice(v, &ctl.apply(&n.state, range, n.frame, n.kit));
                 }
             }
         }
@@ -348,7 +389,7 @@ impl Rack {
                 self.free(ui, v);
             }
         }
-        let kit_sound = def.kit.as_ref().and_then(|k| k.sound(key)).cloned();
+        let kit_sound = def.kit.as_ref().and_then(|k| k.sound(key));
         if def.kit.is_some() && kit_sound.is_none() {
             return; // unmapped drum key
         }
@@ -371,7 +412,7 @@ impl Rack {
             for (ui, u) in self.units.iter().enumerate() {
                 for (vi, s) in u.slots.iter().enumerate() {
                     if let Some(n) = s {
-                        if n.inst == inst && n.kit_sound.as_ref().map(|k| k.kind) == Some(kind) {
+                        if n.inst == inst && n.kit_sound(&def).map(|k| k.kind) == Some(kind) {
                             hit = Some((ui, vi));
                         }
                     }
@@ -395,7 +436,7 @@ impl Rack {
         for (k, val) in &def.voice_params {
             unit.core.set_param(v, k, val);
         }
-        if let Some(s) = &kit_sound {
+        if let Some(s) = kit_sound {
             for (k, val) in &s.params {
                 unit.core.set_param(v, k, val);
             }
@@ -408,11 +449,11 @@ impl Rack {
         }
         self.age += 1;
         let effects = NoteEffects::parse(&def.chip, kind, effects);
-        let mut note = ActiveNote { inst, key, vel, gate: true, env: EnvState::new(), frame: 0, age: self.age, fresh: true, effects, kit_sound, state: VoiceState::default(), track };
+        let mut note = ActiveNote { inst, key, vel, gate: true, env: EnvState::new(), frame: 0, age: self.age, fresh: true, effects, kit: kit_sound.is_some(), state: VoiceState::default(), track };
         // push the first frame immediately so short notes are never missed
         let st = note.frame(&def);
         let ctl = self.live.get(track as usize).copied().unwrap_or_default();
-        unit.core.set_voice(v, &ctl.apply(&st, self.bend_range, 0, note.kit_sound.is_some()));
+        unit.core.set_voice(v, &ctl.apply(&st, self.bend_range, 0, note.kit));
         unit.slots[v] = Some(note);
         unit.idle_ticks = 0;
     }
@@ -422,7 +463,7 @@ impl Rack {
             for s in u.slots.iter_mut().flatten() {
                 if s.inst == inst && s.key == key && s.gate {
                     s.gate = false;
-                    if s.kit_sound.is_some() {
+                    if s.kit {
                         // drums ring out fully
                         s.gate = true;
                     }
@@ -476,7 +517,7 @@ impl Rack {
                         let frame = n.frame;
                         let st = n.frame(def);
                         let ctl = live.get(n.track as usize).copied().unwrap_or_default();
-                        u.core.set_voice(v, &ctl.apply(&st, range, frame, n.kit_sound.is_some()));
+                        u.core.set_voice(v, &ctl.apply(&st, range, frame, n.kit));
                         // a sample that has played to its end frees the voice too
                         done = n.finished() || u.core.voice_done(v);
                     } else {
@@ -508,9 +549,8 @@ impl Rack {
                 self.frame_acc += spf;
             }
             let n = (self.frame_acc.ceil() as usize).min(total - done).max(1);
-            if self.mix.len() < n * 2 {
-                self.mix.resize(n * 2, 0.0);
-            }
+            // the mix holds one 60 Hz frame (sized in `new`); never grow it here
+            let n = n.min(self.mix.len() / 2);
             if self.units.iter().all(|u| u.idle_ticks > IDLE_TICKS) {
                 // nothing sounds: skip the emulation (the DC blockers have
                 // settled too, so there is nothing to add); the limiter
@@ -553,6 +593,20 @@ impl Rack {
             self.frame_acc -= n as f64;
         }
     }
+}
+
+impl Unit {
+    /// A fresh unit of `chip` (main thread: builds the core).
+    fn new(chip: &'static str, sample_rate: u32) -> Option<Unit> {
+        let core = new_core(chip, sample_rate)?;
+        let n = core.voices().len();
+        Some(Unit { chip, core, slots: (0..n).map(|_| None).collect(), partner_of: vec![None; n], idle_ticks: 0 })
+    }
+}
+
+/// The instrument map for [`Rack::set_defs`], built on the main thread.
+pub fn def_map(defs: Vec<InstrumentDef>) -> DefMap {
+    defs.into_iter().map(|d| (d.id, Arc::new(d))).collect()
 }
 
 /// Rank of a drum hit when two land on the same tick: hats give way to
@@ -799,7 +853,7 @@ mod tests {
         r.note_on(1, 60, 100, &[]);
         let y = render(&mut r, 2400);
         assert!(y.iter().any(|v| v.abs() > 0.1), "it sounds");
-        let mut snap = Vec::new();
+        let mut snap = Vec::with_capacity(r.max_channels());
         r.snapshot_into(&mut snap);
         assert_eq!(snap.len(), crate::cores::sampler::VOICES);
         assert_eq!(snap[0].chip, "sampler");
@@ -868,7 +922,7 @@ mod tests {
         };
         let r = mk(true);
         assert_eq!((r.unit_count("nes"), r.active_voices("nes")), (1, 2), "the second DPCM note steals the channel");
-        let mut snap = Vec::new();
+        let mut snap = Vec::with_capacity(r.max_channels());
         r.snapshot_into(&mut snap);
         assert_eq!(snap.len(), 5);
         assert_eq!(snap[4].kind, VoiceKind::Dpcm);

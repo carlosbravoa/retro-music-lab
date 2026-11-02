@@ -1,8 +1,29 @@
 //! Audio-thread side: transport, event scheduling, synth routing.
-//! Nothing here allocates or blocks on the hot path except swapping songs.
+//!
+//! # Invariants of the audio callback (`AudioEngine::render`)
+//!
+//! Proven by `tests/audio_thread.rs` (a counting allocator over 200 blocks
+//! of all four chips, a sampler, GM, live notes, controllers, extra chip
+//! units and a song swap; and a source check for blocking calls):
+//!
+//! - **It never allocates.** Everything it needs is built on the control
+//!   thread: the song's events, routes and instrument map in
+//!   [`Playable`] (`Playable::with_samples`), the spare chip units in
+//!   `Rack::new` (adding a chip moves one out of the pool), the status
+//!   buffers in [`create`]. Buffers it fills (`active`, `mutes`, the voice
+//!   snapshot, the scope, the rack's mix, the GM scratch) have a fixed
+//!   capacity and are never grown; what does not fit is left out.
+//! - **It never frees.** What it is done with (the previous song, the
+//!   rack's previous instrument map, a replaced MIDI ring) goes back through
+//!   the [`Trash`] ring and is dropped by [`EngineHandle::reclaim`] (called by
+//!   `send` and once per UI frame). Samples are kept alive by the app's
+//!   sample bank and DPCM bytes by `chips::sample::dpcm_cached`, so a voice
+//!   never holds the last reference to one.
+//! - **It never blocks.** Commands arrive through a wait-free ring; the
+//!   shared readings in [`Status`] are atomics or `try_lock`ed buffers (the
+//!   UI side may lock, the callback only tries).
 
 use crate::playable::{EventKind, Playable, RouteKind};
-use chips::instrument::InstrumentDef;
 use chips::Rack;
 use score::{Tick, PPQ};
 use sf2::GmSynth;
@@ -96,11 +117,32 @@ impl Status {
 
 pub struct EngineHandle {
     tx: rtrb::Producer<Command>,
+    /// What the audio thread hands back to be freed here.
+    trash: rtrb::Consumer<Trash>,
     pub status: Arc<Status>,
 }
 
+/// Heap objects the audio thread is done with. It never frees memory: it
+/// pushes them here and the control thread drops them (see
+/// [`EngineHandle::reclaim`]).
+pub enum Trash {
+    Song(Arc<Playable>),
+    Defs(Arc<chips::rack::DefMap>),
+    MidiOut(rtrb::Producer<MidiMsg>),
+    Gm(Box<GmSynth>),
+}
+
 impl EngineHandle {
+    /// Drop what the audio thread handed back (old songs, the old MIDI
+    /// ring...), here on the control thread. `send` calls it too.
+    pub fn reclaim(&mut self) {
+        while let Ok(t) = self.trash.pop() {
+            drop(t);
+        }
+    }
+
     pub fn send(&mut self, cmd: Command) {
+        self.reclaim();
         // The ring is sized generously; dropping on overflow beats blocking the UI.
         let _ = self.tx.push(cmd);
     }
@@ -130,6 +172,13 @@ pub struct Sequencer {
     loop_wraps: u32,
     free_run: bool,
 }
+
+/// Tracks the sequencer keeps a mute flag for (buffers are sized for this
+/// at creation so a song swap never grows them).
+pub const MAX_TRACKS: usize = 1024;
+
+/// Mono samples the oscilloscope buffer in [`Status::scope`] keeps.
+pub const SCOPE_LEN: usize = 2048;
 
 /// A tiny synthesized metronome click (decaying sine).
 #[derive(Default)]
@@ -167,17 +216,22 @@ impl Click {
 
 impl Sequencer {
     fn new(sample_rate: u32) -> Self {
-        Sequencer { playable: None, playing: false, pos: 0.0, next_event: 0, looping: None, mutes: Vec::new(), active: Vec::with_capacity(256), chan_prog: [255; 16], sample_rate: sample_rate as f64, metronome: false, countin: 0.0, countin_total: 0.0, last_click_beat: i64::MIN, click: Click::default(), loop_wraps: 0, free_run: false }
+        Sequencer { playable: None, playing: false, pos: 0.0, next_event: 0, looping: None, mutes: Vec::with_capacity(MAX_TRACKS), active: Vec::with_capacity(256), chan_prog: [255; 16], sample_rate: sample_rate as f64, metronome: false, countin: 0.0, countin_total: 0.0, last_click_beat: i64::MIN, click: Click::default(), loop_wraps: 0, free_run: false }
     }
 
-    fn set_song(&mut self, p: Arc<Playable>, synths: &mut Synths) {
+    /// Swap in a song. Returns what must be freed elsewhere: the previous
+    /// song, and the rack's previous instrument map.
+    fn set_song(&mut self, p: Arc<Playable>, synths: &mut Synths) -> (Option<Arc<Playable>>, Arc<chips::rack::DefMap>) {
         self.all_notes_off(synths);
-        let defs: Vec<InstrumentDef> = p.defs.clone();
         let accurate = score::is_strict(&p.song);
         synths.rack.accurate = accurate;
-        synths.rack.max_units = if accurate { 1 } else { 16 };
-        synths.rack.configure(defs);
-        self.mutes = p.routes.iter().map(|r| r.muted).collect();
+        synths.rack.max_units = if accurate { 1 } else { chips::rack::MAX_UNITS };
+        let old_defs = synths.rack.set_defs(p.rack_defs.clone());
+        // the mutes buffer was sized at creation; songs with more tracks than
+        // that never mute the extra ones (no allocation here)
+        self.mutes.clear();
+        let room = self.mutes.capacity();
+        self.mutes.extend(p.routes.iter().map(|r| r.muted).take(room));
         for r in &p.routes {
             match r.kind {
                 RouteKind::Gm => {
@@ -200,7 +254,7 @@ impl Sequencer {
             }
         }
         self.next_event = p.event_index_at(self.pos as Tick);
-        self.playable = Some(p);
+        (self.playable.replace(p), old_defs)
     }
 
     fn all_notes_off(&mut self, synths: &mut Synths) {
@@ -384,7 +438,9 @@ impl Sequencer {
 pub type MidiMsg = [u8; 3];
 
 pub struct Synths {
-    pub gm: Option<GmSynth>,
+    /// Boxed so the synth can arrive later through a command (the SoundFont
+    /// loads on a thread) as a pointer move.
+    pub gm: Option<Box<GmSynth>>,
     pub rack: Rack,
     pub chips: Vec<Box<dyn chips::ChipSynth>>,
     /// Ring to the MIDI output thread (None = no port open).
@@ -481,6 +537,7 @@ pub struct AudioEngine {
     seq: Sequencer,
     synths: Synths,
     rx: rtrb::Consumer<Command>,
+    trash: rtrb::Producer<Trash>,
     status: Arc<Status>,
     gain: f32,
 }
@@ -522,7 +579,9 @@ impl AudioEngine {
                 }
             }
             Command::SetMidiOut(p) => {
-                self.synths.midi = p;
+                if let Some(old) = std::mem::replace(&mut self.synths.midi, p) {
+                    self.discard(Trash::MidiOut(old));
+                }
                 // re-send programs for MIDI routes
                 if let Some(pl) = self.seq.playable.clone() {
                     for r in &pl.routes {
@@ -536,7 +595,13 @@ impl AudioEngine {
             Command::Seek(t) => self.seq.seek(t, &mut self.synths),
             Command::SetLoop(l) => self.seq.looping = l,
             Command::FreeRun(on) => self.seq.free_run = on,
-            Command::SetSong(p) => self.seq.set_song(p, &mut self.synths),
+            Command::SetSong(p) => {
+                let (old, defs) = self.seq.set_song(p, &mut self.synths);
+                if let Some(old) = old {
+                    self.discard(Trash::Song(old));
+                }
+                self.discard(Trash::Defs(defs));
+            }
             Command::SetMute(t, m) => {
                 if let Some(slot) = self.seq.mutes.get_mut(t as usize) {
                     *slot = m;
@@ -647,6 +712,15 @@ impl AudioEngine {
         }
     }
 
+    /// Hand `t` to the control thread to free. If the ring is full (the UI
+    /// has not run for a long time) it is dropped here, the only case where
+    /// the callback frees memory.
+    fn discard(&mut self, t: Trash) {
+        if let Err(rtrb::PushError::Full(t)) = self.trash.push(t) {
+            drop(t);
+        }
+    }
+
     /// The chip rack, for offline renders that read the chips' state (the
     /// NSF export). Not for the audio callback's owner to use while playing.
     pub fn rack_mut(&mut self) -> &mut Rack {
@@ -684,22 +758,19 @@ impl AudioEngine {
         }
         self.status.active_keys[0].store(bits[0], Ordering::Relaxed);
         self.status.active_keys[1].store(bits[1], Ordering::Relaxed);
+        // both buffers were reserved in `create`; neither grows here
         if let Ok(mut v) = self.status.voices.try_lock() {
-            if v.capacity() == 0 {
-                v.reserve(256);
-            }
             self.synths.rack.snapshot_into(&mut v);
         }
         if let Ok(mut sc) = self.status.scope.try_lock() {
-            if sc.capacity() == 0 {
-                sc.reserve(2048);
-            }
-            for f in out.chunks_exact(2) {
-                sc.push((f[0] + f[1]) * 0.5);
-            }
+            let room = sc.capacity().min(SCOPE_LEN);
+            let n = frames.min(room);
             let len = sc.len();
-            if len > 2048 {
-                sc.drain(..len - 2048);
+            if len + n > room {
+                sc.drain(..(len + n - room).min(len));
+            }
+            for f in out.chunks_exact(2).skip(frames - n) {
+                sc.push((f[0] + f[1]) * 0.5);
             }
         }
         let budget = frames as f64 / self.seq.sample_rate;
@@ -708,13 +779,18 @@ impl AudioEngine {
     }
 }
 
+/// Build the engine and its handle on the control thread: everything the
+/// callback will ever need is allocated here (spare chip units, status
+/// buffers), so `AudioEngine::render` never allocates.
 pub fn create(sample_rate: u32, buffer_frames: u32, gm: Option<GmSynth>) -> (AudioEngine, EngineHandle) {
     let (tx, rx) = rtrb::RingBuffer::new(1024);
-    let status = Arc::new(Status::default());
+    let (trash_tx, trash_rx) = rtrb::RingBuffer::new(256);
+    let rack = Rack::new(sample_rate);
+    let status = Arc::new(Status { voices: std::sync::Mutex::new(Vec::with_capacity(rack.max_channels())), scope: std::sync::Mutex::new(Vec::with_capacity(SCOPE_LEN)), ..Default::default() });
     status.sample_rate.store(sample_rate, Ordering::Relaxed);
     status.buffer_frames.store(buffer_frames, Ordering::Relaxed);
-    let engine = AudioEngine { seq: Sequencer::new(sample_rate), synths: Synths { gm, rack: Rack::new(sample_rate), chips: Vec::new(), midi: None, gm_to_midi: false }, rx, status: status.clone(), gain: 0.8 };
-    (engine, EngineHandle { tx, status })
+    let engine = AudioEngine { seq: Sequencer::new(sample_rate), synths: Synths { gm: gm.map(Box::new), rack, chips: Vec::new(), midi: None, gm_to_midi: false }, rx, trash: trash_tx, status: status.clone(), gain: 0.8 };
+    (engine, EngineHandle { tx, trash: trash_rx, status })
 }
 
 #[cfg(test)]

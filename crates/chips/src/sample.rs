@@ -95,6 +95,23 @@ pub fn decode_wav(bytes: &[u8]) -> Result<Sample, String> {
 
 /// Check that `path` is a WAV this reader can decode, reading only its
 /// first few kilobytes (the checker runs on every edit).
+/// `sample` encoded for the NES DPCM channel at `rate`, encoded once per
+/// sample and rate for the whole run. Every playable built from the same
+/// loaded sample then shares the bytes, so a song swap never leaves the
+/// audio thread holding the last reference (and freeing it). Main thread only.
+pub fn dpcm_cached(sample: &Sample, rate: u8) -> Arc<[u8]> {
+    type Cache = Vec<(Sample, u8, Arc<[u8]>)>;
+    static CACHE: std::sync::Mutex<Cache> = std::sync::Mutex::new(Vec::new());
+    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, _, bytes)) = cache.iter().find(|(s, r, _)| *r == rate && Arc::ptr_eq(&s.data, &sample.data)) {
+        return bytes.clone();
+    }
+    let at = resample(&sample.data, sample.rate, dpcm_rate_hz(rate).round() as u32);
+    let bytes: Arc<[u8]> = encode_dpcm(&at).into();
+    cache.push((sample.clone(), rate, bytes.clone()));
+    bytes
+}
+
 pub fn probe_wav(path: &Path) -> Result<(), String> {
     use std::io::Read;
     let mut head = Vec::with_capacity(4096);
