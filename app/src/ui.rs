@@ -422,6 +422,10 @@ impl App {
                             self.export_wav_dialog();
                         }
                     });
+                    if ui.button("Import sample…").on_hover_text("A WAV file becomes a new sound on a new track (desktop: or drop it on the window)").clicked() {
+                        ui.close();
+                        self.sample_dialog(crate::samples_ui::SampleTarget::default());
+                    }
                     if ui.button("Load SoundFont…").clicked() {
                         ui.close();
                         self.load_soundfont_dialog();
@@ -1154,6 +1158,8 @@ impl App {
         };
         let mut pick: Option<Option<u32>> = None;
         let mut add: Option<(String, Vec<(String, String)>)> = None;
+        let mut sample_pick: Option<crate::samples_ui::SampleTarget> = None;
+        let mut dmc_pick = false;
         ui.horizontal(|ui| {
             egui::ComboBox::from_id_salt("track_sound").selected_text(label).width(200.0).show_ui(ui, |ui| {
                 if ui.selectable_label(current.is_none(), "General MIDI (track program)").clicked() {
@@ -1176,6 +1182,25 @@ impl App {
                         }
                     });
                 }
+                ui.menu_button("Sampler (your WAV files)", |ui| {
+                    if ui.button("WAV file…").on_hover_text("Pick a WAV: it plays pitched from C4 on this track").clicked() {
+                        sample_pick = Some(crate::samples_ui::SampleTarget { inst: None, key: None, track: Some(ti) });
+                        ui.close();
+                    }
+                    if ui.button("Kit of WAVs").on_hover_text("A drum kit: add drums and pick a WAV for each in the editor below").clicked() {
+                        add = Some(("sample kit".into(), vec![("kit".into(), "sample".into())]));
+                        ui.close();
+                    }
+                    if ui.button("NES DMC sample (DPCM)…").on_hover_text("The NES's fifth channel: 1-bit delta samples at a hardware rate").clicked() {
+                        add = Some(("dpcm".into(), vec![("chip".into(), "nes".into()), ("voice".into(), "dpcm".into())]));
+                        dmc_pick = true;
+                        ui.close();
+                    }
+                    if ui.button("NES DMC kit (DPCM)").clicked() {
+                        add = Some(("dpcm kit".into(), vec![("chip".into(), "nes".into()), ("voice".into(), "dpcm".into()), ("kit".into(), "sample".into())]));
+                        ui.close();
+                    }
+                });
                 ui.menu_button("General MIDI (SoundFont)", |ui| {
                     for (name, program) in [("Square lead", 80), ("Saw lead", 81), ("Synth bass", 38), ("Strings", 48), ("Piano", 0), ("Organ", 16), ("Brass", 61), ("Drum kit", 255)] {
                         if ui.button(name).clicked() {
@@ -1241,6 +1266,12 @@ impl App {
                 s.instruments.push(inst);
                 s.tracks[ti].instrument = Some(id);
             });
+            if dmc_pick {
+                sample_pick = Some(crate::samples_ui::SampleTarget { inst: Some(id), key: None, track: None });
+            }
+        }
+        if let Some(t) = sample_pick {
+            self.sample_dialog(t);
         }
         ui.add_space(6.0);
         theme::section(ui, "Track effects");
@@ -1520,13 +1551,16 @@ impl App {
                             ("Ctrl+M", "metronome"),
                             ("Z … /  and  Q … ]", "play notes (two rows, from C3 and C4)"),
                             ("Numeric keypad", "pads: 7 8 9 / 4 5 6 / 1 2 3 Enter / 0 . * play drums, scale notes or chords"),
-                            ("NumLock", "next pad bank (Drums · Scale · Chords)"),
+                            ("NumLock", "next pad bank (Drums · Scale · Chords · Samples)"),
                             ("Hold keypad + / −", "accented (127) / soft (55) pad hits"),
                             ("Shift+pad", "note repeat on the grid while held"),
                             ("View > Channels", "every chip channel side by side: sound, track, note and level (extra chips show as #2, #3)"),
                             ("View > Check song", "the checker's findings with Go buttons that show the place and select the notes; the status bar verdict (✓ / N warnings) opens it"),
                             ("View > Pads", "on-screen pads above the piano; right-click a pad to change its sound"),
                             ("Pads header: plays", "the pads' own track: Auto sends drum pads to the drum track and scale / chord pads to a melodic one"),
+                            ("File > Import sample…", "a WAV becomes a sound on a new track (desktop: or drop the file on the window); saving copies it into <song>.samples/"),
+                            ("Sound tab > + New sound > Sampler", "a WAV, a kit of WAVs, or the NES DMC (DPCM); the editor's Sample… button replaces a file"),
+                            ("Pads: Samples bank", "the song's sample sounds, one per pad; a pad's menu also has Sample and Note…"),
                             ("Song tab > Input", "MIDI in port (or all); virtual port \"Chipsmith in\"; channel 10 plays the drum track"),
                             ("PageUp / PageDown", "octave up / down"),
                             ("F2 / F3", "key velocity down / up"),

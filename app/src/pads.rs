@@ -1,5 +1,6 @@
 //! Pad controller: 16 pads, laid out like the numeric keypad, that play a
-//! sound each (a drum, a scale degree, a diatonic chord or a fixed note)
+//! sound each (a drum, a scale degree, a diatonic chord, a fixed note or one
+//! of the song's samples)
 //! rather than a pitch, so one layout works for drums and for notes in key.
 //! The numeric keypad plays them on the desktop, fingers on the on-screen
 //! pads (`pads_ui.rs`) on a tablet. Pure model here; `App::pad_down` /
@@ -31,6 +32,9 @@ pub enum PadSound {
     Chord(i32),
     /// Fixed MIDI pitch.
     Note(u8),
+    /// A sample instrument of the song (its id), played at its root on the
+    /// track that uses it.
+    Sample(u32),
     Empty,
 }
 
@@ -64,7 +68,9 @@ impl PadTarget {
 /// The track a pad with `sound` plays on. Auto: a drum pad goes to the
 /// selected track if it is a drum track, else to the song's first drum
 /// track; a scale, chord or note pad to the selected track if it is melodic,
-/// else to the first melodic track; with no such track, the selected one.
+/// else to the first melodic track; with no such track, the selected one. A
+/// sample pad goes to the selected track if it plays that sample, else to
+/// the first track that does.
 pub fn target_track(target: PadTarget, sound: PadSound, song: &score::Song, selected: Option<usize>) -> usize {
     let n = song.tracks.len();
     let sel = selected.filter(|s| *s < n);
@@ -74,6 +80,12 @@ pub fn target_track(target: PadTarget, sound: PadSound, song: &score::Song, sele
         }
     }
     let want_perc = match sound {
+        PadSound::Sample(id) => {
+            if let Some(s) = sel.filter(|s| song.tracks[*s].instrument == Some(id)) {
+                return s;
+            }
+            return song.tracks.iter().position(|t| t.instrument == Some(id)).or(sel).unwrap_or(0);
+        }
         PadSound::Drum(_) => true,
         PadSound::Degree(_) | PadSound::Chord(_) | PadSound::Note(_) => false,
         PadSound::Empty => return sel.unwrap_or(0),
@@ -105,12 +117,20 @@ pub struct Pads {
     pub user_bank: bool,
     /// Which track the pads play on (the `plays:` menu in the panel header).
     pub target: PadTarget,
+    /// The sample instruments the Samples bank was last filled with (None:
+    /// not yet, so the first fill always happens).
+    pub sample_ids: Option<Vec<u32>>,
 }
 
 /// Bank indices of the built-in layouts.
 pub const DRUMS: usize = 0;
 pub const SCALE: usize = 1;
 pub const CHORDS: usize = 2;
+/// Filled from the song's sample instruments ([`Pads::fill_samples`]).
+pub const SAMPLES: usize = 3;
+/// Pads a bank can fill, in order: every pad but the two modifiers, the
+/// bottom-left of the keypad first (1 2 3 Enter, 4 5 6, 0 . * /, 7 8 9).
+pub const FILL_ORDER: [usize; 14] = [8, 9, 10, 11, 4, 5, 6, 12, 13, 14, 15, 0, 1, 2];
 
 /// The keypad label of each pad.
 pub const PAD_KEYS: [&str; 16] = ["7", "8", "9", "−", "4", "5", "6", "+", "1", "2", "3", "Ent", "0", ".", "*", "/"];
@@ -141,6 +161,7 @@ pub fn builtin(i: usize) -> PadBank {
     let (name, pads) = match i {
         SCALE => ("Scale", [Degree(6), Degree(7), Degree(8), Empty, Degree(3), Degree(4), Degree(5), Empty, Degree(0), Degree(1), Degree(2), Degree(-3), Degree(-7), Degree(-1), Degree(9), Degree(11)]),
         CHORDS => ("Chords", [Chord(6), Chord(7), Chord(8), Empty, Chord(3), Chord(4), Chord(5), Empty, Chord(0), Chord(1), Chord(2), Chord(-3), Chord(-7), Chord(-1), Empty, Empty]),
+        SAMPLES => ("Samples", [Empty; 16]),
         _ => ("Drums", [Drum(49), Drum(50), Drum(51), Empty, Drum(45), Drum(47), Drum(46), Empty, Drum(36), Drum(38), Drum(42), Drum(56), Drum(39), Drum(37), Drum(54), Drum(53)]),
     };
     PadBank { name: name.to_string(), pads }
@@ -148,7 +169,7 @@ pub fn builtin(i: usize) -> PadBank {
 
 impl Default for Pads {
     fn default() -> Self {
-        Pads { bank: SCALE, banks: (0..3).map(builtin).collect(), accent: false, soft: false, user_bank: false, target: PadTarget::Auto }
+        Pads { bank: SCALE, banks: (0..4).map(builtin).collect(), accent: false, soft: false, user_bank: false, target: PadTarget::Auto, sample_ids: None }
     }
 }
 
@@ -209,6 +230,8 @@ impl Pads {
             PadSound::Degree(d) if !percussion_track => vec![key.step(tonic, d)],
             PadSound::Chord(d) if !percussion_track => key.chord(key.step(tonic, d), false),
             PadSound::Note(n) => vec![n],
+            // the root of the sample; `App::pad_down_with` asks the song for it
+            PadSound::Sample(_) => vec![60],
             _ => Vec::new(),
         }
     }
@@ -234,6 +257,8 @@ impl Pads {
                 (k.roman(root), score::notes::note_name(root))
             }
             PadSound::Note(n) => (score::notes::note_name(n), String::new()),
+            // the panel shows the sound's name (`pads_ui::draw_pad`)
+            PadSound::Sample(id) => (format!("sample {id}"), "sample".into()),
             PadSound::Empty => (String::new(), String::new()),
         }
     }
@@ -247,10 +272,32 @@ impl Pads {
         self.banks[b].pads[pad] = sound;
     }
 
+    /// Fill the Samples bank with these sample instruments (the first 14:
+    /// two pads are the modifiers), when they differ from the last fill. Pads
+    /// assigned by hand in that bank are kept until the song's samples change.
+    pub fn fill_samples(&mut self, ids: &[u32]) {
+        if self.sample_ids.as_deref() == Some(ids) && self.banks.len() > SAMPLES {
+            return;
+        }
+        self.sample_ids = Some(ids.to_vec());
+        while self.banks.len() <= SAMPLES {
+            let n = self.banks.len();
+            self.banks.push(builtin(n));
+        }
+        let mut pads = [PadSound::Empty; 16];
+        for (slot, id) in FILL_ORDER.iter().zip(ids) {
+            pads[*slot] = PadSound::Sample(*id);
+        }
+        self.banks[SAMPLES].pads = pads;
+    }
+
     /// Restore the built-in layout of the current bank.
     pub fn reset_bank(&mut self) {
         let b = self.bank.min(self.banks.len() - 1);
         self.banks[b] = builtin(b);
+        if b == SAMPLES {
+            self.sample_ids = None; // refilled from the song on the next frame
+        }
     }
 
     /// Settings line: `Drums:d49,d50,...|Scale:g6,...|Chords:...`.
@@ -287,6 +334,7 @@ pub fn token(p: PadSound) -> String {
         PadSound::Degree(d) => format!("g{d}"),
         PadSound::Chord(d) => format!("c{d}"),
         PadSound::Note(n) => format!("n{n}"),
+        PadSound::Sample(id) => format!("s{id}"),
         PadSound::Empty => "-".into(),
     }
 }
@@ -303,6 +351,7 @@ pub fn parse_token(t: &str) -> Option<PadSound> {
         "g" => PadSound::Degree(num.parse().ok()?),
         "c" => PadSound::Chord(num.parse().ok()?),
         "n" => PadSound::Note(num.parse::<u8>().ok().filter(|n| *n <= 127)?),
+        "s" => PadSound::Sample(num.parse().ok()?),
         _ => return None,
     })
 }
@@ -402,7 +451,38 @@ mod tests {
         p.follow_track(true);
         assert_eq!(p.bank, CHORDS);
         p.cycle();
+        assert_eq!(p.bank, SAMPLES);
+        p.cycle();
         assert_eq!(p.bank, DRUMS);
+    }
+
+    #[test]
+    fn sample_pads_fill_their_bank_and_play_on_their_track() {
+        let mut p = Pads::default();
+        assert_eq!(p.banks[SAMPLES].name, "Samples");
+        p.fill_samples(&[4, 9]);
+        assert_eq!(p.banks[SAMPLES].pads[pad_index(Scancode::Kp1).unwrap()], PadSound::Sample(4));
+        assert_eq!(p.banks[SAMPLES].pads[pad_index(Scancode::Kp2).unwrap()], PadSound::Sample(9));
+        assert!(FILL_ORDER.iter().all(|i| !is_modifier(*i)));
+        // a hand assignment stays until the samples change
+        p.pick(SAMPLES);
+        p.assign(0, PadSound::Note(72));
+        p.fill_samples(&[4, 9]);
+        assert_eq!(p.sound(0), PadSound::Note(72));
+        p.fill_samples(&[4]);
+        assert_eq!(p.sound(0), PadSound::Empty);
+        assert_eq!(p.sound(pad_index(Scancode::Kp2).unwrap()), PadSound::Empty);
+        // target: the track that plays the sample, the selected one first
+        let mut song = score::Song::default();
+        for (name, inst) in [("lead", Some(1)), ("a", Some(4)), ("drums", None), ("b", Some(4))] {
+            let mut t = score::Track::new(name, if name == "drums" { 9 } else { 0 }, 0);
+            t.instrument = inst;
+            song.tracks.push(t);
+        }
+        assert_eq!(target_track(PadTarget::Auto, PadSound::Sample(4), &song, Some(0)), 1);
+        assert_eq!(target_track(PadTarget::Auto, PadSound::Sample(4), &song, Some(3)), 3);
+        assert_eq!(target_track(PadTarget::Auto, PadSound::Sample(77), &song, Some(2)), 2, "no track plays it");
+        assert_eq!(target_track(PadTarget::Track(0), PadSound::Sample(4), &song, None), 0, "an explicit target wins");
     }
 
     #[test]
@@ -434,7 +514,7 @@ mod tests {
         let mut r = Pads::default();
         r.load_setting("Drums:d36,x|nonsense");
         assert_eq!(r.banks[DRUMS], builtin(DRUMS));
-        for t in ["d36", "g-7", "c4", "n60", "-"] {
+        for t in ["d36", "g-7", "c4", "n60", "s7", "-"] {
             assert_eq!(token(parse_token(t).unwrap()), t);
         }
     }

@@ -14,6 +14,8 @@ pub enum FilePurpose {
     ExportMidi,
     ExportWav,
     LoadSf2,
+    /// A WAV for a sample instrument (the Sample… buttons, File > Import sample).
+    Sample(crate::samples_ui::SampleTarget),
 }
 
 impl FilePurpose {
@@ -24,6 +26,7 @@ impl FilePurpose {
             FilePurpose::ExportMidi => "Export MIDI file",
             FilePurpose::ExportWav => "Export WAV audio",
             FilePurpose::LoadSf2 => "Load SoundFont",
+            FilePurpose::Sample(_) => "Import sample (WAV)",
         }
     }
     fn saves(self) -> bool {
@@ -36,6 +39,7 @@ impl FilePurpose {
             FilePurpose::ExportMidi => &["mid"],
             FilePurpose::ExportWav => &["wav"],
             FilePurpose::LoadSf2 => &["sf2"],
+            FilePurpose::Sample(_) => &["wav"],
         }
     }
     fn default_ext(self) -> &'static str {
@@ -209,6 +213,7 @@ impl App {
                 FilePurpose::ExportMidi => self.export_midi_to(p),
                 FilePurpose::ExportWav => self.export_wav_to(p),
                 FilePurpose::LoadSf2 => self.set_soundfont(p),
+                FilePurpose::Sample(t) => self.import_sample(p, t),
             }
             return;
         }

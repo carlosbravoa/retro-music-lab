@@ -231,12 +231,18 @@ fn chip_editor(ui: &mut egui::Ui, app: &mut App, inst: &Instrument, chip: &str) 
     let id = inst.id;
     let voice = get(inst, "voice").unwrap_or(if chip == "c64" { "sid" } else if chip == "atari" { "pokey" } else { "pulse" }).to_string();
     let is_kit = get(inst, "kit").is_some();
+    let dmc = chip == "nes" && matches!(voice.as_str(), "dpcm" | "pcm");
+    let sampled = chip == "sampler" || dmc;
 
     // ---- voice / timbre
     match chip {
+        "sampler" => crate::samples_ui::sample_controls(ui, app, inst, false),
         "nes" => {
-            if let Some(v) = combo(ui, "voice", "Voice", &voice, &[("pulse", "Pulse"), ("tri", "Triangle"), ("noise", "Noise")]) {
+            if let Some(v) = combo(ui, "voice", "Voice", &voice, &[("pulse", "Pulse"), ("tri", "Triangle"), ("noise", "Noise"), ("dpcm", "DMC: DPCM samples"), ("pcm", "DMC: 7-bit PCM")]) {
                 app.set_inst_param(id, "voice", Some(v));
+            }
+            if dmc {
+                crate::samples_ui::sample_controls(ui, app, inst, true);
             }
             if voice == "pulse" {
                 if let Some(v) = combo(ui, "duty", "Duty", get(inst, "duty").unwrap_or("50"), &[("12", "12.5 %"), ("25", "25 %"), ("50", "50 %"), ("75", "75 %")]) {
@@ -375,9 +381,14 @@ fn chip_editor(ui: &mut egui::Ui, app: &mut App, inst: &Instrument, chip: &str) 
         _ => {}
     }
 
-    // ---- kit
-    if let Some(v) = combo(ui, "kit", "Drum kit", get(inst, "kit").unwrap_or("none"), &[("none", "none (melodic)"), ("basic", "basic kit (GM key layout)")]) {
-        app.set_inst_param(id, "kit", (v != "none").then_some(v));
+    // ---- kit (sample instruments choose theirs above)
+    if !sampled {
+        if let Some(v) = combo(ui, "kit", "Drum kit", get(inst, "kit").unwrap_or("none"), &[("none", "none (melodic)"), ("basic", "basic kit (GM key layout)")]) {
+            app.set_inst_param(id, "kit", (v != "none").then_some(v));
+        }
+    }
+    if is_kit && sampled {
+        return;
     }
     if is_kit {
         ui.label(egui::RichText::new("Kit keys: 36 kick, 38 snare, 42/46 hats, 49 crash, 51 ride, 41-50 toms, 37 stick, 39 clap, 56 cowbell").small().color(TEXT_DIM));
@@ -394,7 +405,7 @@ fn chip_editor(ui: &mut egui::Ui, app: &mut App, inst: &Instrument, chip: &str) 
     }
     if sw_env_possible {
         theme::section(ui, "Envelope");
-        let env = get(inst, "env").and_then(Envelope::parse).unwrap_or_else(|| Envelope::named("lead").unwrap());
+        let env = get(inst, "env").and_then(Envelope::parse).unwrap_or_else(|| if chip == "sampler" { chips::instrument::sampler_env() } else if dmc { Envelope::named("organ").unwrap() } else { Envelope::named("lead").unwrap() });
         let mut e = env.clone();
         let mut changed = false;
         if let Some(v) = param_slider(ui, "attack", e.attack, 0.0..=2.0, " s") {

@@ -36,7 +36,10 @@ pub fn pads_panel(ui: &mut egui::Ui, app: &mut App) {
     let pad_h = ((grid_h - 3.0 * GAP) / 4.0).clamp(32.0, 96.0);
     let cramped = grid_h < 180.0;
     let row_gap = if cramped { 2.0 } else { ui.spacing().item_spacing.y };
-    let btn_h = if touch { ((grid_h - 5.0 * row_gap) / 6.0).clamp(18.0, 30.0) } else { 0.0 };
+    app.sync_sample_pads();
+    // bank buttons, then octave, repeat and edit
+    let rows = (app.pads.banks.len() + 3) as f32;
+    let btn_h = if touch { ((grid_h - (rows - 1.0) * row_gap) / rows).clamp(18.0, 30.0) } else { 0.0 };
     ui.add_space(2.0);
     ui.horizontal_top(|ui| {
         // left: bank selector, octave, edit (six rows, squeezed when the panel is low)
@@ -163,6 +166,7 @@ fn draw_pad(ui: &egui::Ui, app: &App, i: usize, r: Rect, key: Option<&Key>, base
         PadSound::Drum(_) => !perc,
         PadSound::Degree(_) | PadSound::Chord(_) => perc,
         PadSound::Note(_) => false,
+        PadSound::Sample(id) => app.doc.song().tracks.iter().all(|t| t.instrument != Some(id)),
         PadSound::Empty => !modifier,
     };
     let fill = if lit && modifier {
@@ -182,7 +186,10 @@ fn draw_pad(ui: &egui::Ui, app: &App, i: usize, r: Rect, key: Option<&Key>, base
     p.rect_stroke(r, rounding, stroke, egui::StrokeKind::Inside);
     let text_col = if lit && !modifier { Color32::BLACK } else if silent { Color32::from_gray(90) } else { theme::TEXT };
     p.text(r.min + Vec2::new(5.0, 3.0), Align2::LEFT_TOP, pads::PAD_KEYS[i], FontId::monospace(9.0), if lit && !modifier { Color32::from_gray(30) } else { TEXT_DIM });
-    let (main, sub) = app.pads.label(i, key, base);
+    let (main, sub) = match sound {
+        PadSound::Sample(id) => (app.doc.song().instrument(id).map(|s| s.name.clone()).unwrap_or_else(|| format!("sound {id}")), if silent { "no track".into() } else { "sample".into() }),
+        _ => app.pads.label(i, key, base),
+    };
     let big = r.height() > 50.0;
     let font = FontId::proportional(if big { 15.0 } else { 13.0 });
     // shrink long names (drums) to the pad width
@@ -272,6 +279,34 @@ fn assign_menu(ui: &mut egui::Ui, app: &mut App, i: usize, key: Option<&Key>, ba
                     ui.label(RichText::new(label).small().weak());
                 }
             });
+        }
+    });
+    ui.menu_button("Note…", |ui| {
+        // a fixed pitch, whatever the key: octaves 7 down to 1
+        egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+            for oct in (1..=7).rev() {
+                ui.horizontal(|ui| {
+                    for pc in 0..12u8 {
+                        let p = (oct + 1) * 12 + pc;
+                        let name = score::notes::note_name(p);
+                        let b = egui::Button::new(RichText::new(&name).small()).min_size(Vec2::new(30.0, if crate::platform::touch_first() { 28.0 } else { 0.0 }));
+                        if ui.add(b).clicked() {
+                            pick = Some(PadSound::Note(p));
+                        }
+                    }
+                });
+            }
+        });
+    });
+    let samples: Vec<(u32, String)> = crate::samples_ui::sample_instruments(app.doc.song()).iter().map(|s| (s.id, s.name.clone())).collect();
+    ui.menu_button("Sample", |ui| {
+        if samples.is_empty() {
+            ui.label(RichText::new("No sample sounds yet: File > Import sample…").small().weak());
+        }
+        for (id, name) in &samples {
+            if ui.button(name).clicked() {
+                pick = Some(PadSound::Sample(*id));
+            }
         }
     });
     if ui.button("Empty").clicked() {

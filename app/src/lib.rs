@@ -37,6 +37,7 @@ mod input_tests;
 mod usability_tests;
 mod render;
 mod roll;
+mod samples_ui;
 
 use anyhow::{Context, Result};
 use egui_sdl2_gl::egui::FullOutput;
@@ -746,6 +747,12 @@ impl App {
     }
 
     /// The track pad `pad` plays on now (the pads' target, see `pads::target_track`).
+    /// Keep the Samples pad bank in step with the song's sample sounds.
+    pub fn sync_sample_pads(&mut self) {
+        let ids: Vec<u32> = crate::samples_ui::sample_instruments(self.doc.song()).iter().map(|i| i.id).collect();
+        self.pads.fill_samples(&ids);
+    }
+
     pub fn pad_track(&self, pad: usize) -> usize {
         pads::target_track(self.pads.target, self.pads.sound(pad), self.doc.song(), self.selected)
     }
@@ -828,9 +835,20 @@ impl App {
         }
         // the pads have their own target track (Auto: drums to a drum track,
         // the rest to a melodic one), so they can play next to the keyboard
+        self.sync_sample_pads();
         let track = self.pad_track(pad);
         let perc = self.track_is_percussion(track);
-        let pitches = self.pads.resolve(pad, self.key().as_ref(), self.pad_base(), perc);
+        let pitches = match self.pads.sound(pad) {
+            pads::PadSound::Sample(id) => {
+                if self.doc.song().tracks.get(track).and_then(|t| t.instrument) != Some(id) {
+                    let name = self.doc.song().instrument(id).map(|i| i.name.clone()).unwrap_or_default();
+                    self.set_status(format!("Pads: no track plays the sample \"{name}\"; pick it as a track's sound in the Sound tab"));
+                    return;
+                }
+                vec![crate::samples_ui::sample_root(self.doc.song(), id)]
+            }
+            _ => self.pads.resolve(pad, self.key().as_ref(), self.pad_base(), perc),
+        };
         if pitches.is_empty() {
             let name = self.doc.song().tracks.get(track).map(|t| t.name.clone()).unwrap_or_default();
             match self.pads.sound(pad) {
@@ -1995,6 +2013,7 @@ pub fn run() -> Result<()> {
                     eprintln!("background: autosave and settings written");
                 }
                 Event::Window { win_event: WindowEvent::FocusLost, .. } => app.release_all(),
+                Event::DropFile { filename, .. } => app.dropped_file(std::path::PathBuf::from(filename)),
                 _ => {}
             }
             if finger_event(&mut app, &mut egui_state, &event, drawable, ppp) {
