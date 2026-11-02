@@ -325,6 +325,14 @@ pub fn check(song: &Song) -> Report {
                 spans.push((n.start, n.end().max(n.start + 1), kind));
             }
         }
+        // echo copies take voices too
+        if let Some(d) = def {
+            for e in score::expand::echo_notes(tr, song.end_tick()) {
+                let n = &e.note;
+                let kind = if let Some(kit) = &d.kit { kit.sound(n.pitch).map(|s| s.kind).unwrap_or(d.kind) } else { d.kind };
+                spans.push((n.start, n.end().max(n.start + 1), kind));
+            }
+        }
         if let Some(d) = def {
             if is_kit && score::is_strict(song) {
                 // accurate: a kit hit cuts the previous hit of the same voice kind on
@@ -462,6 +470,17 @@ mod tests {
         assert!(t.contains("needs 2 chips"), "{t}");
         assert!(t.contains("overlapping"), "{t}");
         assert!(r.errors() >= 3, "{t}");
+    }
+
+    #[test]
+    fn echo_notes_count_in_the_voice_budget() {
+        // one long note per beat on a mono-per-note NES pulse: alone it fits a
+        // chip; with an echo half a beat later two pulses overlap a third
+        let base = "# SCORE v2\ntempo: 120 bpm\nstrict: 1\n\n## INSTRUMENT 0 \"lead\" chip=nes voice=pulse poly=3\n\n## TRACK 0 \"Lead\" channel=0 program=80 instrument=0{echo}\n001:01.00 C4 1 v100\n001:02.00 E4 1 v100\n001:03.00 G4 1 v100\n001:04.00 C5 1 v100\n";
+        let plain = check(&score::parse_score(&base.replace("{echo}", "")).unwrap());
+        assert_eq!(plain.errors(), 0, "{}", plain.to_text());
+        let echoed = check(&score::parse_score(&base.replace("{echo}", " echo=0.5 echo_n=2")).unwrap());
+        assert!(echoed.to_text().contains("needs 2 chips"), "{}", echoed.to_text());
     }
 
     #[test]

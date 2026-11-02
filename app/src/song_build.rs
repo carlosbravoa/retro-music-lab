@@ -1,9 +1,16 @@
-//! Song-building actions on [`App`]: tempo changes. Kept out of `show()` so
-//! they can be tested without a window.
+//! Song-building actions on [`App`] (tempo changes, echo) and the small UI
+//! pieces several places share. The actions stay out of `show()` so they can
+//! be tested without a window.
 
 use crate::roll::fmt_bpm;
+use crate::theme::TEXT_DIM;
 use crate::App;
+use egui::{RichText, Vec2};
+use score::expand::Echo;
 use score::Tick;
+
+/// Echo a new echo starts with: a dotted eighth, half as loud, once.
+pub const DEFAULT_ECHO: Echo = Echo { beats: 0.75, vol: 50.0, repeats: 1 };
 
 impl App {
     /// Place or change (`Some(bpm)`) or remove (`None`) the tempo change at
@@ -36,12 +43,85 @@ impl App {
         }
     }
 
+    /// Set (`Some`) or clear (`None`) track `ti`'s echo. Slider-like edits
+    /// within a second share one undo step.
+    pub fn set_echo(&mut self, ti: usize, echo: Option<Echo>) {
+        if ti >= self.doc.song().tracks.len() {
+            return;
+        }
+        self.doc.edit_coalesced("echo", |s| {
+            let a = &mut s.tracks[ti].attrs;
+            a.retain(|(k, _)| !matches!(k.as_str(), "echo" | "echo_vol" | "echo_n"));
+            if let Some(e) = echo {
+                a.push(("echo".into(), score::write::fmt_beats(e.beats).trim_end_matches('0').trim_end_matches('.').to_string()));
+                if (e.vol - 50.0).abs() > 0.5 {
+                    a.push(("echo_vol".into(), format!("{:.0}", e.vol)));
+                }
+                if e.repeats != 1 {
+                    a.push(("echo_n".into(), e.repeats.to_string()));
+                }
+            }
+        });
+    }
+
+    /// Write track `ti`'s echo into it as notes and clear the echo, as one
+    /// undo step.
+    pub fn freeze_echo(&mut self, ti: usize) {
+        let Some(tr) = self.doc.song().tracks.get(ti) else { return };
+        if Echo::of(tr).is_none() {
+            self.set_status("This track has no echo to freeze");
+            return;
+        }
+        let n = score::expand::echo_notes(tr, self.doc.song().end_tick()).len();
+        self.doc.edit(format!("freeze echo ({n} notes)"), |s| {
+            score::expand::freeze_echo(s, ti);
+        });
+        self.set_status(format!("Echo written as {n} notes; the echo setting is off"));
+    }
+
     /// Start of the bar the playhead is in.
     pub fn playhead_bar(&self) -> Tick {
         let song = self.doc.song();
         let tpb = song.ticks_per_bar().max(1);
         self.handle.status.position() / tpb * tpb
     }
+}
+
+/// Echo settings of track `ti` (Sound tab, track menu): on/off, delay with
+/// note-value shortcuts, volume, repeats, and Freeze.
+pub fn echo_controls(ui: &mut egui::Ui, app: &mut App, ti: usize) {
+    let Some(tr) = app.doc.song().tracks.get(ti) else { return };
+    let echo = Echo::of(tr);
+    let h = if crate::platform::touch_first() { 30.0 } else { 0.0 };
+    let mut on = echo.is_some();
+    if ui.checkbox(&mut on, "Echo").on_hover_text("Delayed, quieter copies of every note, added at playback (the written notes do not change)").changed() {
+        app.set_echo(ti, on.then_some(DEFAULT_ECHO));
+    }
+    let Some(mut e) = echo else { return };
+    let before = e;
+    ui.horizontal(|ui| {
+        ui.label("delay");
+        ui.add(egui::DragValue::new(&mut e.beats).range(0.0625..=8.0).speed(0.01).max_decimals(3).suffix(" beats"));
+        for (label, beats, tip) in [("1/8", 0.5, "an eighth note"), ("1/8.", 0.75, "a dotted eighth"), ("1/4", 1.0, "a quarter note"), ("1/4T", 2.0 / 3.0, "a quarter-note triplet")] {
+            if ui.add(egui::Button::selectable((e.beats - beats).abs() < 1e-6, label).min_size(Vec2::new(h, h))).on_hover_text(tip).clicked() {
+                e.beats = beats;
+            }
+        }
+    });
+    ui.horizontal(|ui| {
+        ui.label("volume");
+        ui.add(egui::DragValue::new(&mut e.vol).range(1.0..=100.0).speed(0.5).max_decimals(0).suffix(" %")).on_hover_text("Each repeat's velocity, in percent of the one before");
+        ui.label("repeats");
+        ui.add(egui::DragValue::new(&mut e.repeats).range(1..=Echo::MAX_REPEATS).speed(0.05));
+    });
+    if e != before {
+        app.set_echo(ti, Some(e));
+    }
+    if ui.add(egui::Button::new("Freeze echo to notes").min_size(Vec2::new(0.0, h))).on_hover_text("Write the echo into the track as real notes you can edit, and turn the echo off").clicked() {
+        app.freeze_echo(ti);
+        ui.close();
+    }
+    ui.label(RichText::new("The roll shows echoes faintly; they cannot be selected").small().color(TEXT_DIM));
 }
 
 #[cfg(test)]
@@ -74,5 +154,25 @@ mod tests {
         assert_eq!(app.doc.song().tempos.len(), 1, "the start tempo stays");
         app.undo_steps(1);
         assert_eq!(app.doc.song().bpm_at(bar13), 170.0);
+    }
+
+    #[test]
+    fn echo_set_and_freeze_is_one_undo_step() {
+        let mut app = app("nes");
+        let q = PPQ as Tick;
+        app.doc.edit("setup", |s| s.tracks[0].notes = vec![Note::new(0, q, 60, 100), Note::new(4 * q, q, 62, 100)]);
+        app.set_echo(0, Some(score::expand::Echo { beats: 0.5, vol: 50.0, repeats: 2 }));
+        let attrs = &app.doc.song().tracks[0].attrs;
+        assert_eq!(score::attr(attrs, "echo"), Some("0.5"));
+        assert_eq!(score::attr(attrs, "echo_vol"), None, "the default is not written");
+        assert_eq!(score::attr(attrs, "echo_n"), Some("2"));
+        let sounding: Vec<Note> = score::expand::sounding_notes(app.doc.song(), 0).into_iter().map(|s| s.note).collect();
+        app.freeze_echo(0);
+        assert!(app.doc.undo_labels().next().unwrap().starts_with("freeze echo"));
+        assert_eq!(app.doc.song().tracks[0].notes, sounding);
+        assert!(score::expand::Echo::of(&app.doc.song().tracks[0]).is_none());
+        app.undo_steps(1);
+        assert_eq!(app.doc.song().tracks[0].notes.len(), 2);
+        assert!(score::expand::Echo::of(&app.doc.song().tracks[0]).is_some());
     }
 }

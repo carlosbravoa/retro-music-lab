@@ -1182,6 +1182,9 @@ impl App {
             });
         }
         ui.add_space(6.0);
+        theme::section(ui, "Track effects");
+        crate::song_build::echo_controls(ui, self, ti);
+        ui.add_space(6.0);
         if let Some(id) = self.doc.song().tracks[ti].instrument {
             theme::section(ui, "Instrument");
             crate::inst_editor::instrument_editor(ui, self, id);
@@ -1483,6 +1486,7 @@ impl App {
                             ("Ctrl+V", "paste at the start of the playhead's bar (grid: at the cursor)"),
                             ("Ctrl+Shift+V", "paste after the last note of the track"),
                             ("Right-click empty roll", "Paste here / Select all in this bar"),
+                            ("Sound tab > Echo", "delayed, quieter copies of a track's notes (also the track's right-click menu); Freeze writes them as notes"),
                             ("Right-click a bar number", "roll and grid: tempo change from that bar (touch: long-press); Song tab > Tempo lists them"),
                             ("Ctrl+Z / Ctrl+Y", "undo / redo (also ↶ ↷ in the transport); the view scrolls to the change and selects its track"),
                             ("Edit > History", "jump back or forward several steps at once"),

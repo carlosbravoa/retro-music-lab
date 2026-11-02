@@ -150,6 +150,11 @@ pub fn track_list(ui: &mut egui::Ui, app: &mut App) {
                     open_sound = Some(i);
                     ui.close();
                 }
+                ui.menu_button("Echo…", |ui| crate::song_build::echo_controls(ui, app, i));
+                if score::expand::Echo::of(&app.doc.song().tracks[i]).is_some() && ui.button("Freeze echo to notes").clicked() {
+                    app.freeze_echo(i);
+                    ui.close();
+                }
                 if ui.button("Move up").clicked() {
                     move_track = Some((i, -1));
                     ui.close();

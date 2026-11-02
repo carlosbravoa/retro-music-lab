@@ -67,6 +67,21 @@ tracks: 2
   track is a General MIDI track playing `program`. Extra keys (`mute=1`, `pan=`)
   are kept. `notes=` and `idx` are informational.
 
+## Playback settings (non-destructive)
+
+These change what plays, not the written notes; playback, the MIDI export and
+the checker apply them the same way.
+
+- **Echo** — TRACK keys `echo=<beats>` (delay, e.g. `0.75` for a dotted
+  eighth), `echo_vol=<percent>` (each repeat's velocity as a percent of the one
+  before, default `50`) and `echo_n=<repeats>` (default `1`, at most 16). Every
+  note gets delayed, quieter copies, dropped past the end of the song. The MIDI
+  export writes them as notes.
+
+  ```
+  ## TRACK 0  "Lead"  channel=0  program=80  instrument=0  echo=0.75  echo_n=2
+  ```
+
 ## Note lines
 
 ```

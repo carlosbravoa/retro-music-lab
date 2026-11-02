@@ -166,13 +166,15 @@ pub fn export_midi(song: &Song) -> Result<Vec<u8>, MidiError> {
     }
     tracks.push(to_deltas(meta));
 
-    for tr in &song.tracks {
+    for (ti, tr) in song.tracks.iter().enumerate() {
         let ch = u4::new(tr.channel & 15);
         let mut evs: Vec<(Tick, u8, TrackEventKind)> = Vec::new(); // (tick, order, kind)
         evs.push((0, 0, TrackEventKind::Meta(MetaMessage::TrackName(tr.name.as_bytes()))));
         evs.push((0, 0, TrackEventKind::Midi { channel: ch, message: MidiMessage::ProgramChange { program: u7::new(export_program(song, tr) & 127) } }));
         let mut last_cc: std::collections::HashMap<u8, u8> = std::collections::HashMap::new();
-        for n in &tr.notes {
+        // as it sounds: echoes become real notes
+        for snd in crate::expand::sounding_notes(song, ti) {
+            let n = &snd.note;
             let key = u7::new(n.pitch & 127);
             // chip effects as GM-friendly controller hints, only when they change
             let mut hints: Vec<(u8, u8)> = Vec::new();
@@ -242,5 +244,18 @@ mod tests {
         assert_eq!(back.tracks[0].notes, s.tracks[0].notes);
         assert_eq!(back.tracks[1].channel, 9);
         assert_eq!(back.tracks[1].notes[0].pitch, 36);
+    }
+
+    #[test]
+    fn echo_is_exported_as_notes() {
+        let mut s = Song::default();
+        let mut t = Track::new("Lead", 0, 81);
+        t.notes.push(Note::new(0, 240, 60, 100));
+        t.notes.push(Note::new(4 * PPQ as Tick, 240, 62, 100));
+        crate::set_attr(&mut t.attrs, "echo", "0.5");
+        s.tracks.push(t);
+        let back = import_midi(&export_midi(&s).unwrap()).unwrap();
+        let got: Vec<(Tick, u8)> = back.tracks[0].notes.iter().map(|n| (n.start, n.vel)).collect();
+        assert_eq!(got, vec![(0, 100), (480, 50), (4 * PPQ as Tick, 100)], "the last note's echo is past the song end");
     }
 }

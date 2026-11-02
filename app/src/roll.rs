@@ -756,6 +756,25 @@ impl RollView {
                 }
             }
         }
+        // the selected track's echoes (track echo=): outlined, faint, not selectable
+        if let (Some(ti), Some(tr)) = (selected, track) {
+            let c = PALETTE[ti % PALETTE.len()];
+            for e in score::expand::echo_notes(tr, song.end_tick()) {
+                let n = &e.note;
+                if (n.start as f32) > vis_hi || (n.end() as f32) < vis_lo {
+                    continue;
+                }
+                let x0 = x_of(n.start as f32);
+                let x1 = x_of(n.end() as f32).max(x0 + 2.0);
+                let y = y_of(n.pitch as f32 + 1.0);
+                let r = Rect::from_min_max(Pos2::new(x0, y + 1.0), Pos2::new(x1 - 1.0, y + row_h - 1.0)).intersect(grid);
+                if r.is_positive() {
+                    let a = (40.0 + 60.0 * n.vel as f32 / 127.0) as u8;
+                    painter.rect_filled(r, CornerRadius::same(1), Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), a / 2));
+                    painter.rect_stroke(r, CornerRadius::same(1), Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), a + 40)), egui::StrokeKind::Inside);
+                }
+            }
+        }
         if let (Some(ti), Some(tr)) = (selected, track) {
             let c = PALETTE[ti % PALETTE.len()];
             for (i, n) in tr.notes.iter().enumerate() {

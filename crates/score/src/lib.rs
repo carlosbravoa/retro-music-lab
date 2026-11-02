@@ -8,6 +8,7 @@ pub mod notes;
 pub mod parse;
 pub mod write;
 pub mod midi;
+pub mod expand;
 
 pub use model::*;
 pub use parse::{parse_score, ParseError};

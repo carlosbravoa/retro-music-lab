@@ -1,5 +1,6 @@
 //! An immutable, playback-ready snapshot of a song: flattened note events in
-//! tick order plus per-track synth routing. Built on the UI thread, swapped into
+//! tick order (the sounding notes of `score::expand`: echoes included) plus
+//! per-track synth routing. Built on the UI thread, swapped into
 //! the audio thread atomically.
 
 use score::{Song, Tick, Track};
@@ -58,8 +59,11 @@ impl Playable {
     pub fn new(song: Arc<Song>) -> Playable {
         let routes = allocate_routes(&song);
         let mut events = Vec::new();
-        for (ti, tr) in song.tracks.iter().enumerate() {
-            for (ni, n) in tr.notes.iter().enumerate() {
+        for ti in 0..song.tracks.len() {
+            // written notes plus echoes (score::expand); `note` stays the
+            // written note's index so its effects apply to the copies too
+            for snd in score::expand::sounding_notes(&song, ti) {
+                let (n, ni) = (&snd.note, snd.src);
                 events.push(Event { tick: n.start, track: ti as u16, note: ni as u32, kind: EventKind::NoteOn { key: n.pitch, vel: n.vel } });
                 // `cut=<beats>` shortens the sounding length (staccato) without changing the written one
                 let cut = score::attr(&n.effects, "cut").and_then(|v| v.parse::<f64>().ok()).filter(|b| *b > 0.0).map(|b| (b * score::PPQ as f64).round() as score::Tick);
@@ -140,6 +144,20 @@ fn allocate_routes(song: &Song) -> Vec<Route> {
             Route { kind: RouteKind::Gm, channel, program: program & 127, bank: if is_perc { 128 } else { 0 }, muted, gain, pan }
         })
         .collect()
+}
+
+#[cfg(test)]
+mod echo_tests {
+    use super::*;
+    #[test]
+    fn echo_notes_are_played() {
+        let text = "# SCORE v2\ntempo: 120 bpm\n## TRACK 0 \"L\" channel=0 program=1 echo=0.5 echo_vol=50 echo_n=2\n001:01.00 C4 0.25 v100\n002:01.00 D4 1 v100\n";
+        let song = score::parse_score(text).unwrap();
+        let p = Playable::new(Arc::new(song));
+        let ons: Vec<(Tick, u8, u32)> = p.events.iter().filter_map(|e| match e.kind { EventKind::NoteOn { vel, .. } => Some((e.tick, vel, e.note)), _ => None }).collect();
+        let q = score::PPQ as Tick;
+        assert_eq!(ons, vec![(0, 100, 0), (q / 2, 50, 0), (q, 25, 0), (4 * q, 100, 1), (4 * q + q / 2, 50, 1)], "the second note's 2nd echo starts at the song end");
+    }
 }
 
 #[cfg(test)]
