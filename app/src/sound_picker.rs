@@ -718,7 +718,7 @@ mod tests {
 
     #[test]
     fn use_is_one_undo_step_named_after_track_and_sound() {
-        let (_eng, mut app) = app();
+        let (mut eng, mut app) = app();
         app.open_picker(1);
         assert_eq!(app.selected, Some(1), "the edited track becomes the selected one");
         assert_eq!(app.picker.as_ref().unwrap().cat, Category::Song);
@@ -727,6 +727,16 @@ mod tests {
         app.picker_choose(lead.choice, false);
         app.picker_audition(); // a preview, not an edit
         assert!(!app.doc.can_undo());
+        // the preview is what plays: Keys has a SoundFont sound and no
+        // SoundFont is loaded here, so only the chip preview can sound
+        app.audition(1, 60);
+        let mut buf = vec![0f32; 512];
+        let mut peak = 0f32;
+        for _ in 0..20 {
+            eng.render(&mut buf);
+            peak = buf.iter().fold(peak, |m, v| m.max(v.abs()));
+        }
+        assert!(peak > 0.01, "audition of the preview is silent: {peak}");
         assert_eq!(app.picker_use(), UseOutcome::Applied);
         assert!(app.picker.is_none());
         assert_eq!(app.doc.undo_labels().next(), Some("sound of Keys: Lead 50%"));
@@ -734,9 +744,21 @@ mod tests {
         assert_eq!(kind_tag(app.doc.song().instrument_for_track(&app.doc.song().tracks[1])), "NES");
         // cancel changes nothing
         app.open_picker(0);
-        app.picker_choose(Choice::Gm(40), true);
+        app.picker_choose(Choice::New { name: "Pluck".into(), params: owned(&[("chip", "nes"), ("voice", "pulse")]) }, true);
         app.picker_cancel();
-        assert_eq!(app.doc.song().tracks[0].program, 80);
+        assert_eq!(app.doc.song().tracks[0].instrument, None);
+        // the document's song is back in the engine: Lead is GM again, silent without a SoundFont
+        app.handle.send(engine::Command::Panic);
+        for _ in 0..40 {
+            eng.render(&mut buf);
+        }
+        app.audition(0, 60);
+        let mut peak = 0f32;
+        for _ in 0..20 {
+            eng.render(&mut buf);
+            peak = buf.iter().fold(peak, |m, v| m.max(v.abs()));
+        }
+        assert!(peak < 0.001, "the preview outlived Cancel: {peak}");
         assert_eq!(app.doc.undo_labels().count(), 1);
     }
 
