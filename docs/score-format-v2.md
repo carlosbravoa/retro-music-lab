@@ -146,4 +146,8 @@ bar:beat  note  dur  vNN  [effect=value ...]   # comment
 | `cut=0.5` | cut the note after this many beats (staccato) |
 
 `#` starts a comment when preceded by whitespace (so `C#4` is still a note).
-Blank lines and unknown `##` blocks are ignored, so older tools keep working.
+Blank lines are ignored. Content from a newer build is kept, not lost:
+unknown `k=v` attributes on SECTION, TRACK and INSTRUMENT lines stay on
+their line, and an unknown `## BLOCK ...` line is kept together with its
+body lines (up to the next `##`) and written back verbatim after the known
+blocks. Playback ignores both; the checker warns about them.

@@ -145,6 +145,8 @@ pub fn parse_score(text: &str) -> Result<Song, ParseError> {
     let mut seen_block = false;
     // inside an `## AUTOMATION` block: index into song.automation
     let mut in_auto: Option<usize> = None;
+    // inside an unknown `##` block: its text is collected into song.extra_blocks
+    let mut in_extra = false;
 
     for (idx, raw) in text.lines().enumerate() {
         let line = idx + 1;
@@ -155,6 +157,7 @@ pub fn parse_score(text: &str) -> Result<Song, ParseError> {
         if s.trim_start().starts_with("##") {
             seen_block = true;
             in_auto = None;
+            in_extra = false;
             let Some((kind, toks)) = block_tokens(s) else { continue };
             match kind.as_str() {
                 "AUTOMATION" => {
@@ -193,8 +196,22 @@ pub fn parse_score(text: &str) -> Result<Song, ParseError> {
                     song.tempos.retain(|t| t.tick != tick);
                     song.tempos.push(TempoChange { tick, bpm });
                 }
-                _ => {} // unknown block: ignored, like the Python tools do
+                _ => {
+                    // Unknown block (from a newer build): keep it and its
+                    // body lines verbatim so a round trip does not lose it.
+                    if let Some(t) = cur.take() {
+                        tracks.push(t);
+                    }
+                    song.extra_blocks.push(s.trim_start().to_string());
+                    in_extra = true;
+                }
             }
+            continue;
+        }
+        if in_extra {
+            let block = song.extra_blocks.last_mut().expect("in_extra implies a block");
+            block.push('\n');
+            block.push_str(s);
             continue;
         }
         if s.trim_start().starts_with('#') {
@@ -355,6 +372,7 @@ fn parse_section(toks: &[String], line: usize) -> Result<Section, ParseError> {
     let mut repeat = 1;
     let mut instruments = Vec::new();
     let mut transpose: i8 = 0;
+    let mut attrs: Attrs = Vec::new();
     for t in toks {
         if let Some((k, v)) = split_kv(t) {
             match k {
@@ -378,7 +396,8 @@ fn parse_section(toks: &[String], line: usize) -> Result<Section, ParseError> {
                         instruments.push((t.trim().parse::<u32>().map_err(|_| bad())?, i.trim().parse::<u32>().map_err(|_| bad())?));
                     }
                 }
-                _ => return Err(err(line, format!("unknown SECTION attribute '{k}'"))),
+                // a newer build's attribute: kept for the round trip
+                _ => attrs.push((k.to_string(), v.to_string())),
             }
         } else if name.is_none() {
             name = Some(t.clone());
@@ -387,7 +406,7 @@ fn parse_section(toks: &[String], line: usize) -> Result<Section, ParseError> {
         }
     }
     let (start_bar, end_bar) = bars.ok_or_else(|| err(line, "SECTION needs bars=a-b"))?;
-    Ok(Section { name: name.unwrap_or_else(|| "section".into()), start_bar, end_bar, repeat: repeat.max(1), instruments, transpose })
+    Ok(Section { name: name.unwrap_or_else(|| "section".into()), start_bar, end_bar, repeat: repeat.max(1), instruments, transpose, attrs })
 }
 
 #[cfg(test)]
@@ -484,6 +503,21 @@ swing: 10%
         assert!(e.msg.contains("outside 0..100"), "{}", e.msg);
         let e = parse_score("## AUTOMATION param=volume\n").unwrap_err();
         assert!(e.msg.contains("track=N"));
+    }
+
+    #[test]
+    fn unknown_blocks_and_attributes_are_kept() {
+        let text = "## INSTRUMENT 0 \"a\" chip=nes future=1\n## SECTION A bars=1-2 colour=red\n## TRACK \"a\" channel=0 instrument=0 shine=3\n001:01.00 C4 1 v100\n## LYRICS lang=en\n# a comment inside\n001:01.00  hello world\n001:02.00  again\n## TRACK \"b\" channel=1\n001:01.00 D4 1 v100\n";
+        let s = parse_score(text).unwrap();
+        assert_eq!(s.tracks.len(), 2);
+        assert_eq!(s.tracks[0].notes.len(), 1, "the block ends the track before it");
+        assert_eq!(s.tracks[1].notes.len(), 1, "a known block ends the unknown one");
+        assert_eq!(s.extra_blocks, vec!["## LYRICS lang=en\n# a comment inside\n001:01.00  hello world\n001:02.00  again".to_string()]);
+        assert_eq!(s.sections[0].attrs, vec![("colour".to_string(), "red".to_string())]);
+        assert_eq!(s.tracks[0].attrs, vec![("shine".to_string(), "3".to_string())]);
+        assert_eq!(s.instruments[0].get("future"), Some("1"));
+        // known attributes still validate
+        assert!(parse_score("## SECTION A bars=1-2 repeat=x\n").is_err());
     }
 
     #[test]

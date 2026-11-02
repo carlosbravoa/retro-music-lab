@@ -36,7 +36,9 @@ give them chip sounds.
    bars. Write notes in bar order.
 4. **Validate.** `scripts/chipsmith.sh --check song.score` (finds the binary;
    see below). Fix every `error`, read every `warning`; `OK` or `OK with N
-   warning(s)` means it will play. Exit code 1 on errors. Then, if useful,
+   warning(s)` means it will play. Exit code 1 on errors. A warning about an
+   unknown block or attribute means the file is from a newer build (or has a
+   typo): it is kept on save but does nothing here. Then, if useful,
    `scripts/chipsmith.sh song.score --render out.wav --seconds 20` to listen
    or inspect the WAV.
 5. **Deliver.** Save the `.score` next to the user's files, or if the app is

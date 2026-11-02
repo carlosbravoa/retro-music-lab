@@ -77,6 +77,9 @@ pub fn write_score(song: &Song) -> String {
                 let pairs: Vec<String> = s.instruments.iter().map(|(t, i)| format!("{t}:{i}")).collect();
                 let _ = write!(rep, "  inst={}", pairs.join(","));
             }
+            if !s.attrs.is_empty() {
+                let _ = write!(rep, "  {}", fmt_attrs(&s.attrs));
+            }
             let _ = writeln!(o, "## SECTION {}  bars={}-{}{}", quoted(&s.name), s.start_bar, s.end_bar, rep);
         }
         o.push('\n');
@@ -129,6 +132,11 @@ pub fn write_score(song: &Song) -> String {
         }
         o.push('\n');
     }
+    // blocks from a newer build, verbatim
+    for b in &song.extra_blocks {
+        let _ = writeln!(o, "{b}");
+        o.push('\n');
+    }
     o
 }
 
@@ -141,7 +149,7 @@ mod tests {
     fn roundtrip_text() {
         let mut s = Song { title: "T".into(), key: Some("C major".into()), ..Default::default() };
         s.instruments.push(Instrument { id: 0, name: "lead".into(), params: vec![("chip".into(), "nes".into()), ("voice".into(), "pulse".into())] });
-        s.sections.push(Section { name: "A".into(), start_bar: 1, end_bar: 4, repeat: 2, instruments: vec![(0, 0), (1, 0)], transpose: 2 });
+        s.sections.push(Section { name: "A".into(), start_bar: 1, end_bar: 4, repeat: 2, instruments: vec![(0, 0), (1, 0)], transpose: 2, ..Default::default() });
         s.sections.push(Section { name: "B".into(), start_bar: 5, end_bar: 8, repeat: 1, transpose: -3, ..Default::default() });
         s.tempos.push(TempoChange { tick: s.tick_at(3, 1.0), bpm: 90.0 });
         let mut t = Track::new("Lead", 0, 80);
@@ -164,6 +172,19 @@ mod tests {
         assert!(text.contains("Kick"));
         assert!(text.contains("transpose=+2  inst=0:0,1:0"), "{text}");
         assert!(text.contains("transpose=-3"));
+    }
+
+    #[test]
+    fn unknown_content_survives_a_round_trip() {
+        let text = "## SECTION A bars=1-2 colour=red\n## TRACK \"a\" channel=0 shine=3\n001:01.00 C4 1 v100\n## LYRICS lang=en\n001:01.00  hello\n\n## MARKERS\n001:01.00 start\n";
+        let s = parse_score(text).unwrap();
+        let out = write_score(&s);
+        assert!(out.contains("## SECTION \"A\"  bars=1-2  colour=red"), "{out}");
+        assert!(out.contains("## LYRICS lang=en\n001:01.00  hello\n"), "{out}");
+        assert!(out.contains("## MARKERS\n001:01.00 start\n"), "{out}");
+        let back = parse_score(&out).unwrap();
+        assert_eq!(back, s, "{out}");
+        assert_eq!(write_score(&back), out, "stable on a second trip");
     }
 
     #[test]

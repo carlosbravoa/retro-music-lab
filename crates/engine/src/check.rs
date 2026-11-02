@@ -491,6 +491,15 @@ pub fn check(song: &Song) -> Report {
             r.push(Level::Warning, format!("section \"{}\": ends at bar {} but the song has {} bar(s)", s.name, s.end_bar, bars));
             r.at(None, Some(song.tick_of_bar(s.start_bar.max(1))), Vec::new());
         }
+        for (k, _) in &s.attrs {
+            r.push(Level::Warning, format!("section \"{}\": '{k}' is not a SECTION attribute; kept in the file but ignored", s.name));
+        }
+    }
+
+    // ---- blocks from a newer build -------------------------------------
+    for b in &song.extra_blocks {
+        let head = b.lines().next().unwrap_or("");
+        r.push(Level::Warning, format!("unknown block '{head}': kept in the file but ignored by this build"));
     }
 
     // findings about one track or instrument that were not given a place: by their label
@@ -592,6 +601,15 @@ mod tests {
         assert_eq!(duty.instrument, Some(0));
         let empty = r.findings.iter().find(|f| f.text.contains("no notes")).unwrap();
         assert_eq!((empty.track, empty.tick), (Some(1), None));
+    }
+
+    #[test]
+    fn unknown_blocks_only_warn() {
+        let text = "# SCORE v2\ntempo: 120 bpm\n\n## SECTION A bars=1-1 colour=red\n## TRACK 0 \"Lead\" channel=0 program=80\n001:01.00 C4 1 v100\n## LYRICS\n001:01.00 la la\n";
+        let r = check(&score::parse_score(text).unwrap());
+        assert_eq!(r.errors(), 0, "{}", r.to_text());
+        assert!(r.findings.iter().any(|f| f.text.contains("unknown block '## LYRICS'")), "{}", r.to_text());
+        assert!(r.findings.iter().any(|f| f.text.contains("'colour'")), "{}", r.to_text());
     }
 
     #[test]

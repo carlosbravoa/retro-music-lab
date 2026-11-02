@@ -101,6 +101,9 @@ pub struct Section {
     /// Semitones added at playback to the melodic notes that start in the
     /// section (`transpose=+2`); drum tracks and kits are left alone.
     pub transpose: i8,
+    /// `k=v` attributes this build does not know, kept in order so a file
+    /// from a newer build survives a round trip.
+    pub attrs: Attrs,
 }
 
 /// An automation lane (`## AUTOMATION track=N param=volume`): points of
@@ -188,6 +191,10 @@ pub struct Song {
     pub automation: Vec<Automation>,
     /// Header lines we do not interpret, preserved verbatim (`key: value`).
     pub extra_header: Attrs,
+    /// `## BLOCK` kinds this build does not know: each entry is the block
+    /// line followed by its body lines (up to the next `##`), joined by
+    /// newlines, written back verbatim after the known blocks.
+    pub extra_blocks: Vec<String>,
 }
 
 impl Default for Song {
@@ -206,6 +213,7 @@ impl Default for Song {
             tracks: Vec::new(),
             automation: Vec::new(),
             extra_header: Vec::new(),
+            extra_blocks: Vec::new(),
         }
     }
 }
