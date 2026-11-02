@@ -161,7 +161,8 @@ advance, Delete clears a cell, Ctrl+C / Ctrl+V copy the cell and paste at
 the cursor. Right-click a bar row's position for the tempo menu.
 
 **Step entry** (Step, Ctrl+E): with the transport stopped, every key you
-press writes a note at the playhead and moves on by the grid. Ctrl+Shift+L
+press writes a note at the playhead and moves on by the grid (a chord in
+chord mode); Enter, or the Rest button beside Step, leaves a rest. Ctrl+Shift+L
 loops the bars of the selection.
 
 ## Recording

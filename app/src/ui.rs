@@ -749,6 +749,9 @@ impl App {
                     }
                 });
                 ui.toggle_value(&mut self.step_record, "Step").on_hover_text("Ctrl+E: while stopped, keys write notes at the playhead and advance by the grid");
+                if self.step_record && ui.button("Rest").on_hover_text("Enter: leave a rest, one grid step").clicked() {
+                    self.step_rest();
+                }
                 ui.toggle_value(&mut self.scale_lock, "Scale").on_hover_text("Ctrl+K: keys snap to the song key");
                 ui.toggle_value(&mut self.chord_mode, "Chord").on_hover_text("Ctrl+H: one key plays a diatonic triad");
                 ui.separator();
@@ -1654,7 +1657,7 @@ impl App {
                             ("Drag on empty space", "roll: box-select notes (Shift adds, Ctrl toggles; touch: Select toggle in the header)"),
                             ("Alt+drag / middle-drag", "roll: pan"),
                             ("Right-click", "roll: note menu (delete, arpeggio, slide, duty, vibrato)"),
-                            ("Ctrl+E", "step record: keys write at the playhead and advance"),
+                            ("Ctrl+E", "step record: keys write at the playhead and advance; Enter (or Rest) leaves a rest"),
                             ("Ctrl+Shift+L", "loop the bars of the selection"),
                             ("Ctrl+D", "duplicate the selection one phrase later"),
                             ("Shift+click", "roll: add to selection"),

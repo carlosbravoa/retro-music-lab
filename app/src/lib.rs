@@ -36,6 +36,8 @@ mod ui;
 mod input_tests;
 #[cfg(test)]
 mod usability_tests;
+#[cfg(test)]
+mod state_tests;
 mod render;
 mod roll;
 mod samples_ui;
@@ -702,6 +704,18 @@ impl App {
                 self.set_status(format!("SoundFont: {e}"));
             }
         }
+    }
+
+    /// Step record: leave a rest, moving the playhead one grid step on
+    /// (Enter, or the Rest button next to Step).
+    pub fn step_rest(&mut self) {
+        if !self.step_record || self.handle.status.is_playing() {
+            return;
+        }
+        let step = self.quant.ticks();
+        let tick = self.play_pos() / step * step;
+        self.seek_src(tick + step);
+        self.roll.follow = true;
     }
 
     /// Wheel `which` (0 bend, 1 mod) to where a finger is.
@@ -1722,6 +1736,7 @@ impl App {
                 self.grid.scroll_to_cursor = true;
                 return;
             }
+            Some(Keycode::Return) if self.step_record => return self.step_rest(),
             Some(Keycode::Delete) | Some(Keycode::Backspace) => return self.delete_selection(),
             Some(Keycode::Z) if ctrl && shift => return self.redo_steps(1),
             Some(Keycode::Z) if ctrl => return self.undo_steps(1),

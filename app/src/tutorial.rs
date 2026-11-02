@@ -6,7 +6,7 @@ use crate::theme::{self, ACCENT, OK, TEXT_DIM};
 use crate::ui::RightTab;
 use crate::App;
 use egui::{Align2, RichText, Vec2};
-use score::{Song, Track};
+use score::Track;
 
 pub struct Step {
     pub title: &'static str,
@@ -54,12 +54,6 @@ fn drums(app: &App) -> Option<&Track> {
 
 fn selected(app: &App) -> Option<&Track> {
     app.selected.and_then(|i| app.doc.song().tracks.get(i))
-}
-
-fn notes_in_bar(song: &Song, t: &Track, bar: u32) -> usize {
-    let lo = song.tick_of_bar(bar);
-    let hi = song.tick_of_bar(bar + 1);
-    t.notes.iter().filter(|n| n.start >= lo && n.start < hi).count()
 }
 
 fn drum_notes(app: &App) -> usize {
@@ -157,16 +151,13 @@ pub fn tutorials() -> Vec<Tutorial> {
                 },
                 Step {
                     title: "Fill before the repeat",
-                    text: "In the Assist tab click Fill in: it writes a one-bar drum fill in the last bar so the loop leads back into itself. Click again to try the next variant; Ctrl+Z undoes any of them.",
+                    text: "Press End to put the playhead in the last bar, then in the Assist tab click Fill in: it writes a one-bar drum fill in the playhead's bar so the loop leads back into itself. Click again to try the next variant; Ctrl+Z undoes any of them.",
                     prepare: |a| {
                         assist_tab(a);
-                        let song = a.doc.song();
-                        a.tut.baseline = drums(a).map(|t| notes_in_bar(song, t, 4)).unwrap_or(0);
+                        note_undo(a);
                     },
-                    done: |a| {
-                        let song = a.doc.song();
-                        drums(a).map(|t| notes_in_bar(song, t, 4)).unwrap_or(0) != a.tut.baseline
-                    },
+                    // the fill goes in the playhead's bar, wherever that is
+                    done: |a| undo_depth(a) > a.tut.baseline && a.doc.undo_labels().next().map(|l| l.starts_with("fill in")).unwrap_or(false),
                 },
                 Step {
                     title: "Play hi-hats live",
@@ -403,6 +394,24 @@ impl App {
         }
     }
 
+    /// The current step's check passes.
+    pub fn tutorial_done(&self) -> bool {
+        let Some((ti, si)) = self.tut.active else { return false };
+        (tutorials()[ti].steps[si].done)(self)
+    }
+
+    /// Next (or Finish on the last step); also what skip does.
+    pub fn tutorial_next(&mut self) {
+        let Some((ti, si)) = self.tut.active else { return };
+        let tuts = tutorials();
+        if si + 1 < tuts[ti].steps.len() {
+            self.tut.active = Some((ti, si + 1));
+            self.begin_step();
+        } else {
+            self.finish_tutorial(tuts[ti].id);
+        }
+    }
+
     fn finish_tutorial(&mut self, id: &str) {
         if !self.tut.completed.iter().any(|c| c == id) {
             self.tut.completed.push(id.to_string());
@@ -473,7 +482,6 @@ impl App {
                     }
                 });
             });
-        let id = t.id;
         drop(tuts);
         if !open {
             self.tut.active = None;
@@ -484,12 +492,7 @@ impl App {
             self.tut.active = Some((ti, si - 1));
             self.begin_step();
         } else if next || skip {
-            if si + 1 < n {
-                self.tut.active = Some((ti, si + 1));
-                self.begin_step();
-            } else {
-                self.finish_tutorial(id);
-            }
+            self.tutorial_next();
         }
     }
 
