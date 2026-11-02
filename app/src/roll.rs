@@ -740,6 +740,16 @@ impl RollView {
                     painter.rect_filled(row.intersect(grid), CornerRadius::ZERO, crate::theme::faint(crate::theme::ACCENT_2, alpha));
                 }
             }
+        }
+        // the keys in a second pass: shapes with another clip rect become
+        // another mesh (one GL draw), so alternating row / key per pitch cost
+        // two draws per row; key by key after the rows it is one
+        for r in 0..rows {
+            let p = top_pitch - r;
+            if !(0..=127).contains(&p) {
+                continue;
+            }
+            let y = y_of(p as f32 + 1.0);
             let key = Rect::from_min_size(Pos2::new(rect.min.x, y), Vec2::new(kw - 2.0, self.row_h - 1.0));
             // names grow with the rows, up to a readable 13 pt
             let name_size = (self.row_h * 0.55).clamp(8.0, 13.0);

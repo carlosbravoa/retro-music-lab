@@ -227,6 +227,9 @@ pub struct App {
     pub check_cache: Option<(u64, engine::check::Report)>,
     /// File > Export > WAV audio running in the background.
     pub wav_job: Option<render::WavJob>,
+    /// Time the piano roll took to build its shapes this frame
+    /// (`CHIPSMITH_FRAME_STATS=1`).
+    pub roll_time: std::time::Duration,
     /// A running NSF export: its file and the worker's result.
     pub nsf_job: Option<(PathBuf, std::sync::mpsc::Receiver<Result<engine::nsf::NsfExport, String>>)>,
 }
@@ -301,6 +304,7 @@ impl App {
             check_cache: None,
             wav_job: None,
             nsf_job: None,
+            roll_time: std::time::Duration::ZERO,
         }
     }
 
@@ -1725,6 +1729,8 @@ struct Cli {
     seconds: Option<f64>,
     screenshot: Option<PathBuf>,
     frames: u32,
+    /// `--frames` was given (without `--screenshot` it ends the run).
+    frames_set: bool,
     play: bool,
     demo: Option<String>,
     grid: bool,
@@ -1741,7 +1747,7 @@ struct Cli {
 }
 
 fn parse_cli() -> Result<Cli> {
-    let mut cli = Cli { path: None, render: None, nsf: None, seconds: None, screenshot: None, frames: 30, play: false, demo: None, grid: false, pads: false, no_mcp: false, midi_out: None, midi_in: None, midi_all: false, scale: None, size: (1280, 760), check: false, save: None, tutorial: None };
+    let mut cli = Cli { path: None, render: None, nsf: None, seconds: None, screenshot: None, frames: 30, frames_set: false, play: false, demo: None, grid: false, pads: false, no_mcp: false, midi_out: None, midi_in: None, midi_all: false, scale: None, size: (1280, 760), check: false, save: None, tutorial: None };
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -1749,7 +1755,10 @@ fn parse_cli() -> Result<Cli> {
             "--nsf" => cli.nsf = Some(PathBuf::from(args.next().context("--nsf needs a .nsf path")?)),
             "--seconds" => cli.seconds = Some(args.next().context("--seconds needs a number")?.parse()?),
             "--screenshot" => cli.screenshot = Some(PathBuf::from(args.next().context("--screenshot needs a .ppm path")?)),
-            "--frames" => cli.frames = args.next().context("--frames needs a number")?.parse()?,
+            "--frames" => {
+                cli.frames = args.next().context("--frames needs a number")?.parse()?;
+                cli.frames_set = true;
+            }
             "--play" => cli.play = true,
             "--check" => cli.check = true,
             "--tutorial" => cli.tutorial = Some(args.next().context("--tutorial needs an id: first-beat|melody|accompany|sound|arrange")?),
@@ -1862,7 +1871,9 @@ pub fn run() -> Result<()> {
     }
     let mut window = builder.build().context("create window")?;
     let _gl_ctx = window.gl_create_context().map_err(anyhow::Error::msg)?;
-    let _ = window.subsystem().gl_set_swap_interval(SwapInterval::VSync);
+    // frame stats measure the UI's own cost: no waiting for the display
+    let vsync = if std::env::var_os("CHIPSMITH_FRAME_STATS").is_some() { SwapInterval::Immediate } else { SwapInterval::VSync };
+    let _ = window.subsystem().gl_set_swap_interval(vsync);
     // GLSL 150 on the desktop; the adaptive shaders also compile as GLSL ES 1.00
     // inside the GLES 3.0 context Android gives us.
     let shader = || if platform::ANDROID { ShaderVersion::Adaptive } else { ShaderVersion::Default };
@@ -2015,6 +2026,9 @@ pub fn run() -> Result<()> {
     let mut fps_t = Instant::now();
     let mut fps_n = 0u32;
     let mut text_active = false;
+    // CHIPSMITH_FRAME_STATS=1 prints the UI's CPU time per frame every second:
+    // building the shapes (of which the piano roll), tessellating, painting
+    let mut stats = std::env::var_os("CHIPSMITH_FRAME_STATS").map(|_| FrameStats::default());
     // An event picked up while idling (see the end of the loop) is handled first.
     let mut pending: Vec<Event> = Vec::new();
 
@@ -2091,14 +2105,25 @@ pub fn run() -> Result<()> {
             gl::Clear(gl::COLOR_BUFFER_BIT);
         }
         egui_state.input.time = Some(start.elapsed().as_secs_f64());
+        let t0 = Instant::now();
         egui_ctx.begin_pass(egui_state.input.take());
         app.ui(&egui_ctx);
         let FullOutput { platform_output, textures_delta, shapes, pixels_per_point, viewport_output, .. } = egui_ctx.end_pass();
         egui_state.process_output(&window, &platform_output);
+        let t1 = Instant::now();
         let jobs = egui_ctx.tessellate(shapes, pixels_per_point);
+        let t2 = Instant::now();
+        let meshes = jobs.len();
         painter.paint_jobs(None, textures_delta, jobs);
+        if let Some(s) = stats.as_mut() {
+            s.add(t1 - t0, app.roll_time, t2 - t1, t2.elapsed(), meshes);
+        }
         frame_no += 1;
         if app.quit {
+            break 'running;
+        }
+        if cli.screenshot.is_none() && cli.frames_set && frame_no >= cli.frames {
+            // --frames without --screenshot: run that many frames and quit (timing runs)
             break 'running;
         }
         if let Some(shot) = &cli.screenshot {
@@ -2147,10 +2172,52 @@ pub fn run() -> Result<()> {
             }
         }
     }
+    if let Some(s) = stats.as_mut() {
+        s.total();
+    }
     app.save_settings();
     app.close_midi_port();
     app.midi_in.clear();
     Ok(())
+}
+
+/// UI frame timings for `CHIPSMITH_FRAME_STATS=1`: a line per second of
+/// averages per frame, and one for the whole run at exit.
+#[derive(Default)]
+struct FrameStats {
+    since: Option<Instant>,
+    /// (frames, ui, roll, tessellate, paint, meshes) in the current second and in total.
+    sec: (u32, f64, f64, f64, f64, f64),
+    all: (u32, f64, f64, f64, f64, f64),
+}
+
+impl FrameStats {
+    fn add(&mut self, ui: std::time::Duration, roll: std::time::Duration, tess: std::time::Duration, paint: std::time::Duration, meshes: usize) {
+        let since = *self.since.get_or_insert_with(Instant::now);
+        let ms = |d: std::time::Duration| d.as_secs_f64() * 1000.0;
+        for acc in [&mut self.sec, &mut self.all] {
+            acc.0 += 1;
+            acc.1 += ms(ui);
+            acc.2 += ms(roll);
+            acc.3 += ms(tess);
+            acc.4 += ms(paint);
+            acc.5 += meshes as f64;
+        }
+        if since.elapsed().as_secs_f64() >= 1.0 {
+            Self::print("frame", self.sec);
+            self.sec = Default::default();
+            self.since = Some(Instant::now());
+        }
+    }
+
+    fn total(&self) {
+        Self::print("total", self.all);
+    }
+
+    fn print(what: &str, (n, ui, roll, tess, paint, meshes): (u32, f64, f64, f64, f64, f64)) {
+        let n = n.max(1) as f64;
+        eprintln!("{what} stats: {:.0} frames, ui {:.3} ms (roll {:.3}), tessellate {:.3} ms, paint {:.3} ms ({:.0} meshes), cpu {:.3} ms per frame", n, ui / n, roll / n, tess / n, paint / n, meshes / n, (ui + tess + paint) / n);
+    }
 }
 
 /// Wakes the UI thread from `wait_event_timeout` by pushing an SDL user

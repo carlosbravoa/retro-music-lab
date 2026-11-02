@@ -970,7 +970,10 @@ impl App {
                 self.roll.key = self.key();
                 self.roll.shade_scale = self.uist.key_rows;
                 self.roll.repeats = repeats.clone();
-                match self.roll.show(ui, self.doc.song(), self.selected, played, playing, self.quant.ticks(), &extra, ann.as_ref()) {
+                let roll_t0 = std::time::Instant::now();
+                let roll_action = self.roll.show(ui, self.doc.song(), self.selected, played, playing, self.quant.ticks(), &extra, ann.as_ref());
+                self.roll_time = roll_t0.elapsed();
+                match roll_action {
                     RollAction::Seek(t) => self.handle.send(Command::Seek(t)),
                     RollAction::AddNote { start, pitch } => {
                         if let Some(ti) = self.selected {

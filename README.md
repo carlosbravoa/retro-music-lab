@@ -116,8 +116,15 @@ Headless, no window or audio device:
 chipsmith song.score --check                        # validate; exit 1 on errors
 chipsmith song.mid --save song.score                # convert
 chipsmith --demo c64 --save demo.score              # write a demo to study
+chipsmith song.score --nsf song.nsf                 # NES tracks as an NSF
 cargo install --path app --locked                   # puts chipsmith in ~/.cargo/bin
 ```
+
+UI cost: `CHIPSMITH_FRAME_STATS=1` prints the CPU time per frame every second
+(building the shapes, of which the piano roll, tessellating, painting, and
+the number of meshes, each one GL draw) and a total at exit, with vsync off;
+`--frames N` without `--screenshot` quits after N frames:
+`CHIPSMITH_FRAME_STATS=1 chipsmith --demo nes --play --frames 600`.
 
 ## MIDI input
 
