@@ -108,7 +108,7 @@ another one the same way, without a restart.
   on-screen piano. Drag them with the mouse or a finger while another
   finger plays; a MIDI keyboard's wheels move them too.
 
-![Pads and the channel view while the demo plays](img/pads.png)
+![The Pads tab of the dock while the demo plays](img/pads.png)
 
 - **Pads**: sixteen pads laid out like the numeric keypad (`7 8 9 -` /
   `4 5 6 +` / `1 2 3 Enter` / `0 . * /`) that play sounds rather than
@@ -123,8 +123,9 @@ another one the same way, without a restart.
   a pad another sound, a fixed note (Note…) or a sample. The pads have their
   own track (`plays:`): on Auto, drum pads play the drum track and scale or
   chord pads a melodic one, so you can play drums on the pads and the lead
-  on the keyboard at once. The header collapses the panel (▸ Pads) or hides
-  it (✕); its top edge drags to resize it.
+  on the keyboard at once. The pads are a tab of the dock above the piano
+  (see Settings and display): tap Pads again to collapse the dock, ✕ hides
+  the tab; the dock's top edge drags to resize it.
 
 ## Writing drums and notes
 
@@ -241,10 +242,12 @@ real chip: one note per sound unless its `poly=` says otherwise, voices are
 stolen, and drum hits cut each other on the shared channel, as on the
 console. The NSF export always plays this way.
 
-**Channels** (View > Channels, see the picture above) shows every chip's
-hardware channels side by side (NES Pulse 1, Pulse 2, Triangle, Noise, DPCM;
-Game Boy Wave; SID Voice 1-3; POKEY Ch 1-4), each with the sound, track and
-note on it and a level bar. Without Hardware accurate, extra chips show as
+![The Channels tab while the demo plays](img/channels.png)
+
+**Channels** (View > Channels, a tab of the dock above the piano) shows
+every chip's hardware channels side by side (NES Pulse 1, Pulse 2,
+Triangle, Noise, DPCM; Game Boy Wave; SID Voice 1-3; POKEY Ch 1-4), each
+with the sound, track and note on it and a level bar. Without Hardware accurate, extra chips show as
 `#2`, `#3`, so you see when a song needs more than the real chip.
 
 ## Samples
@@ -341,8 +344,9 @@ exports write what they sound like, and the checker counts them):
 - **Ghost notes**: View > Ghost notes draws the other tracks faintly behind
   the selected one; drums only behind drums.
 - **Check song**: the status bar shows `✓ check` or `N warnings`; click it
-  (or View > Check song) for the list, with Go to each finding's track and
-  notes.
+  (or View > Check song) for the list in the dock's Check song tab, with Go
+  to each finding's track and notes; click the verdict again to collapse
+  the dock. The dock's tab row shows the verdict too, whichever tab is open.
 
 `skills/chipsmith-score/examples/song-building.score` uses all of them.
 
@@ -381,15 +385,19 @@ instead of the SoundFont (`chipsmith --demo gm --midi-out DOREMiDi
 
 Settings live in `~/.config/chipsmith/settings` (MIDI ports, grid,
 metronome, velocity, octave, SoundFont path, recent files, pad banks, which
-panels are open). The UI follows the screen's DPI; `--scale 2`, `--size
+dock tab is open). The UI follows the screen's DPI; `--scale 2`, `--size
 1920x1080` and Ctrl+= / Ctrl+- / Ctrl+0 change it. The View menu holds the
 keyboard strip, wheels, pads, channels, Check song, big piano keys,
 oscilloscope, hints, ghost notes, the volume lane, scale row shading and
-Follow. Pads, Channels and Check song stack above the piano and together
-take at most 65 % of the space between the transport and the piano, so the
-roll or grid always keeps a third of it; when they want more, the lowest
-one gives way first and a squeezed section scrolls. Check song is as tall
-as its list, up to five lines.
+Follow. Pads, Channels and Check song are the tabs of one dock above the
+piano; View decides which tabs are there. A tab shows its body and keeps
+its own height: drag the dock's top edge to resize Pads or Channels, Check
+song is as tall as its list, up to five lines. Tap the active tab (or the
+▾ at the left of the row) to collapse the dock to its tab row and any tab
+to bring it back; ✕ at the right hides the active tab (View shows it
+again). The dock takes at most 65 % of the space between the transport and
+the piano, so the roll or grid always keeps a third of it; in a window too
+short for a tab, its body scrolls.
 
 ## Keyboard shortcuts
 

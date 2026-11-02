@@ -26,4 +26,3 @@ and delete items as they land. (NES DPCM landed in wave B.)
 
 - **Bluetooth MIDI on Android.**
 - **The Check section clips a two-line finding when compact.**
-- **Pads shrink first in the dock**; Carlos to confirm the order.

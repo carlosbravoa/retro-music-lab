@@ -1,6 +1,6 @@
 //! The on-screen pads panel (View > Pads): a bank selector, a 4x4 grid laid
-//! out like the numeric keypad, and the sound menu of each pad (the header
-//! and the resizable panel are a `dock::section`). The mouse
+//! out like the numeric keypad, and the sound menu of each pad (the tab row
+//! and the resizable panel are the dock's, `dock.rs`). The mouse
 //! plays a pad while pressed; fingers are handled by `App::finger` through
 //! [`App::pad_hits`] so several pads can sound at once. Right-click a pad,
 //! or turn on Edit (the touch answer) and tap it, to assign a sound.
