@@ -372,7 +372,10 @@ is the same app on a touch screen: tap where a mouse clicks, long-press
 where it right-clicks, two fingers to pinch and pan the roll, several
 fingers on the big piano keys and the pads at once. Files open and save
 through an in-app browser on the app's documents folder. MIDI in and out
-work over USB OTG, with hot-plug.
+work over USB OTG, with hot-plug. Sound goes out through AAudio, Android's
+current audio API; Song tab > Output > Audio engine switches to the older
+OpenSL ES path at the next start, and the app falls back to it by itself if
+AAudio cannot open. The Output section names the engine in use.
 
 ## Coding agents
 

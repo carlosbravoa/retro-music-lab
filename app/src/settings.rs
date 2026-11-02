@@ -53,6 +53,10 @@ pub struct Settings {
     pub show_wheels: bool,
     /// Semitones a full pitch bend moves, 1..=12 (Song tab > Input).
     pub bend_range: u8,
+    /// Android audio backend: AAudio by default, `opensles` to ask for the
+    /// deprecated OpenSL ES path (Song tab > Output; applies at the next
+    /// start). AAudio falls back to OpenSL ES by itself when it cannot open.
+    pub audio_opensles: bool,
 }
 
 fn path() -> Option<PathBuf> {
@@ -150,6 +154,9 @@ impl Settings {
         if let Some(v) = get("bend_range").and_then(|v| v.parse::<u8>().ok()) {
             s.bend_range = v.clamp(1, 12);
         }
+        if let Some(v) = get("audio_backend") {
+            s.audio_opensles = v == "opensles";
+        }
         if let Some(v) = get("tutorials") {
             s.tutorials_done = v.split('|').filter(|x| !x.is_empty()).map(str::to_string).collect();
         }
@@ -168,7 +175,7 @@ impl Settings {
             let _ = std::fs::create_dir_all(dir);
         }
         let text = format!(
-            "midi_port={}\nmidi_in_port={}\nmidi_ch10_drums={}\nquant_div={}\nquant_triplet={}\nmetronome={}\nvelocity={}\noctave={}\nsoundfont={}\nlast_file={}\nui_scale={}\nrecent={}\nshow_keys={}\nshow_scope={}\nbig_keys={}\nkey_rows={}\nhints={}\nshow_pads={}\npads_open={}\npads={}\npads_track={}\nshow_channels={}\nchannels_open={}\nroll_row_h={}\nvolume_lane={}\nshow_check={}\nshow_ghosts={}\nshow_wheels={}\nbend_range={}\ntutorials={}\n",
+            "midi_port={}\nmidi_in_port={}\nmidi_ch10_drums={}\nquant_div={}\nquant_triplet={}\nmetronome={}\nvelocity={}\noctave={}\nsoundfont={}\nlast_file={}\nui_scale={}\nrecent={}\nshow_keys={}\nshow_scope={}\nbig_keys={}\nkey_rows={}\nhints={}\nshow_pads={}\npads_open={}\npads={}\npads_track={}\nshow_channels={}\nchannels_open={}\nroll_row_h={}\nvolume_lane={}\nshow_check={}\nshow_ghosts={}\nshow_wheels={}\nbend_range={}\naudio_backend={}\ntutorials={}\n",
             self.midi_port,
             self.midi_in_port,
             self.midi_ch10_drums as u8,
@@ -198,6 +205,7 @@ impl Settings {
             self.show_ghosts as u8,
             self.show_wheels as u8,
             self.bend_range,
+            if self.audio_opensles { "opensles" } else { "aaudio" },
             self.tutorials_done.join("|")
         );
         let _ = std::fs::write(p, text);

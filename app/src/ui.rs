@@ -1467,10 +1467,34 @@ impl App {
             }
         }
         ui.label(RichText::new(format!("SoundFont: {}", self.sf2_name)).small().color(TEXT_DIM));
-        let st = &self.handle.status;
-        ui.label(RichText::new(format!("Audio: {} Hz, {} frames, load {}%", st.sample_rate.load(Ordering::Relaxed), st.buffer_frames.load(Ordering::Relaxed), st.load_pct.load(Ordering::Relaxed))).small().color(TEXT_DIM));
+        let (sr, frames, load) = {
+            let st = &self.handle.status;
+            (st.sample_rate.load(Ordering::Relaxed), st.buffer_frames.load(Ordering::Relaxed), st.load_pct.load(Ordering::Relaxed))
+        };
+        ui.label(RichText::new(format!("Audio: {sr} Hz, {frames} frames, load {load}%, {}", self.audio_driver)).small().color(TEXT_DIM));
+        if crate::platform::ANDROID {
+            // AAudio is the default; OpenSL ES (deprecated) stays as a choice and
+            // as the automatic failover. SDL picks the driver once, at start.
+            ui.horizontal(|ui| {
+                ui.label("Audio engine");
+                let opensles = self.settings.audio_opensles;
+                let a = ui.selectable_label(!opensles, "AAudio").on_hover_text("Android's current audio API (default)");
+                let b = ui.selectable_label(opensles, "OpenSL ES").on_hover_text("The older API, deprecated by Android; also used when AAudio cannot open");
+                let want = if a.clicked() { Some(false) } else if b.clicked() { Some(true) } else { None };
+                if let Some(v) = want.filter(|v| *v != opensles) {
+                    self.settings.audio_opensles = v;
+                    self.settings.save();
+                    self.set_status("Audio engine changes when Chipsmith starts next");
+                }
+            });
+            let chosen = if self.settings.audio_opensles { "openslES" } else { "AAudio" };
+            if chosen != self.audio_driver {
+                ui.label(RichText::new(format!("Running on {} until the next start", self.audio_driver)).small().color(TEXT_DIM));
+            }
+        }
 
         theme::section(ui, "Chips in use");
+        let st = &self.handle.status;
         let mut any = false;
         for (i, chip) in chips::presets::CHIPS.iter().enumerate() {
             let units = st.chip_units[i].load(Ordering::Relaxed);

@@ -216,6 +216,8 @@ pub struct App {
     pub midi_in_sink: Option<std::sync::Arc<midi::MidiInSink>>,
     pub midi_in_rx: Option<rtrb::Consumer<midi::MidiInMsg>>,
     pub midi_in_ports: Vec<String>,
+    /// SDL audio driver in use (`AAudio`, `openslES`, `pulseaudio`...), for the Song tab.
+    pub audio_driver: String,
     /// The input the user chose: "" none, "all", or a port name.
     pub midi_in_choice: String,
     /// Why the virtual input port could not be created, if it could not.
@@ -311,6 +313,7 @@ impl App {
             midi_in_sink: None,
             midi_in_rx: None,
             midi_in_ports: Vec::new(),
+            audio_driver: String::new(),
             midi_in_choice: String::new(),
             midi_virtual_err: None,
             midi_in_activity: None,
@@ -2003,6 +2006,27 @@ fn parse_cli() -> Result<Cli> {
 }
 
 /// Parse the command line and run the app (headless modes included) until quit.
+/// Open the SDL audio subsystem and the playback device, and build the engine
+/// inside the callback. Dropping the returned subsystem on failure quits it, so
+/// a caller can change `SDL_AUDIODRIVER` and try again (the Android failover).
+fn open_audio(sdl: &sdl2::Sdl) -> Result<(sdl2::AudioSubsystem, sdl2::audio::AudioDevice<Callback>, EngineHandle)> {
+    let audio = sdl.audio().map_err(anyhow::Error::msg)?;
+    let desired = AudioSpecDesired { freq: Some(48000), channels: Some(2), samples: Some(256) };
+    let mut handle_slot: Option<EngineHandle> = None;
+    let driver = audio.current_audio_driver().to_string();
+    let device = audio
+        .open_playback(None, &desired, |spec| {
+            let (engine, handle) = engine::create(spec.freq as u32, spec.samples as u32, None);
+            handle_slot = Some(handle);
+            eprintln!("audio: {} Hz, {} frames, {} ch via {driver}", spec.freq, spec.samples, spec.channels);
+            Callback { engine }
+        })
+        .map_err(anyhow::Error::msg)?;
+    device.resume();
+    let handle = handle_slot.context("audio callback not constructed")?;
+    Ok((audio, device, handle))
+}
+
 pub fn run() -> Result<()> {
     let boot = Instant::now();
     let cli = parse_cli()?;
@@ -2067,9 +2091,16 @@ pub fn run() -> Result<()> {
         sdl2::hint::set("SDL_MOUSE_TOUCH_EVENTS", "0");
         sdl2::hint::set("SDL_RETURN_KEY_HIDES_IME", "1");
     }
+    // settings are plain files under XDG_CONFIG_HOME, readable before SDL is up
+    let pre_settings = settings::Settings::load();
+    if platform::ANDROID {
+        // AAudio is Android's current audio API; OpenSL ES is deprecated since
+        // Android 11 and SDL would still pick it first. AAudio needs 8.1 (SDL
+        // refuses it below API 27); open_audio falls back when it cannot open.
+        sdl2::hint::set("SDL_AUDIODRIVER", if pre_settings.audio_opensles { "openslES" } else { "AAudio" });
+    }
     let sdl = sdl2::init().map_err(anyhow::Error::msg)?;
     let video = sdl.video().map_err(anyhow::Error::msg)?;
-    let audio = sdl.audio().map_err(anyhow::Error::msg)?;
     let gl_attr = video.gl_attr();
     if platform::ANDROID {
         gl_attr.set_context_profile(GLProfile::GLES);
@@ -2095,7 +2126,6 @@ pub fn run() -> Result<()> {
     // inside the GLES 3.0 context Android gives us.
     let shader = || if platform::ANDROID { ShaderVersion::Adaptive } else { ShaderVersion::Default };
 
-    let pre_settings = settings::Settings::load();
     // the SoundFont (150 MB for FluidR3) loads on a thread once the window is
     // up; GM tracks are silent until it arrives (App::poll_soundfont)
     let sf_path = if !pre_settings.soundfont.is_empty() && std::path::Path::new(&pre_settings.soundfont).is_file() {
@@ -2106,18 +2136,18 @@ pub fn run() -> Result<()> {
     if sf_path.is_none() {
         eprintln!("no SoundFont found (set CHIPSMITH_SF2=/path/to/file.sf2)");
     }
-    let desired = AudioSpecDesired { freq: Some(48000), channels: Some(2), samples: Some(256) };
-    let mut handle_slot: Option<EngineHandle> = None;
-    let device = audio
-        .open_playback(None, &desired, |spec| {
-            let (engine, handle) = engine::create(spec.freq as u32, spec.samples as u32, None);
-            handle_slot = Some(handle);
-            eprintln!("audio: {} Hz, {} frames, {} ch", spec.freq, spec.samples, spec.channels);
-            Callback { engine }
-        })
-        .map_err(anyhow::Error::msg)?;
-    device.resume();
-    let handle = handle_slot.expect("audio callback not constructed");
+    // `_device` keeps the playback device (and the engine inside its callback) alive
+    let (audio, _device, handle) = match open_audio(&sdl) {
+        Ok(ok) => ok,
+        Err(e) if platform::ANDROID && !pre_settings.audio_opensles => {
+            // failover: the deprecated path still exists on every Android
+            eprintln!("audio: AAudio failed ({e}); falling back to OpenSL ES");
+            sdl2::hint::set("SDL_AUDIODRIVER", "openslES");
+            open_audio(&sdl)?
+        }
+        Err(e) => return Err(e),
+    };
+    let audio_driver = audio.current_audio_driver().to_string();
 
     let auto_scale = theme::detect_scale(&window);
     let pre_scale = cli.scale.unwrap_or(if pre_settings.ui_scale > 0.0 { pre_settings.ui_scale } else { auto_scale });
@@ -2152,7 +2182,8 @@ pub fn run() -> Result<()> {
     if let Some(p) = sf_path {
         app.load_soundfont(p);
     }
-    app.settings = settings::Settings::load();
+    app.settings = pre_settings;
+    app.audio_driver = audio_driver;
     app.ui_scale = pre_scale;
     app.auto_scale = auto_scale;
     app.midi_available = midi::available();
