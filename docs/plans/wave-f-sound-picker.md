@@ -73,3 +73,127 @@ Manual section "Sounds" rewritten around the picker (one screenshot of it,
 `docs/img/picker.png`), the Android README's touch line, F1, the
 `skills/chipsmith-score/SKILL.md` MCP note is unchanged. Then the report
 under `## Report` here, with a short "what to try".
+
+## Report
+
+Commits, in order (main, on top of 029207e):
+
+- `45211b3` picker: one modal to choose a track's sound, with audition before use (item 1)
+- `f355ed5` picker: the track's sound is a button that opens the picker, and so is Ctrl+I (item 2)
+- `185e05e` docs: the manual's Sounds section is built around the sound picker (item 3)
+- `200664b` picker: the tests listen to the audition preview and to Cancel (tests added after item 3)
+- chipsmith-android `3e67882` docs: the sound picker on the tablet
+
+Every commit passed `cargo test --workspace`, clippy `-D warnings`, `cargo
+build --release` and the Android `cargo check`. `./gradlew assembleRelease
+-q` builds (APK not installed, adb not run). `rust/Cargo.lock` in
+chipsmith-android is still the old uncommitted change.
+
+### Left out, and why
+
+- **No audition for "WAV file…" or "NES DMC sample…".** There is no file
+  until the dialog closes. Use closes the picker, then opens the file
+  dialog (desktop) or the in-app browser (Android). The WAV import keeps its
+  own undo label (`import sample kick`), and the DMC sample takes two steps
+  (the sound, then its file), as before.
+- **Touch layout not seen.** `touch_first()` is Android-only, so desktop
+  screenshots show the desktop sizes (520x600, 24 pt rows) even at 1056x660.
+  The touch sizes (80 % of the screen, 36 pt rows, 110 pt buttons) are
+  untested until Carlos opens it on the tablet.
+- **README.md unchanged.** Since wave C, features are documented in
+  `docs/manual.md`. The manual, F1 and the Android README cover the picker.
+
+### Decisions where the brief was open
+
+- **Audition plays the real thing.** The old audition plays one note with
+  the track's current sound, so it cannot play a sound that is not in the
+  song yet. The picker builds a preview: the song with the choice applied,
+  sent to the engine with the document's samples
+  (`Document::playable_of`, new). It is not an edit and nothing goes on the
+  undo stack. Closing the picker puts the document's song back. The phrase
+  is C4 E4 G4 C5, 220 ms apart, or kick, hat, snare, hat for kits and GM
+  drums. If the song is playing, the phrase plays over it with the new
+  sound.
+- **`egui::Modal`, not `egui::Window`.** It has the backdrop, Escape and
+  click-outside closing built in. Esc in `key_down` and Android Back also
+  cancel. A finger that lands while the picker is open no longer reaches
+  the piano or pads: the on-screen piano reads SDL finger events directly,
+  so without this guard, tapping Use over the piano would have played a
+  note.
+- **Search** looks through every category at once. The right list groups
+  the matches as "Category · group", and the left column shows a count per
+  category. Clicking a category clears the search.
+- **Opening category**: General MIDI when the track has no instrument,
+  otherwise This song. The current sound is marked `●` in orange and
+  scrolled into view, so the marker does not depend on colour alone. A chip
+  template or preset counts as current when its params equal the track's
+  instrument params.
+- **Click vs. tap**: on the desktop, a click chooses and a double-click
+  uses. On touch, a tap chooses and auditions. Use on the sound the track
+  already has makes no undo step; the status bar says "Lead already plays
+  …".
+- **GM rule details**:
+  - A program on a SoundFont instrument that no other track uses also
+    renames the instrument after the program, so the track row does not
+    keep showing the old name.
+  - A melodic program on a drum track moves the track to a free melodic
+    channel, because channel 10 always plays drums.
+  - A GM program on a chip track drops the track's instrument. The chip
+    sound stays in the song, unused.
+- **New chip sounds are named after the template** ("Pluck", "Lead 50%"),
+  not lowercased as + New sound names them. The track row shows the kind
+  tag next to the name, so you can tell NES "Lead 50%" from GB "Lead 50%".
+- **Confirmation**: the first Use on MIDI out with no port shows a warning
+  line and turns the button into "Use anyway". Choosing another row clears
+  it (`PickerState::confirm_silent`).
+- **Shortcut is Ctrl+I.** Plain `I` is a piano key: the upper row plays
+  C4 and up.
+- **Sound tab**: the tag and name of the sound, an orange "Change sound…"
+  button, and "+ New sound" kept as a small dim menu with its old contents.
+  The GM Program combo stays.
+- **Hint**: when a track is selected and the whole song has no notes, the
+  hint points at the sound button. The first-beat tutorial's step 2 and
+  the "Shape a sound" tutorial's template and preset steps now point at
+  the button and the picker. A touch text was added for the template step.
+- **Screenshot hook**: `--picker song|gm|chips|samples|presets|advanced`
+  opens the picker on the selected track at that category. It is
+  documented in `--help` and in the manual's Command line section, and was
+  kept because it is the only way to show the picker headless.
+
+### What the brief got wrong about the code
+
+- `I` is a piano key (`keys.rs` upper row), so it cannot be the shortcut
+  alone.
+- `InstEditor::audition` is `App::audition`. It plays one note for 600 ms
+  on whatever the engine has for that track, so it could not audition a
+  sound before Use without a preview song.
+- The Sound tab's New sound menu has templates per chip (Lead 50%, Pluck,
+  Arp chord, Bass (triangle), Wave organ, Tri pad, Noise, Drum kit…).
+  "lead, pluck, bass, organ, pad, short, hit" are the editor's *envelope*
+  presets, not sounds. The picker lists the templates.
+- The track row's context menu already had "Change sound…", but it only
+  opened the Sound tab.
+- "Verify at `--scale 1 --size 1056x660`" does not show touch sizes on a
+  desktop (see Left out).
+
+### What to try (tablet first)
+
+1. Tap the button under Lead's name (`NES lead`): the picker fills most of
+   the screen. Tap a few chip sounds and listen to the phrase on each. Tap
+   Cancel: Lead sounds as before, and Edit > Undo has nothing new.
+2. General MIDI > Strings > a program, then Use: the track row says
+   `GM <program>`, and undo says "sound of Lead: …".
+3. In a GM demo song, give two tracks the same SoundFont sound (This
+   song), then pick another program on one of them. Only that track
+   changes.
+4. Drums track: General MIDI shows Drum kit first. Chips > NES > Drum kit,
+   then Use.
+5. Type `bass` in the search: matches come from GM, Chips and your presets,
+   with counts in the left column.
+6. Advanced > MIDI out with no port: Use shows the warning and "Use
+   anyway".
+7. Back button and a tap outside the picker both cancel. Check that
+   tapping Use over the piano area plays no note.
+8. Press ▶, open the picker and audition while the song plays: the new
+   sound plays in context, and the song keeps its old sound after Cancel.
+9. Desktop: Ctrl+I on the selected track, double-click a sound, Esc.
