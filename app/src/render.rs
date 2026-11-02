@@ -1,15 +1,23 @@
 //! Offline rendering: the same engine, driven without an audio device. Used by
-//! `chipsmith --render out.wav song.score` and later by the MCP preview tool.
+//! `chipsmith --render out.wav song.score`, the MCP `export_wav` tool and
+//! File > Export > WAV audio (on a worker thread, see [`WavJob`]).
 
 use anyhow::{Context, Result};
 use engine::Command;
 use score::Song;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::Arc;
 
 pub const SAMPLE_RATE: u32 = 48000;
 
 /// Render `seconds` of `song` (or its whole length + 1 s tail when None) to interleaved f32.
 pub fn render_song(song: &Song, seconds: Option<f64>) -> Result<Vec<f32>> {
+    render_song_with(song, seconds, None)
+}
+
+/// Like [`render_song`], storing progress in permille into `progress`.
+pub fn render_song_with(song: &Song, seconds: Option<f64>, progress: Option<&AtomicU32>) -> Result<Vec<f32>> {
     let sf_path = sf2::find_soundfont().context("no SoundFont found (set CHIPSMITH_SF2)")?;
     let sf = sf2::load_soundfont(&sf_path)?;
     let gm = sf2::GmSynth::new(&sf, &sf_path, SAMPLE_RATE)?;
@@ -20,8 +28,17 @@ pub fn render_song(song: &Song, seconds: Option<f64>) -> Result<Vec<f32>> {
     let secs = seconds.unwrap_or_else(|| song.duration_seconds() + 1.0);
     let frames = (secs * SAMPLE_RATE as f64) as usize;
     let mut out = vec![0f32; frames * 2];
-    for chunk in out.chunks_mut(1024) {
+    let chunks = out.len().div_ceil(1024).max(1);
+    for (i, chunk) in out.chunks_mut(1024).enumerate() {
         eng.render(chunk);
+        if let Some(p) = progress {
+            if i % 64 == 0 {
+                p.store((i * 1000 / chunks) as u32, Ordering::Relaxed);
+            }
+        }
+    }
+    if let Some(p) = progress {
+        p.store(1000, Ordering::Relaxed);
     }
     let units: Vec<String> = chips::presets::CHIPS
         .iter()
@@ -59,9 +76,81 @@ pub fn write_wav(path: &Path, interleaved: &[f32], sample_rate: u32) -> Result<(
     std::fs::write(path, b).with_context(|| format!("write {}", path.display()))
 }
 
+/// A WAV export running on a worker thread: progress in permille while it
+/// renders, then the result (path, seconds, peak) or an error.
+pub struct WavJob {
+    pub path: PathBuf,
+    pub progress: Arc<AtomicU32>,
+    rx: std::sync::mpsc::Receiver<std::result::Result<(f64, f32), String>>,
+}
+
+impl WavJob {
+    /// Render `song` and write it to `path` (16-bit stereo, as the engine
+    /// renders) on a new thread.
+    pub fn start(song: Song, path: PathBuf) -> WavJob {
+        let progress = Arc::new(AtomicU32::new(0));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (p, out) = (progress.clone(), path.clone());
+        std::thread::spawn(move || {
+            let res = render_song_with(&song, None, Some(&p)).and_then(|buf| {
+                write_wav(&out, &buf, SAMPLE_RATE)?;
+                Ok(((buf.len() / 2) as f64 / SAMPLE_RATE as f64, stats(&buf).0))
+            });
+            let _ = tx.send(res.map_err(|e| format!("{e:#}")));
+        });
+        WavJob { path, progress, rx }
+    }
+
+    /// Progress 0..=100 percent.
+    pub fn percent(&self) -> u32 {
+        self.progress.load(Ordering::Relaxed) / 10
+    }
+
+    /// The result once the thread is done: Ok((seconds, peak)).
+    pub fn poll(&self) -> Option<std::result::Result<(f64, f32), String>> {
+        match self.rx.try_recv() {
+            Ok(r) => Some(r),
+            Err(std::sync::mpsc::TryRecvError::Empty) => None,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => Some(Err("the render thread stopped".into())),
+        }
+    }
+}
+
 /// Peak and RMS of a buffer, for sanity checks and the test suite.
 pub fn stats(buf: &[f32]) -> (f32, f32) {
     let peak = buf.iter().fold(0f32, |m, s| m.max(s.abs()));
     let rms = (buf.iter().map(|s| s * s).sum::<f32>() / buf.len().max(1) as f32).sqrt();
     (peak, rms)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wav_job_renders_in_the_background_and_reports_the_peak() {
+        if sf2::find_soundfont().is_none() {
+            return; // no SoundFont on this machine: nothing to render with
+        }
+        let mut song = engine::presets::new_song("nes");
+        song.tracks[0].notes.push(score::Note::new(0, score::PPQ as score::Tick, 69, 100));
+        let path = std::env::temp_dir().join(format!("chipsmith-wavjob-{}.wav", std::process::id()));
+        let job = WavJob::start(song, path.clone());
+        let t0 = std::time::Instant::now();
+        let res = loop {
+            if let Some(r) = job.poll() {
+                break r;
+            }
+            assert!(t0.elapsed().as_secs() < 60, "render took too long");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        };
+        let (secs, peak) = res.unwrap();
+        assert_eq!(job.percent(), 100);
+        assert!(secs > 1.0 && peak > 0.01, "{secs} s, peak {peak}");
+        let bytes = std::fs::read(&path).unwrap();
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(&bytes[..4], b"RIFF");
+        assert_eq!(u16::from_le_bytes([bytes[22], bytes[23]]), 2, "stereo");
+        assert_eq!(u16::from_le_bytes([bytes[34], bytes[35]]), 16, "16-bit");
+    }
 }

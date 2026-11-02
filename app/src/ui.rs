@@ -246,13 +246,42 @@ impl App {
         self.browse(crate::filebrowser::FilePurpose::ExportWav);
     }
 
+    /// Start rendering the song to `p` on a worker thread; the status bar
+    /// shows the progress and then the length and peak ([`App::poll_wav_export`]).
     pub fn export_wav_to(&mut self, p: PathBuf) {
-        match crate::render::render_song(self.doc.song(), None).and_then(|buf| crate::render::write_wav(&p, &buf, crate::render::SAMPLE_RATE)) {
-            Ok(()) => {
-                self.set_status(format!("Rendered {}", p.display()));
-                self.tut.exported = true;
+        if self.wav_job.is_some() {
+            self.set_status("A WAV export is already running");
+            return;
+        }
+        self.set_status(format!("Rendering {} …", p.display()));
+        self.wav_job = Some(crate::render::WavJob::start(self.doc.song().clone(), p));
+    }
+
+    /// Called every frame: progress of a running WAV export, then its result.
+    pub fn poll_wav_export(&mut self, ctx: &egui::Context) {
+        let Some(job) = &self.wav_job else { return };
+        match job.poll() {
+            None => {
+                let pct = job.percent();
+                let name = job.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                let msg = format!("Rendering {name}: {pct}%");
+                if self.status_line != msg {
+                    self.set_status(msg);
+                }
+                ctx.request_repaint_after(std::time::Duration::from_millis(100));
             }
-            Err(e) => self.set_status(format!("WAV export failed: {e}")),
+            Some(res) => {
+                let path = job.path.clone();
+                self.wav_job = None;
+                match res {
+                    Ok((secs, peak)) => {
+                        let clip = if peak >= 0.999 { " (clipping)" } else { "" };
+                        self.set_status(format!("Exported {} ({secs:.1} s, peak {peak:.2}{clip})", path.display()));
+                        self.tut.exported = true;
+                    }
+                    Err(e) => self.set_status(format!("WAV export failed: {e}")),
+                }
+            }
         }
     }
 
@@ -280,6 +309,7 @@ impl App {
         self.poll_pads();
         self.poll_audition();
         self.poll_autosave();
+        self.poll_wav_export(ctx);
         self.poll_tutorial();
         self.roll.loop_range = self.looping.then(|| self.loop_range());
         let playing = self.handle.status.is_playing();
@@ -387,7 +417,7 @@ impl App {
                             ui.close();
                             self.export_midi_dialog();
                         }
-                        if ui.button("WAV audio…").clicked() {
+                        if ui.add_enabled(self.wav_job.is_none(), egui::Button::new("WAV audio…")).on_hover_text("Render the whole song to a 16-bit stereo WAV file (in the background; the status bar shows the progress)").clicked() {
                             ui.close();
                             self.export_wav_dialog();
                         }

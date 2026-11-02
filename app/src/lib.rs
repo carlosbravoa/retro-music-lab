@@ -224,6 +224,8 @@ pub struct App {
     pub clipboard_out: Option<String>,
     /// Last check report and the document revision it was made for.
     pub check_cache: Option<(u64, engine::check::Report)>,
+    /// File > Export > WAV audio running in the background.
+    pub wav_job: Option<render::WavJob>,
 }
 
 impl App {
@@ -294,6 +296,7 @@ impl App {
             clip: None,
             clipboard_out: None,
             check_cache: None,
+            wav_job: None,
         }
     }
 
