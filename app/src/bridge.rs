@@ -31,7 +31,7 @@ fn note_json(song: &Song, n: &Note, perc: bool) -> Value {
 
 pub fn song_info(app: &App) -> Value {
     let s = app.doc.song();
-    json!({
+    let mut v = json!({
         "title": s.title,
         "key": s.key,
         "tempo": s.initial_bpm(),
@@ -51,7 +51,12 @@ pub fn song_info(app: &App) -> Value {
         "instruments": s.instruments.iter().map(|i| json!({"id": i.id, "name": i.name, "params": i.params})).collect::<Vec<_>>(),
         "sections": s.sections.iter().map(|x| json!({"name": x.name, "bars": [x.start_bar, x.end_bar], "repeat": x.repeat})).collect::<Vec<_>>(),
         "tempo_changes": s.tempos.iter().map(|t| json!({"pos": score::write::fmt_pos(s, t.tick), "bpm": t.bpm})).collect::<Vec<_>>(),
-    })
+    });
+    // with repeated sections the song plays longer than it is written
+    if s.sections.iter().any(|x| x.repeat > 1) {
+        v["played_seconds"] = json!(engine::arrange::played_song(s).duration_seconds());
+    }
+    v
 }
 
 /// Parse note lines (optionally with a `## TRACK` header) in the context of

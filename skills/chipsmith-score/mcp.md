@@ -68,7 +68,7 @@ with line numbers for `.score` parse errors.
 
 | Tool | Parameters | Returns |
 |---|---|---|
-| `song_info` | none | JSON summary: title, key, tempo, time signature, length, tracks, instruments, sections |
+| `song_info` | none | JSON summary: title, key, tempo, time signature, length (`length_bars`, `duration_seconds` as written; `played_seconds` too when a section has `repeat=` > 1, the length as it plays), tracks, instruments, sections |
 | `song_get` | `track?: int`, `bars?: [first, last]` | `.score` text of the song, one track, or a bar range |
 | `song_replace` | `text: string` (full `.score`) | validation diagnostics / ok |
 | `song_check` | `text?: string` (full `.score`; omit to check the open song) | plain-text report: parse errors with line numbers, unknown params, out-of-key notes, chip voice budget, overlaps, sample files that are missing (relative paths start at the open song's folder); ends `OK` / `OK with N warning(s)` / `FAIL` |

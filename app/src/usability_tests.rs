@@ -323,3 +323,17 @@ fn the_transport_takes_two_rows_on_touch_or_when_one_does_not_fit() {
     assert!(transport_two_rows(true, 4000.0, 700.0, 450.0, 8.0), "touch: always two rows");
     assert!(!transport_two_rows(false, 1264.0, 0.0, 0.0, 8.0), "before the first frame: one row");
 }
+
+#[test]
+fn song_info_reports_the_played_length_when_sections_repeat() {
+    let (_eng, handle) = engine::create(48000, 256, None);
+    let mut app = App::new(handle, "none".into());
+    app.load_song(engine::presets::demo_song("nes"), None, String::new());
+    let info = crate::bridge::song_info(&app);
+    assert!(info.get("played_seconds").is_none(), "no repeats: only the written length");
+    app.doc.edit("set repeat", |s| s.sections[0].repeat = 2);
+    let info = crate::bridge::song_info(&app);
+    let (written, played) = (info["duration_seconds"].as_f64().unwrap(), info["played_seconds"].as_f64().unwrap());
+    // section A is 4 of the 8 bars: played twice, the song is half again as long
+    assert!((played / written - 1.5).abs() < 0.01, "written {written} s, played {played} s");
+}
