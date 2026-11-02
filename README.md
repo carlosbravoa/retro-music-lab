@@ -46,7 +46,11 @@ to standard MIDI. Full scope and milestones: `SCOPE.md`.
 - MIDI in from any controller (or every one at once) and a virtual
   `Chipsmith in` port: notes play and record at their velocity, channel 10
   into the drum track, sustain pedal, Start/Stop; 16 pads on the numeric
-  keypad and on screen (View > Pads) for drums, scale notes and chords.
+  keypad and on screen (View > Pads) for drums, scale notes, chords, fixed
+  notes and samples.
+- Your own WAV samples (see "Samples"): pitched or looped sample sounds, kits
+  of WAVs, and the NES's fifth channel (DPCM and 7-bit PCM); a song folder
+  keeps its samples in `<song>.samples/`.
 - MIDI out to a hardware synth per track (`MIDI out` instrument) or for all
   GM tracks (`--midi-all` or the checkbox); MIDI export carries chip effects
   as CC hints (CC1 vibrato, CC70 duty, CC65/5 slide).
@@ -143,7 +147,36 @@ chord pads a melodic one (the selected track when it fits), so you can play
 drums on the pads and the lead on the keyboard at once; or pick one track
 for every pad. Pads record like keys, into the track they play on. The panel's header
 collapses it to one line (`▸ Pads`) or hides it (`✕`), and its top edge
-drags to resize it.
+drags to resize it. A pad's menu also offers Note… (a fixed pitch whatever
+the key) and Sample (one of the song's sample sounds, played on the track
+that uses it); the Samples bank fills itself with the song's sample sounds,
+up to 14 (the other two pads are Accent and Soft).
+
+## Samples
+
+Any WAV (8/16/24/32-bit or float, mono or stereo, any rate) can be a sound:
+
+- **File > Import sample…**, or drop a `.wav` on the window (desktop): a new
+  sound named after the file, on a new track, playing the file at its own
+  speed on C4 and pitched from there.
+- **Sound tab > + New sound > Sampler**: a WAV for this track, a kit of WAVs
+  (add drums in the editor and pick a file for each; each plays once to its
+  end), or the NES DMC.
+- In the instrument editor, **Sample…** replaces the file; Root sets the key
+  that plays it unchanged, Loop holds it while the key is down, and the
+  envelope sliders shape it (2 ms attack by default, so nothing clicks).
+- **NES DMC**: Voice > DMC: DPCM samples encodes the WAV to the console's
+  1-bit delta format at one of its 16 rates (Rate; lower is grittier and
+  leaves room to pitch up), DMC: 7-bit PCM plays it as games did through
+  `$4011`. With Hardware accurate on it is the fifth NES channel, one sample
+  at a time, and it shows as DPCM in View > Channels.
+
+Until the song is saved the sound points at the original file; saving copies
+it into `<song name>.samples/` beside the `.score` and the file refers to it
+there, so the folder can be moved or shared whole. A missing file plays
+silence and shows as a warning (red in the editor, and in Check song). On
+Android the Sample… button opens the in-app file browser on the app's
+documents folder.
 
 ## Channels
 

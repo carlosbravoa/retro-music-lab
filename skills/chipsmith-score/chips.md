@@ -8,10 +8,11 @@ line. `chipsmith --check` flags unknown keys and bad values.
 
 | `chip=` | voices per chip | voice kinds | pitch limits | notes |
 |---|---|---|---|---|
-| `nes` | 4 | 2 × pulse, 1 triangle, 1 noise | pulse ≥ A1, triangle ≥ A0 | triangle has no volume envelope; noise is the drum channel |
+| `nes` | 5 | 2 × pulse, 1 triangle, 1 noise, 1 DMC | pulse ≥ A1, triangle ≥ A0 | triangle has no volume envelope; noise is the drum channel; the DMC plays samples (DPCM) |
 | `gameboy` (alias `gb`) | 4 | 2 × pulse, 1 wave, 1 noise | pulse/wave ≥ C2 | wave channel plays 8 preset tables or a custom one |
 | `c64` (alias `sid`) | 3 | any waveform per voice | full range | hardware ADSR, one multimode filter per chip, sync and ring between voices |
 | `atari` (alias `pokey`) | 4 | any distortion per channel | 8-bit dividers; `pair=1` for 16-bit precision | distortions are the sound; `clock` changes pitch resolution |
+| `sampler` (or just `sample=`) | 8 per unit | WAV playback | none | not hardware: your own WAV files, see Sampler |
 
 A song may use several chips and SoundFont tracks at once. By default it is
 not bound to the hardware: when one chip's voices are all busy, Chipsmith
@@ -47,6 +48,35 @@ drums that cut each other on the shared channel.
 
 Templates: `Lead 50%`, `Lead 25%`, `Lead 12.5%`, `Pluck` (dutyseq), `Arp chord`,
 `Bass (triangle)`, `Noise`, `Drum kit`.
+
+### NES DMC: DPCM and PCM samples
+
+The 2A03's fifth channel plays samples. `voice=dpcm` encodes a WAV (at load,
+with the hardware's algorithm: a 7-bit counter that each bit moves up or down
+by 2) at one of 16 NTSC rates and decodes it at that rate, so it sounds as
+gritty and as band-limited as on the console. `voice=pcm` writes 7-bit
+levels at the WAV's own rate, the way games streamed voices through `$4011`.
+
+| key | values |
+|---|---|
+| `voice` | `dpcm` or `pcm` |
+| `sample` | `"file.wav"`, relative to the score |
+| `rate` | 0..15 (NTSC: 0 = 4.2 kHz, 7 = 8.4 kHz, 9 = 11.2 kHz, 12 = 16.9 kHz, 15 = 33.1 kHz; default 15) |
+| `root` | the key that plays the sample at `rate` (default C4); other keys pick the nearest table rate |
+| `loop` | `1` loops while held |
+| `kit=sample` + drum keys | `Kick="kick.wav" Snare="snare.wav"`, per-key rate `Snare_rate=12` |
+
+```
+## INSTRUMENT 4 "dmc drums" chip=nes voice=dpcm kit=sample Kick="kick.wav" Snare="snare.wav" Snare_rate=13 rate=11
+## INSTRUMENT 5 "dmc bass"  chip=nes voice=dpcm sample="bass.wav" root=C3 rate=9 loop=1
+```
+
+DPCM has no volume control: velocity and `env` only start and stop the
+sample (PCM follows velocity). Rate 15 is the top, so a pitched DPCM sample
+needs a lower `rate` to go up. The DMC level also lowers the triangle and
+noise a little through the real non-linear mixer. With `strict: 1` it is one
+voice: DMC notes cut each other, as on the console. Classic use: a DPCM kick
+and snare under a noise-channel hat, or a sampled bass line.
 
 ```
 ## INSTRUMENT 0 "lead"  chip=nes voice=pulse duty=50 env=lead vib=5/0.15/0.25
@@ -118,6 +148,32 @@ Templates: `Pure lead`, `Pure 16-bit lead`, `Buzz bass`, `Gritty lead`,
 ## INSTRUMENT 2 "bass" chip=atari dist=poly4 env=bass
 ## INSTRUMENT 3 "drums" chip=atari dist=poly17 kit=basic
 ```
+
+## Sampler (`sample=`)
+
+Plays WAV files (PCM 8/16/24/32-bit or float, mono or stereo, any rate). No
+`chip=` is needed; `chip=sampler` is the same.
+
+| key | values |
+|---|---|
+| `sample` | `"file.wav"`; relative paths start at the score's folder |
+| `root` | key at which the file plays at its own speed (default `C4`) |
+| `loop` | `0` once (default), `1` whole file while held, `start-end` frames |
+| `gain` | percent, default 100 (unlike the chips' 0..2 factor) |
+| `env` | as for chips; default 2 ms attack, full sustain, 50 ms release |
+| `poly` | notes at once (default 8, also with `strict: 1`) |
+| `vib` `arp` `transpose` `detune` | as for chips (they move the playback speed) |
+| `kit=sample` + drum keys | `Kick="k.wav" Snare="s.wav" HiHatC="h.wav"` (any GM drum name, or `n36=`); each plays once to its end |
+
+```
+## INSTRUMENT 6 "vox"  sample="vox.wav" root=A3 loop=0
+## INSTRUMENT 7 "pad"  sample="pad.wav" root=C4 loop=2400-44100 env=0.3,0,1,0.8
+## INSTRUMENT 8 "kit"  kit=sample Kick="kick.wav" Snare="snare.wav" HiHatC="hat.wav"
+```
+
+Only reference files the user has. `chipsmith --check` warns about missing
+or unreadable files; those notes are silent. The app copies samples into
+`<song>.samples/` when it saves a song.
 
 ## SoundFont / General MIDI instruments
 
