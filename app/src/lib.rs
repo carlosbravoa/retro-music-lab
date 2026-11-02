@@ -1331,6 +1331,9 @@ impl App {
         let pos = self.handle.status.position();
         let src = self.play_pos();
         let recording_live = self.recording && self.handle.status.is_playing() && self.handle.status.countin.load(Ordering::Relaxed) == 0;
+        if self.midi_out.is_none() && self.doc.song().tracks.get(ti).and_then(|t| self.doc.song().instrument_for_track(t)).is_some_and(|i| i.get("midi") == Some("out")) && !self.status_line.starts_with("Silent:") {
+            self.set_status("Silent: this track plays through MIDI out and no port is open (Song tab > Output)");
+        }
         for &p in &pitches {
             self.handle.send(Command::NoteOn { track, key: p, vel });
             if recording_live {

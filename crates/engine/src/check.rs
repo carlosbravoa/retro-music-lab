@@ -196,9 +196,15 @@ pub fn check(song: &Song) -> Report {
         }
         seen_ids.push(inst.id);
         let label = format!("instrument {} \"{}\"", inst.id, inst.name);
+        if inst.get("midi") == Some("out") {
+            // a MIDI-out sound has no synth here: it plays on the hardware
+            // behind Song tab > Output (silent when no port is open)
+            r.push(Level::Info, format!("{label}: plays through the MIDI output port, silent without one"));
+            continue;
+        }
         match (inst.chip(), inst.is_sf2()) {
             (None, false) => {
-                r.push(Level::Error, format!("{label}: needs chip=nes|gameboy|c64|atari or sf2=gm"));
+                r.push(Level::Error, format!("{label}: needs chip=nes|gameboy|c64|atari, sf2=gm, sample= or midi=out"));
                 continue;
             }
             (Some(_), true) => r.push(Level::Warning, format!("{label}: has both chip= and sf2=; chip wins")),

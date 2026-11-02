@@ -1168,6 +1168,7 @@ impl App {
         };
         let mut pick: Option<Option<u32>> = None;
         let mut add: Option<(String, Vec<(String, String)>)> = None;
+        let mut warn_silent = false;
         let mut sample_pick: Option<crate::samples_ui::SampleTarget> = None;
         let mut dmc_pick = false;
         ui.horizontal(|ui| {
@@ -1220,8 +1221,11 @@ impl App {
                         }
                     }
                 });
-                if ui.button("MIDI out (hardware synth)").clicked() {
+                let port_open = self.midi_out.is_some();
+                let label = if port_open { "MIDI out (hardware synth)".to_string() } else { "MIDI out (hardware synth) — no port open, silent".to_string() };
+                if ui.button(label).on_hover_text("The track plays on the synth behind Song tab > Output > MIDI out, not in the app").clicked() {
                     add = Some(("midi out".into(), vec![("midi".into(), "out".into()), ("channel".into(), tr.channel.to_string()), ("program".into(), tr.program.to_string())]));
+                    warn_silent = !port_open;
                     ui.close();
                 }
                 ui.separator();
@@ -1268,6 +1272,9 @@ impl App {
         }
         if let Some(p) = pick {
             self.doc.edit("set track sound", |s| s.tracks[ti].instrument = p);
+        }
+        if warn_silent {
+            self.set_status("This track now plays through MIDI out: open a port in Song tab > Output, or it stays silent");
         }
         if let Some((name, params)) = add {
             let id = self.doc.song().next_instrument_id();

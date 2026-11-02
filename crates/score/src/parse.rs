@@ -347,8 +347,8 @@ fn parse_instrument(toks: &[String], song: &Song, line: usize) -> Result<Instrum
     if song.instrument(id).is_some() {
         return Err(err(line, format!("duplicate instrument id {id}")));
     }
-    if attr(&params, "chip").is_none() && attr(&params, "sf2").is_none() && attr(&params, "sample").is_none() && attr(&params, "kit") != Some("sample") {
-        return Err(err(line, "instrument needs chip=..., sf2=..., sample=\"file.wav\" or kit=sample"));
+    if attr(&params, "chip").is_none() && attr(&params, "sf2").is_none() && attr(&params, "sample").is_none() && attr(&params, "kit") != Some("sample") && attr(&params, "midi") != Some("out") {
+        return Err(err(line, "instrument needs chip=..., sf2=..., sample=\"file.wav\", kit=sample or midi=out"));
     }
     Ok(Instrument { id, name: name.unwrap_or_else(|| format!("inst{id}")), params })
 }
@@ -414,6 +414,15 @@ fn parse_section(toks: &[String], line: usize) -> Result<Section, ParseError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn midi_out_instrument_parses_and_round_trips() {
+        let text = "# SCORE v2\ntitle: m\ntempo: 120 bpm\ntime_signature: 4/4\npreset: gm\n\n## INSTRUMENT 0 \"midi out\" midi=out channel=0 program=80\n\n## TRACK 0 \"Lead\" channel=0 program=80 instrument=0\n001:01.00 C4 1.0 v100\n";
+        let song = crate::parse_score(text).expect("midi=out is a valid instrument kind");
+        assert_eq!(song.instruments[0].get("midi"), Some("out"));
+        let again = crate::parse_score(&crate::write_score(&song)).unwrap();
+        assert_eq!(again.instruments[0].get("midi"), Some("out"));
+    }
 
     const V1: &str = r#"# SCORE v1
 source: game12.hmp
