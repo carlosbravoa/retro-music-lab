@@ -16,12 +16,15 @@ milestones: `SCOPE.md`.
 
 ## Install
 
-Snap (strict confinement, bundles the FluidR3 GM SoundFont and fonts):
+Snap (strict confinement, bundles the FluidR3 GM SoundFont and fonts; build
+procedure, disk needs and checks in `docs/packaging.md`, licenses in
+`docs/licenses.md`):
 
 ```sh
-snapcraft                      # builds chipsmith_<version>_amd64.snap with LXD (needs ~15 GB free)
+snapcraft pack --use-lxd       # builds chipsmith_<version>_amd64.snap (needs ~15 GB free)
 sudo snap install --dangerous chipsmith_*.snap
-sudo snap connect chipsmith:alsa          # for hardware MIDI out
+sudo snap connect chipsmith:alsa             # hardware MIDI in and out
+sudo snap connect chipsmith:removable-media  # songs on USB drives
 ```
 
 From source, with the SDL2 and OpenGL development libraries and a GM

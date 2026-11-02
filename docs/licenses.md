@@ -1,0 +1,71 @@
+# Licenses
+
+Chipsmith itself is MIT licensed (`license = "MIT"` in `Cargo.toml`). The
+Rust crates it links are listed in `Cargo.lock`; their licenses are the ones
+each crate declares on crates.io.
+
+The snap (`snap/snapcraft.yaml`) also bundles third-party data from Ubuntu
+24.04 packages. Each package's full Debian copyright file ships inside the
+snap at `$SNAP/usr/share/doc/<package>/copyright`, and this file at
+`$SNAP/usr/share/doc/chipsmith/licenses.md`. The source tree bundles no
+fonts and no SoundFont; `scripts/get-soundfont.sh` downloads one into
+`assets/` (git-ignored) for development.
+
+## FluidR3 GM SoundFont (`fluid-soundfont-gm`)
+
+File: `$SNAP/usr/share/sounds/sf2/FluidR3_GM.sf2`. Used for every General
+MIDI track when no other SoundFont is set (`$CHIPSMITH_SF2` overrides it).
+
+    Copyright (c) 2000-2002, 2008 Frank Wen
+    Copyright (c) 2008 Toby Smithe
+
+    "I hereby release Fluid under the MIT license, as described in COPYING."
+
+    Permission is hereby granted, free of charge, to any person
+    obtaining a copy of this software and associated documentation
+    files (the "Software"), to deal in the Software without
+    restriction, including without limitation the rights to use,
+    copy, modify, merge, publish, distribute, sublicense, and/or sell
+    copies of the Software, and to permit persons to whom the
+    Software is furnished to do so, subject to the following
+    conditions:
+
+    The above copyright notice and this permission notice shall be
+    included in all copies or substantial portions of the Software.
+
+    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+    EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES
+    OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+    NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT
+    HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY,
+    WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+    FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
+    OTHER DEALINGS IN THE SOFTWARE.
+
+Fluid was built in part from public-domain samples; the contributor list is
+in the package's copyright file.
+
+## Fonts
+
+The UI font is looked up by `app/src/theme.rs`, under `$SNAP` first when
+packaged.
+
+- **Ubuntu font family** (`fonts-ubuntu`, `Ubuntu-R.ttf`): Copyright
+  2010-2022 Canonical Ltd, Ubuntu Font Licence 1.0. The licence allows
+  bundling and redistribution with software; its full text is in
+  `$SNAP/usr/share/doc/fonts-ubuntu/copyright`.
+- **DejaVu Sans and DejaVu Sans Mono** (`fonts-dejavu-core`): the Bitstream
+  Vera Fonts license (Copyright 2003 Bitstream, Inc.) for the Vera glyphs;
+  DejaVu's changes are in the public domain. Full text in
+  `$SNAP/usr/share/doc/fonts-dejavu-core/copyright`.
+
+## Shared libraries
+
+`libsdl2-2.0-0` (zlib license) and `libasound2t64` (LGPL-2.1+) are staged
+as unmodified Ubuntu packages and dynamically linked; their copyright files
+ship next to the others. GTK, Mesa, PulseAudio and the rest of the desktop
+stack come from the `gnome-46-2404` content snap through the `gnome`
+extension, not from this snap.
+
+The app icon (`snap/gui/chipsmith.png`) is original artwork for this
+project: a generic chip outline with piano-roll notes, no third-party marks.

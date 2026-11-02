@@ -2,3 +2,4 @@
 *.wav
 /assets/*.sf2
 /.claude/worktrees
+*.snap
