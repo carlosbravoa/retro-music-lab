@@ -93,21 +93,146 @@ pub fn duplicate_bars(song: &mut Song, bars: (u32, u32), to_bar: u32) {
     song.sort_all();
 }
 
-/// Replace `repeat=n` markers by actual copies (so the roll shows what plays).
-pub fn unroll_repeats(song: &mut Song) {
-    while let Some(idx) = song.sections.iter().position(|s| s.repeat > 1) {
-        let s = song.sections[idx].clone();
-        let n = s.end_bar - s.start_bar + 1;
-        let times = s.repeat - 1;
-        song.sections[idx].repeat = 1;
-        for k in 0..times {
-            duplicate_bars(song, (s.start_bar, s.end_bar), s.end_bar + 1 + k * n);
-        }
-        // the duplicated range widened the section: extend it to cover all copies
-        if let Some(sec) = song.sections.iter_mut().find(|x| x.name == s.name && x.start_bar == s.start_bar) {
-            sec.end_bar = s.end_bar + times * n;
-        }
+/// One stretch of the written (source) timeline and where it plays: `times`
+/// passes back to back from played tick `at`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Span {
+    lo: Tick,
+    /// Exclusive; `Tick::MAX` for the open stretch after the last repeat.
+    hi: Tick,
+    at: Tick,
+    times: u32,
+}
+
+impl Span {
+    fn len(&self) -> Tick {
+        self.hi - self.lo
     }
+}
+
+/// The one mapping between written time and played time for `repeat=n`
+/// sections. The song is written (and edited) in source ticks; a section
+/// with `repeat=2` plays its bars twice, and everything after it plays
+/// later. Playback ([`played_song`], so the sequencer, the WAV and NSF
+/// exports and the MIDI export), the roll, the grid, the status bar, seeks
+/// and loops all convert through here.
+///
+/// Played time at a stretch boundary is the end of every pass of the
+/// stretch before it, so `to_played(section end)` is after the last pass:
+/// a loop over a repeated section plays all its passes.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RepeatMap {
+    /// Empty: no repeats, played time is source time.
+    spans: Vec<Span>,
+}
+
+impl RepeatMap {
+    /// The map for the song's sections. A repeated section that overlaps an
+    /// earlier repeated one is played once.
+    pub fn new(song: &Song) -> RepeatMap {
+        let mut reps: Vec<(Tick, Tick, u32)> = song.sections.iter().filter(|s| s.repeat > 1 && s.end_bar >= s.start_bar).map(|s| (song.tick_of_bar(s.start_bar.max(1)), song.tick_of_bar(s.end_bar.max(s.start_bar) + 1), s.repeat.min(64))).collect();
+        if reps.is_empty() {
+            return RepeatMap::default();
+        }
+        reps.sort_by_key(|r| r.0);
+        let (mut spans, mut cursor, mut at) = (Vec::new(), 0, 0);
+        for (lo, hi, times) in reps {
+            if lo < cursor || hi <= lo {
+                continue;
+            }
+            if lo > cursor {
+                spans.push(Span { lo: cursor, hi: lo, at, times: 1 });
+                at += lo - cursor;
+            }
+            spans.push(Span { lo, hi, at, times });
+            at += (hi - lo) * times as Tick;
+            cursor = hi;
+        }
+        spans.push(Span { lo: cursor, hi: Tick::MAX, at, times: 1 });
+        RepeatMap { spans }
+    }
+
+    /// No section repeats: both timelines are the same.
+    pub fn is_identity(&self) -> bool {
+        self.spans.is_empty()
+    }
+
+    fn span_of(&self, src: Tick) -> Option<&Span> {
+        let i = self.spans.partition_point(|s| s.lo <= src);
+        self.spans.get(i.checked_sub(1)?)
+    }
+
+    /// Where `src` plays the first time.
+    pub fn to_played(&self, src: Tick) -> Tick {
+        self.span_of(src).map(|s| s.at + (src - s.lo)).unwrap_or(src)
+    }
+
+    /// How many times the bar holding `src` plays (1 outside repeats).
+    pub fn passes(&self, src: Tick) -> u32 {
+        self.span_of(src).map(|s| s.times).unwrap_or(1)
+    }
+
+    /// Every played tick of `src`, first pass first.
+    pub fn copies(&self, src: Tick) -> impl Iterator<Item = Tick> + '_ {
+        let s = self.span_of(src).copied().unwrap_or(Span { lo: 0, hi: Tick::MAX, at: 0, times: 1 });
+        (0..s.times as Tick).map(move |k| s.at + k * s.len() + (src - s.lo))
+    }
+
+    /// The written tick that plays at `played`, and which pass it is (0 = first).
+    pub fn to_source(&self, played: Tick) -> (Tick, u32) {
+        if self.spans.is_empty() {
+            return (played, 0);
+        }
+        let i = self.spans.partition_point(|s| s.at <= played).max(1) - 1;
+        let s = &self.spans[i];
+        let off = played - s.at;
+        if s.times <= 1 {
+            return (s.lo + off, 0);
+        }
+        let pass = (off / s.len()).min(s.times as Tick - 1);
+        (s.lo + off - pass * s.len(), pass as u32)
+    }
+
+    /// The repeated stretches as (source start, source end, passes), for
+    /// drawing the ghost copies.
+    pub fn repeats(&self) -> impl Iterator<Item = (Tick, Tick, u32)> + '_ {
+        self.spans.iter().filter(|s| s.times > 1).map(|s| (s.lo, s.hi, s.times))
+    }
+}
+
+/// The song as it plays: every repeated section written out `repeat` times
+/// (notes, tempo changes and automation copied; later material moved), with
+/// `repeat=1` everywhere. Without repeats, a plain copy.
+pub fn played_song(song: &Song) -> Song {
+    let map = RepeatMap::new(song);
+    let mut out = song.clone();
+    if map.is_identity() {
+        return out;
+    }
+    for t in &mut out.tracks {
+        t.notes = t.notes.iter().flat_map(|n| map.copies(n.start).map(move |s| Note { start: s, ..n.clone() })).collect();
+    }
+    out.tempos = song.tempos.iter().flat_map(|tc| map.copies(tc.tick).map(move |t| score::TempoChange { tick: t, ..*tc })).collect();
+    for a in &mut out.automation {
+        a.points = a.points.iter().flat_map(|&(t, v)| map.copies(t).map(move |p| (p, v))).collect();
+        a.points.sort_by_key(|p| p.0);
+    }
+    let tpb = song.ticks_per_bar().max(1);
+    for s in &mut out.sections {
+        let lo = map.to_played(song.tick_of_bar(s.start_bar.max(1)));
+        let hi = map.to_played(song.tick_of_bar(s.end_bar.max(s.start_bar) + 1));
+        s.start_bar = (lo / tpb) as u32 + 1;
+        s.end_bar = ((hi / tpb) as u32).max(s.start_bar);
+        s.repeat = 1;
+    }
+    out.sort_all();
+    out
+}
+
+/// Replace `repeat=n` markers by actual copies: the written song becomes
+/// what plays ([`played_song`]); each section then covers all its copies.
+pub fn unroll_repeats(song: &mut Song) {
+    *song = played_song(song);
 }
 
 /// Rebuild the timeline so sections play in `order` (indices into `song.sections`).
@@ -265,6 +390,67 @@ pub fn counter_line(song: &Song, lead: usize, bars: (u32, u32), key: &Key) -> Ve
 mod tests {
     use super::*;
     use crate::presets::demo_song;
+
+    /// 8 bars of 4/4 with sections A = 1-2 (x2) and B = 5-6 (x3).
+    fn repeated() -> Song {
+        let mut s = demo_song("nes");
+        s.sections = vec![Section { name: "A".into(), start_bar: 1, end_bar: 2, repeat: 2, ..Default::default() }, Section { name: "B".into(), start_bar: 5, end_bar: 6, repeat: 3, ..Default::default() }];
+        s
+    }
+
+    #[test]
+    fn repeat_map_goes_both_ways() {
+        let s = repeated();
+        let bar = s.ticks_per_bar();
+        let m = RepeatMap::new(&s);
+        assert!(!m.is_identity());
+        assert!(RepeatMap::new(&demo_song("nes")).is_identity());
+        // A plays bars 1-2 twice: written bar 3 plays at bar 5
+        assert_eq!(m.to_played(bar / 2), bar / 2);
+        assert_eq!(m.to_played(2 * bar), 4 * bar);
+        assert_eq!(m.copies(bar + 5).collect::<Vec<_>>(), vec![bar + 5, 3 * bar + 5]);
+        assert_eq!(m.passes(bar), 2);
+        assert_eq!(m.passes(3 * bar), 1);
+        // B (written bars 5-6) plays from bar 7, three times; bar 7 after it at 13
+        assert_eq!(m.copies(4 * bar).collect::<Vec<_>>(), vec![6 * bar, 8 * bar, 10 * bar]);
+        assert_eq!(m.to_played(6 * bar), 12 * bar);
+        for played in [0, bar + 7, 2 * bar, 3 * bar + 1, 4 * bar, 6 * bar, 9 * bar + 3, 12 * bar, 20 * bar] {
+            let (src, pass) = m.to_source(played);
+            assert_eq!(m.copies(src).nth(pass as usize), Some(played), "played {played}");
+        }
+        assert_eq!(m.to_source(3 * bar + 1), (bar + 1, 1));
+        assert_eq!(m.to_source(11 * bar), (5 * bar, 2));
+        assert_eq!(m.repeats().collect::<Vec<_>>(), vec![(0, 2 * bar, 2), (4 * bar, 6 * bar, 3)]);
+        // a loop over A covers both passes
+        assert_eq!((m.to_played(0), m.to_played(2 * bar)), (0, 4 * bar));
+    }
+
+    #[test]
+    fn played_song_writes_the_repeats_out_and_lasts_longer() {
+        let mut s = repeated();
+        let bar = s.ticks_per_bar();
+        s.set_tempo_at(bar, 200.0);
+        s.set_tempo_at(7 * bar, 90.0);
+        s.set_automation(0, "volume", vec![(0, 50.0), (bar, 100.0)]);
+        let p = played_song(&s);
+        // 8 written bars: A twice (+2), B three times (+4)
+        assert_eq!(s.length_bars(), 8);
+        assert_eq!(p.length_bars(), 14);
+        let n = |song: &Song| song.tracks.iter().map(|t| t.notes.len()).sum::<usize>();
+        let in_bars = |lo: u32, hi: u32| s.tracks.iter().flat_map(|t| &t.notes).filter(|x| x.start >= s.tick_of_bar(lo) && x.start < s.tick_of_bar(hi + 1)).count();
+        assert_eq!(n(&p), n(&s) + in_bars(1, 2) + 2 * in_bars(5, 6));
+        let tempos: Vec<(Tick, f64)> = p.tempos.iter().map(|t| (t.tick, t.bpm)).collect();
+        assert_eq!(tempos, vec![(0, 150.0), (bar, 200.0), (2 * bar, 150.0), (3 * bar, 200.0), (13 * bar, 90.0)]);
+        assert_eq!(p.automation_points(0, "volume"), &[(0, 50.0), (bar, 100.0), (2 * bar, 50.0), (3 * bar, 100.0)]);
+        assert!(p.sections.iter().all(|x| x.repeat == 1));
+        assert_eq!((p.sections[0].start_bar, p.sections[0].end_bar), (1, 4));
+        assert_eq!((p.sections[1].start_bar, p.sections[1].end_bar), (7, 12));
+        assert!(p.duration_seconds() > s.duration_seconds());
+        // the playable plays the long version
+        let pl = crate::Playable::new(std::sync::Arc::new(s.clone()));
+        assert_eq!(pl.end_tick, p.end_tick());
+        assert!(pl.end_tick > s.end_tick());
+    }
 
     #[test]
     fn insert_delete_duplicate() {

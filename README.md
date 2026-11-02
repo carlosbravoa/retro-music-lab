@@ -35,7 +35,8 @@ to standard MIDI. Full scope and milestones: `SCOPE.md`.
   chiptune, key detection, chords per bar in the roll header, out-of-key
   outlines, snap strong beats to chord tones.
 - Arrangement strip: sections (select = loop that section), add, rename,
-  move, duplicate, repeat/unroll, delete bars, Vary menu (diatonic 3rds,
+  move, duplicate, repeat (plays the bars n times; the roll shows the later
+  passes as ghosted copies with an x2 badge) / unroll, delete bars, Vary menu (diatonic 3rds,
   octaves, invert, thin, retrograde, accents) and counter-line to a new track;
   per section a Key… menu (play it transposed, modulate its notes to another
   key, ±1 / ±12) and a Sounds… menu (other sounds for some tracks).

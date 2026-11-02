@@ -58,6 +58,11 @@ pub struct RollView {
     /// Draw the other tracks' notes faintly behind the selected track's
     /// (View > Ghost notes); only tracks of the same kind (drums with drums).
     pub show_ghosts: bool,
+    /// The song's `repeat=` map, set by the caller every frame. The time
+    /// axis is played time: a repeated section's later passes are drawn as
+    /// ghosted copies, and a tick under the pointer in one of them is the
+    /// written tick it repeats (edits land in the written bars).
+    pub repeats: engine::arrange::RepeatMap,
 }
 
 /// A volume point under the pointer: the point it started as (None: a new
@@ -106,15 +111,15 @@ struct Drag {
     dp: i32,
 }
 
-/// Indices of the notes that overlap ticks `t0..t1` (any overlap) with a pitch
-/// in `p_lo..=p_hi`.
-pub fn notes_in_rect(notes: &[Note], t0: Tick, t1: Tick, p_lo: u8, p_hi: u8) -> Vec<usize> {
-    notes.iter().enumerate().filter(|(_, n)| n.start < t1 && n.end().max(n.start + 1) > t0 && n.pitch >= p_lo && n.pitch <= p_hi).map(|(i, _)| i).collect()
+/// Indices of the notes that overlap played ticks `t0..t1` (any overlap, in
+/// any pass of a repeat) with a pitch in `p_lo..=p_hi`.
+pub fn notes_in_rect(notes: &[Note], map: &engine::arrange::RepeatMap, t0: Tick, t1: Tick, p_lo: u8, p_hi: u8) -> Vec<usize> {
+    notes.iter().enumerate().filter(|(_, n)| n.pitch >= p_lo && n.pitch <= p_hi && map.copies(n.start).any(|c| c < t1 && c + n.dur.max(1) > t0)).map(|(i, _)| i).collect()
 }
 
 impl Default for RollView {
     fn default() -> Self {
-        RollView { px_per_beat: 48.0, row_h: if crate::platform::touch_first() { 18.0 } else { 10.0 }, scroll_x: 0.0, scroll_pitch: 84.0, follow: true, follow_pref: true, selection: HashSet::new(), loop_range: None, drag: None, ctx_note: None, ctx_empty: None, ctx_header: None, tempo_buf: 120.0, can_paste: false, select_mode: false, key: None, shade_scale: true, reveal_at: None, view: Vec2::new(800.0, 500.0), show_volume: false, auto_drag: None, show_ghosts: true }
+        RollView { px_per_beat: 48.0, row_h: if crate::platform::touch_first() { 18.0 } else { 10.0 }, scroll_x: 0.0, scroll_pitch: 84.0, follow: true, follow_pref: true, selection: HashSet::new(), loop_range: None, drag: None, ctx_note: None, ctx_empty: None, ctx_header: None, tempo_buf: 120.0, can_paste: false, select_mode: false, key: None, shade_scale: true, reveal_at: None, view: Vec2::new(800.0, 500.0), show_volume: false, auto_drag: None, show_ghosts: true, repeats: Default::default() }
     }
 }
 
@@ -258,7 +263,9 @@ impl RollView {
     pub fn reveal(&mut self, lo: Tick, hi: Tick, pitch_lo: u8, pitch_hi: u8) {
         let px_per_tick = self.px_per_beat / PPQ as f32;
         let vis = self.view.x / px_per_tick;
-        let (lo, hi) = (lo as f32, hi.max(lo + 1) as f32);
+        // written ticks to the played-time axis (the first pass)
+        let (lo, hi) = (self.repeats.to_played(lo), self.repeats.to_played(lo) + (hi.max(lo + 1) - lo));
+        let (lo, hi) = (lo as f32, hi as f32);
         if lo < self.scroll_x || hi > self.scroll_x + vis {
             self.scroll_x = if hi - lo <= vis * 0.8 { (lo + hi) * 0.5 - vis * 0.5 } else { lo - vis * 0.1 }.max(0.0);
         }
@@ -331,8 +338,9 @@ impl RollView {
         let px_per_tick = self.px_per_beat / PPQ as f32;
         let visible_ticks = grid.width() / px_per_tick;
         self.view = grid.size();
+        let rm = self.repeats.clone();
         if let Some(t) = self.reveal_at.take() {
-            self.scroll_x = (t as f32 - visible_ticks * 0.1).max(0.0);
+            self.scroll_x = (rm.to_played(t) as f32 - visible_ticks * 0.1).max(0.0);
         }
         if playing && self.follow && self.drag.is_none() {
             let ph = playhead as f32;
@@ -341,9 +349,21 @@ impl RollView {
             }
         }
         let (scroll_x, scroll_pitch, row_h) = (self.scroll_x, self.scroll_pitch, self.row_h);
-        let x_of = move |tick: f32| grid.min.x + (tick - scroll_x) * px_per_tick;
+        // `xa` / `axis_at`: the played-time axis; `x_of` / `tick_at`: written
+        // ticks (through the repeat map; the same without repeats)
+        let xa = move |tick: f32| grid.min.x + (tick - scroll_x) * px_per_tick;
+        let rmr = &rm;
+        let x_of = move |tick: f32| xa(if rmr.is_identity() { tick } else { rmr.to_played(tick.max(0.0) as Tick) as f32 + tick.fract() });
         let y_of = move |pitch: f32| grid.min.y + (scroll_pitch - pitch) * row_h;
-        let tick_at = move |x: f32| ((x - grid.min.x) / px_per_tick + scroll_x).max(0.0);
+        let axis_at = move |x: f32| ((x - grid.min.x) / px_per_tick + scroll_x).max(0.0);
+        let tick_at = move |x: f32| {
+            let a = axis_at(x);
+            if rmr.is_identity() {
+                a
+            } else {
+                rmr.to_source(a as Tick).0 as f32 + a.fract()
+            }
+        };
         let pitch_at = move |y: f32| (scroll_pitch - (y - grid.min.y) / row_h).floor().clamp(0.0, 127.0) as u8;
 
         // hit test helper on the selected track
@@ -354,7 +374,7 @@ impl RollView {
             let p = pitch_at(pos.y);
             for (i, n) in tr.notes.iter().enumerate().rev() {
                 if n.pitch == p && t >= n.start && t < n.end().max(n.start + (6.0 / px_per_tick) as Tick) {
-                    let edge = x_of(n.end() as f32) - pos.x < 6.0;
+                    let edge = (n.end() as f32 - tick_at(pos.x)) * px_per_tick < 6.0;
                     return Some((i, edge));
                 }
             }
@@ -490,7 +510,8 @@ impl RollView {
                         if let Some(tr) = track {
                             let (x0, x1) = (d.origin.x.min(d.cur.x), d.origin.x.max(d.cur.x));
                             let (y0, y1) = (d.origin.y.min(d.cur.y).max(grid.min.y), d.origin.y.max(d.cur.y).min(grid.max.y - 0.5));
-                            let hits = notes_in_rect(&tr.notes, tick_at(x0) as Tick, tick_at(x1).ceil() as Tick, pitch_at(y1), pitch_at(y0));
+                            // any drawn copy of a note counts (a repeat's ghost pass too)
+                            let hits = notes_in_rect(&tr.notes, &rm, axis_at(x0) as Tick, axis_at(x1).ceil() as Tick, pitch_at(y1), pitch_at(y0));
                             match how {
                                 Combine::Replace => self.selection = hits.into_iter().collect(),
                                 Combine::Add => self.selection.extend(hits),
@@ -658,7 +679,8 @@ impl RollView {
         if resp.clicked() && !vel_drag {
             if let Some(pos) = resp.interact_pointer_pos() {
                 if pos.y < grid.min.y && pos.x >= grid.min.x {
-                    let tick = tick_at(pos.x) as Tick;
+                    // played time: a click on a repeat's second pass seeks there
+                    let tick = axis_at(pos.x) as Tick;
                     action = RollAction::Seek((tick + PPQ as Tick / 2) / PPQ as Tick * PPQ as Tick);
                 } else if pos.x >= grid.min.x && pos.y < lane.min.y {
                     if let Some((i, _)) = note_at(pos) {
@@ -750,7 +772,7 @@ impl RollView {
         if quant as f32 * px_per_tick >= 6.0 {
             let mut t = (self.scroll_x / quant as f32).floor() * quant as f32;
             while t < self.scroll_x + visible_ticks {
-                let x = x_of(t);
+                let x = xa(t);
                 if !(t as Tick).is_multiple_of(PPQ as Tick) {
                     painter.line_segment([Pos2::new(x, grid.min.y), Pos2::new(x, grid.max.y)], Stroke::new(1.0_f32, Color32::from_gray(44)));
                 }
@@ -759,21 +781,24 @@ impl RollView {
         }
         for b in first_bar..=last_bar {
             let bt = b as f32 * tpb;
-            let x = x_of(bt);
+            let x = xa(bt);
+            // the written bar this one plays (a repeat's later pass: dimmed)
+            let (src, pass) = rm.to_source(bt.max(0.0) as Tick);
+            let sb = (src / song.ticks_per_bar().max(1)) as i64;
             if x >= grid.min.x && x <= grid.max.x {
                 painter.line_segment([Pos2::new(x, grid.min.y), Pos2::new(x, grid.max.y)], Stroke::new(1.0_f32, Color32::from_gray(90)));
-                painter.text(Pos2::new(x + 3.0, rect.min.y + 2.0), Align2::LEFT_TOP, format!("{}", b + 1), FontId::monospace(11.0), Color32::from_gray(180));
-                if let Some(a) = ann {
-                    if let Some((_, label)) = a.chords.iter().find(|(bar, _)| *bar as i64 == b + 1) {
-                        let digits = format!("{}", b + 1).len() as f32;
-                        let sec_w = song.sections.iter().find(|s| s.start_bar as i64 == b + 1).map(|s| s.name.len() as f32 * 6.5 + 6.0).unwrap_or(0.0);
+                painter.text(Pos2::new(x + 3.0, rect.min.y + 2.0), Align2::LEFT_TOP, format!("{}", sb + 1), FontId::monospace(11.0), Color32::from_gray(if pass > 0 { 110 } else { 180 }));
+                if let (Some(a), 0) = (ann, pass) {
+                    if let Some((_, label)) = a.chords.iter().find(|(bar, _)| *bar as i64 == sb + 1) {
+                        let digits = format!("{}", sb + 1).len() as f32;
+                        let sec_w = song.sections.iter().find(|s| s.start_bar as i64 == sb + 1).map(|s| s.name.len() as f32 * 6.5 + 6.0 + if s.repeat > 1 { 22.0 } else { 0.0 }).unwrap_or(0.0);
                         painter.text(Pos2::new(x + 8.0 + 7.0 * digits + sec_w, rect.min.y + 2.0), Align2::LEFT_TOP, label, FontId::proportional(11.0), Color32::from_rgb(170, 200, 255));
                     }
                 }
             }
             if self.px_per_beat >= 16.0 {
                 for q in 1..beats_per_bar {
-                    let x = x_of(bt + q as f32 * PPQ as f32);
+                    let x = xa(bt + q as f32 * PPQ as f32);
                     if x >= grid.min.x && x <= grid.max.x {
                         painter.line_segment([Pos2::new(x, grid.min.y), Pos2::new(x, grid.max.y)], Stroke::new(1.0_f32, Color32::from_gray(58)));
                     }
@@ -794,20 +819,47 @@ impl RollView {
             if r.width() > 0.0 {
                 painter.rect_filled(r, CornerRadius::ZERO, Color32::from_rgba_unmultiplied(80, 120, 200, 60));
                 let digits = format!("{}", s.start_bar).len() as f32;
-                let name = painter.text(Pos2::new(r.min.x + 8.0 + 7.0 * digits, r.min.y + 2.0), Align2::LEFT_TOP, &s.name, FontId::proportional(11.0), Color32::from_gray(230));
+                let mut name = painter.text(Pos2::new(r.min.x + 8.0 + 7.0 * digits, r.min.y + 2.0), Align2::LEFT_TOP, &s.name, FontId::proportional(11.0), Color32::from_gray(230));
+                let mut badge = |text: String, fill: Color32| {
+                    let g = painter.layout_no_wrap(text, FontId::proportional(10.0), Color32::BLACK);
+                    let b = Rect::from_min_size(Pos2::new(name.max.x + 4.0, r.min.y + 2.0), Vec2::new(g.size().x + 6.0, HEADER_H - 5.0));
+                    painter.rect_filled(b, CornerRadius::same(3), fill);
+                    painter.galley(Pos2::new(b.min.x + 3.0, b.center().y - g.size().y * 0.5), g, Color32::BLACK);
+                    name = b;
+                };
+                if s.repeat > 1 && rm.passes(song.tick_of_bar(s.start_bar)) > 1 {
+                    // plays repeat= times: the later passes follow as ghosted copies
+                    badge(format!("x{}", s.repeat), Color32::from_rgb(140, 180, 255));
+                }
                 if s.transpose != 0 {
                     // played transposed (transpose=): a small badge after the name
-                    let g = painter.layout_no_wrap(format!("{:+}", s.transpose), FontId::proportional(10.0), Color32::BLACK);
-                    let b = Rect::from_min_size(Pos2::new(name.max.x + 4.0, r.min.y + 2.0), Vec2::new(g.size().x + 6.0, HEADER_H - 5.0));
-                    painter.rect_filled(b, CornerRadius::same(3), Color32::from_rgb(150, 220, 140));
-                    painter.galley(Pos2::new(b.min.x + 3.0, b.center().y - g.size().y * 0.5), g, Color32::BLACK);
+                    badge(format!("{:+}", s.transpose), Color32::from_rgb(150, 220, 140));
+                }
+            }
+        }
+        // a repeat's later passes: a hatched header with the pass, and a veil
+        // over the notes (drawn after them, below)
+        let mut ghost_passes: Vec<(f32, f32)> = Vec::new();
+        for (lo, hi, times) in rm.repeats() {
+            let at = rm.to_played(lo);
+            for k in 1..times as Tick {
+                let (a0, a1) = (xa((at + k * (hi - lo)) as f32), xa((at + (k + 1) * (hi - lo)) as f32));
+                if a1 < grid.min.x || a0 > grid.max.x {
+                    continue;
+                }
+                ghost_passes.push((a0.max(grid.min.x), a1.min(grid.max.x)));
+                let r = Rect::from_min_max(Pos2::new(a0.max(grid.min.x), rect.min.y + HEADER_H - 6.0), Pos2::new(a1.min(grid.max.x), rect.min.y + HEADER_H - 3.0));
+                painter.rect_filled(r, CornerRadius::ZERO, Color32::from_rgba_unmultiplied(140, 180, 255, 90));
+                if let Some(s) = song.sections.iter().find(|s| song.tick_of_bar(s.start_bar) == lo) {
+                    let digits = format!("{}", lo / song.ticks_per_bar().max(1) + 1).len() as f32;
+                    painter.text(Pos2::new(a0 + 8.0 + 7.0 * digits, rect.min.y + 2.0), Align2::LEFT_TOP, format!("{} {}/{}", s.name, k + 1, times), FontId::proportional(11.0), Color32::from_gray(140));
                 }
             }
         }
 
         // tempo changes: a flag with the bpm, left of the line it starts at
-        for tc in song.tempos.iter().skip(1) {
-            let x = x_of(tc.tick as f32);
+        for (tc, c) in song.tempos.iter().skip(1).flat_map(|tc| rm.copies(tc.tick).map(move |c| (tc, c))) {
+            let x = xa(c as f32);
             if x < grid.min.x || x > grid.max.x + 60.0 {
                 continue;
             }
@@ -836,17 +888,25 @@ impl RollView {
                     p += dp;
                 }
             }
-            if s as f32 > vis_hi || (e as f32) < vis_lo || !(0..=127).contains(&p) {
+            if !(0..=127).contains(&p) {
                 return;
             }
-            let x0 = x_of(s as f32);
-            let x1 = x_of(e as f32).max(x0 + 2.0);
-            let y = y_of(p as f32 + 1.0);
-            let r = Rect::from_min_max(Pos2::new(x0, y + 1.0), Pos2::new(x1 - 1.0, y + row_h - 1.0)).intersect(grid);
-            if r.is_positive() {
-                painter.rect_filled(r, CornerRadius::same(1), color);
-                if has_fx && r.width() > 6.0 {
-                    painter.circle_filled(Pos2::new(r.max.x - 3.0, r.center().y), 1.6, Color32::from_gray(20));
+            // every pass of a repeat: the first as written, the others ghosted
+            for (k, c) in rmr.copies(s.max(0) as Tick).enumerate() {
+                let a0 = c as f32 + (s - s.max(0)) as f32;
+                let a1 = a0 + (e - s) as f32;
+                if a0 > vis_hi || a1 < vis_lo {
+                    continue;
+                }
+                let x0 = xa(a0);
+                let x1 = xa(a1).max(x0 + 2.0);
+                let y = y_of(p as f32 + 1.0);
+                let r = Rect::from_min_max(Pos2::new(x0, y + 1.0), Pos2::new(x1 - 1.0, y + row_h - 1.0)).intersect(grid);
+                if r.is_positive() {
+                    painter.rect_filled(r, CornerRadius::same(1), if k == 0 { color } else { color.gamma_multiply(0.45) });
+                    if has_fx && r.width() > 6.0 {
+                        painter.circle_filled(Pos2::new(r.max.x - 3.0, r.center().y), 1.6, Color32::from_gray(20));
+                    }
                 }
             }
         };
@@ -866,11 +926,12 @@ impl RollView {
             let c = PALETTE[ti % PALETTE.len()];
             for e in score::expand::echo_notes(tr, song.end_tick()) {
                 let n = &e.note;
-                if (n.start as f32) > vis_hi || (n.end() as f32) < vis_lo {
+                let a = rm.to_played(n.start) as f32;
+                if a > vis_hi || a + (n.dur as f32) < vis_lo {
                     continue;
                 }
-                let x0 = x_of(n.start as f32);
-                let x1 = x_of(n.end() as f32).max(x0 + 2.0);
+                let x0 = xa(a);
+                let x1 = xa(a + n.dur as f32).max(x0 + 2.0);
                 let y = y_of(n.pitch as f32 + 1.0);
                 let r = Rect::from_min_max(Pos2::new(x0, y + 1.0), Pos2::new(x1 - 1.0, y + row_h - 1.0)).intersect(grid);
                 if r.is_positive() {
@@ -896,7 +957,7 @@ impl RollView {
                 draw_note(n, if sel { Color32::WHITE } else { c }, offset);
                 if ann.map(|a| a.out_of_key.contains(&i)).unwrap_or(false) {
                     let x0 = x_of(n.start as f32);
-                    let x1 = x_of(n.end() as f32).max(x0 + 2.0);
+                    let x1 = (x0 + n.dur as f32 * px_per_tick).max(x0 + 2.0);
                     let y = y_of(n.pitch as f32 + 1.0);
                     let r = Rect::from_min_max(Pos2::new(x0, y + 0.5), Pos2::new(x1 - 1.0, y + row_h - 0.5)).intersect(grid);
                     if r.is_positive() {
@@ -928,10 +989,11 @@ impl RollView {
         if let (Some(ti), Some(tr)) = (selected, track) {
             let c = PALETTE[ti % PALETTE.len()];
             for (i, n) in tr.notes.iter().enumerate() {
-                if (n.start as f32) < vis_lo || (n.start as f32) > vis_hi {
+                let a = rm.to_played(n.start) as f32;
+                if a < vis_lo || a > vis_hi {
                     continue;
                 }
-                let x = x_of(n.start as f32);
+                let x = xa(a);
                 if x < lane.min.x || x > lane.max.x {
                     continue;
                 }
@@ -959,10 +1021,11 @@ impl RollView {
                     let tip = if crate::platform::touch_first() { "tap to add a volume point · drag one to move it · long-press removes · double-tap clears" } else { "click to add a volume point · drag to move · right-click removes · double-click clears" };
                     lp.text(Pos2::new(alane.min.x + 6.0, alane.center().y), Align2::LEFT_CENTER, tip, FontId::proportional(11.0), Color32::from_gray(110));
                 } else {
-                    let left = tick_at(alane.min.x) as Tick;
-                    let right = tick_at(alane.max.x) as Tick;
+                    // the written points at their first pass (played-time axis)
+                    let (al, ar) = (axis_at(alane.min.x), axis_at(alane.max.x));
+                    let (left, right) = (rm.to_source(al as Tick).0, rm.to_source(ar as Tick).0);
                     let mut line = vec![Pos2::new(alane.min.x, y_of_v(score::Automation::value_at(&pts, left).unwrap_or(100.0)))];
-                    line.extend(pts.iter().filter(|p| p.0 > left && p.0 < right).map(|p| Pos2::new(x_of(p.0 as f32), y_of_v(p.1))));
+                    line.extend(pts.iter().filter(|p| (rm.to_played(p.0) as f32) > al && (rm.to_played(p.0) as f32) < ar).map(|p| Pos2::new(x_of(p.0 as f32), y_of_v(p.1))));
                     line.push(Pos2::new(alane.max.x, y_of_v(score::Automation::value_at(&pts, right).unwrap_or(100.0))));
                     lp.add(egui::Shape::line(line, Stroke::new(1.5_f32, c)));
                     let r = if crate::platform::touch_first() { 5.0 } else { 3.5 };
@@ -985,8 +1048,13 @@ impl RollView {
             }
         }
 
-        // playhead
-        let px = x_of(playhead as f32);
+        // a veil over a repeat's later passes: their notes are copies
+        for (x0, x1) in ghost_passes {
+            painter.rect_filled(Rect::from_min_max(Pos2::new(x0, grid.min.y), Pos2::new(x1, grid.max.y)), CornerRadius::ZERO, Color32::from_rgba_unmultiplied(10, 14, 24, 70));
+        }
+
+        // playhead (played time)
+        let px = xa(playhead as f32);
         if px >= grid.min.x && px <= grid.max.x {
             painter.line_segment([Pos2::new(px, rect.min.y), Pos2::new(px, rect.max.y)], Stroke::new(2.0_f32, Color32::from_rgb(255, 80, 80)));
         }
@@ -1061,11 +1129,18 @@ mod tests {
             Note::new(120, 10, 65, 100),  // above
             Note::new(120, 10, 61, 100),  // inside
         ];
-        assert_eq!(notes_in_rect(&notes, 100, 200, 61, 64), vec![1, 2, 6]);
+        let id = engine::arrange::RepeatMap::default();
+        assert_eq!(notes_in_rect(&notes, &id, 100, 200, 61, 64), vec![1, 2, 6]);
         // pitch bounds are inclusive at both ends
-        assert_eq!(notes_in_rect(&notes, 100, 200, 59, 65), vec![1, 2, 4, 5, 6]);
-        assert!(notes_in_rect(&notes, 1000, 2000, 0, 127).is_empty());
-        assert_eq!(notes_in_rect(&notes, 0, 1, 60, 60), vec![0]);
+        assert_eq!(notes_in_rect(&notes, &id, 100, 200, 59, 65), vec![1, 2, 4, 5, 6]);
+        assert!(notes_in_rect(&notes, &id, 1000, 2000, 0, 127).is_empty());
+        assert_eq!(notes_in_rect(&notes, &id, 0, 1, 60, 60), vec![0]);
+        // bars 1-2 played twice: a box over the second pass finds the written notes
+        let mut song = engine::presets::new_song("nes");
+        song.sections.push(score::Section { name: "A".into(), start_bar: 1, end_bar: 2, repeat: 2, ..Default::default() });
+        let map = engine::arrange::RepeatMap::new(&song);
+        let two = 2 * song.ticks_per_bar();
+        assert_eq!(notes_in_rect(&notes, &map, two + 100, two + 200, 61, 64), vec![1, 2, 6]);
     }
 
     #[test]

@@ -626,8 +626,28 @@ impl App {
     }
 
     pub fn apply_loop(&mut self) {
-        let range = self.looping.then(|| self.loop_range());
+        // the loop is in written bars; the transport runs in played time
+        let map = self.repeats();
+        let range = self.looping.then(|| self.loop_range()).map(|(a, b)| (map.to_played(a), map.to_played(b)));
         self.handle.send(Command::SetLoop(range));
+    }
+
+    /// The song's `repeat=` mapping between written and played time
+    /// ([`engine::arrange::RepeatMap`]; cheap: one entry per repeat).
+    pub fn repeats(&self) -> engine::arrange::RepeatMap {
+        engine::arrange::RepeatMap::new(self.doc.song())
+    }
+
+    /// The playhead in written ticks (the transport counts played ticks:
+    /// inside a repeated section's second pass this is the bar it repeats).
+    pub fn play_pos(&self) -> Tick {
+        self.repeats().to_source(self.handle.status.position()).0
+    }
+
+    /// Move the transport to written tick `t` (its first pass).
+    pub fn seek_src(&mut self, t: Tick) {
+        let played = self.repeats().to_played(t);
+        self.handle.send(Command::Seek(played));
     }
 
     pub fn key(&self) -> Option<Key> {
@@ -884,7 +904,7 @@ impl App {
         let step = self.quant.ticks();
         let playing = self.handle.status.is_playing();
         let pos = self.handle.status.position();
-        let ticks_per_sec = self.doc.song().bpm_at(pos) / 60.0 * PPQ as f64;
+        let ticks_per_sec = self.doc.song().bpm_at(self.repeats().to_source(pos).0) / 60.0 * PPQ as f64;
         let ids: Vec<HeldKey> = self.pad_repeat.keys().copied().collect();
         for id in ids {
             let Some(mut r) = self.pad_repeat.get(&id).copied() else { continue };
@@ -1088,6 +1108,7 @@ impl App {
         let ti = track;
         let track = track as u16;
         let pos = self.handle.status.position();
+        let src = self.play_pos();
         let recording_live = self.recording && self.handle.status.is_playing() && self.handle.status.countin.load(Ordering::Relaxed) == 0;
         for &p in &pitches {
             self.handle.send(Command::NoteOn { track, key: p, vel });
@@ -1097,7 +1118,7 @@ impl App {
         }
         if self.view == View::Roll && self.step_record && !self.handle.status.is_playing() && self.selected.is_some() && ti < self.doc.song().tracks.len() {
             let step = self.quant.ticks();
-            let tick = pos / step * step;
+            let tick = src / step * step;
             let dur = step;
             self.doc.edit("step note", |s| {
                 let t = &mut s.tracks[ti];
@@ -1106,7 +1127,7 @@ impl App {
                     t.notes.push(Note::new(tick, dur, p, vel));
                 }
             });
-            self.handle.send(Command::Seek(tick + step));
+            self.seek_src(tick + step);
             self.roll.follow = true;
         }
         if self.view == View::Grid {
@@ -1155,6 +1176,15 @@ impl App {
 
     fn add_to_take(&mut self, track: usize, start: Tick, end: Tick, pitch: u8, vel: u8) {
         let q = self.quant.ticks();
+        // the transport's ticks are played time: a note played in a repeat's
+        // second pass lands in the bars it repeats, with its played length
+        let map = self.repeats();
+        let (start, end) = if end >= start {
+            let s = map.to_source(start).0;
+            (s, s + (end - start))
+        } else {
+            (map.to_source(start).0, map.to_source(end).0)
+        };
         // played against a swung song: take the swing out before quantizing,
         // so a late off-beat lands on the straight grid (playback swings it again)
         let song = self.doc.song();
@@ -1323,7 +1353,8 @@ impl App {
     /// End, a section): otherwise the bar moves off screen and nothing seems
     /// to happen.
     pub fn seek_reveal(&mut self, t: Tick) {
-        self.handle.send(Command::Seek(t));
+        let played = self.repeats().to_played(t);
+        self.handle.send(Command::Seek(played));
         self.roll.reveal_at = Some(t);
     }
 
@@ -1392,7 +1423,7 @@ impl App {
     /// Start of the bar holding the playhead.
     fn playhead_bar_start(&self) -> Tick {
         let song = self.doc.song();
-        let (bar, _) = song.bar_beat(self.handle.status.position());
+        let (bar, _) = song.bar_beat(self.play_pos());
         song.tick_of_bar(bar)
     }
 

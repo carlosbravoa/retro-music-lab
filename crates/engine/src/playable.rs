@@ -1,4 +1,5 @@
-//! An immutable, playback-ready snapshot of a song: flattened note events in
+//! An immutable, playback-ready snapshot of a song (repeated sections written
+//! out, so its ticks are played time): flattened note events in
 //! tick order (the sounding notes of `score::expand`: echoes included) plus
 //! per-track synth routing. Built on the UI thread, swapped into
 //! the audio thread atomically.
@@ -77,6 +78,9 @@ impl Playable {
     /// A playable song with its samples: `load` turns a path as written in
     /// the score into the decoded WAV (None: missing, the voice stays silent).
     pub fn with_samples(song: Arc<Song>, load: &mut dyn FnMut(&str) -> Option<Sample>) -> Playable {
+        // repeated sections play written out (see `arrange::RepeatMap`): the
+        // playable, and so the transport's ticks, are in played time
+        let song = if song.sections.iter().any(|s| s.repeat > 1) { Arc::new(crate::arrange::played_song(&song)) } else { song };
         let defs = song
             .instruments
             .iter()

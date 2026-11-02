@@ -63,8 +63,13 @@ tracks: 2
   A sample instrument needs neither: `sample="file.wav"` (or `kit=sample`, below)
   makes it play on the sampler (see "Samples").
 - `## SECTION "name" bars=a-b [repeat=n] [transpose=+n] [inst=t:i,...]` —
-  arrangement labels, 1-based inclusive; `transpose=` and `inst=` are
-  playback settings (see below).
+  arrangement labels, 1-based inclusive; `repeat=`, `transpose=` and `inst=`
+  are playback settings (see below). `repeat=n` plays the section's bars n
+  times in a row: later bars (and the song) play later, notes, tempo changes
+  and automation inside the section repeat with it, and the MIDI, WAV and NSF
+  exports write the repeats out. Repeated sections must not overlap (an
+  overlapping one plays once). Positions in the file are always the written
+  bars.
 - `## TEMPO bar:beat N bpm` — tempo change at that position.
 - `## AUTOMATION track=N param=volume` — followed by `bar:beat value` lines; see
   "Playback settings" below.

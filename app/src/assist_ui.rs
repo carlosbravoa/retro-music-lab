@@ -132,7 +132,7 @@ impl App {
     /// One-bar fill before the next section (or in the current bar).
     pub fn fill_in(&mut self) {
         let song = self.doc.song();
-        let (cur_bar, _) = song.bar_beat(self.handle.status.position());
+        let (cur_bar, _) = song.bar_beat(self.play_pos());
         let bar = song.sections.iter().filter(|s| s.start_bar > cur_bar).map(|s| s.start_bar - 1).min().filter(|b| *b >= cur_bar).unwrap_or(cur_bar);
         let bar = bar.max(1);
         let notes = assist::drum_fill(song, &self.assist.drum_style, bar, self.assist.fill_variant);
@@ -327,7 +327,7 @@ pub fn assist_panel(ui: &mut egui::Ui, app: &mut App) {
         }
     });
     if let Some(h) = &app.assist.harmony {
-        let (bar, _) = app.doc.song().bar_beat(app.handle.status.position());
+        let (bar, _) = app.doc.song().bar_beat(app.play_pos());
         let cur = h.chords.iter().find(|c| c.bar == bar);
         let next: Vec<String> = cur.map(|c| h.key.suggest_next(60 + c.chord.root).iter().map(|r| h.key.roman(*r)).collect()).unwrap_or_default();
         ui.label(format!(

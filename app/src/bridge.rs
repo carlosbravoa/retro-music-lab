@@ -261,7 +261,7 @@ impl App {
                     self.loop_custom = Some(r);
                     self.looping = true;
                     self.apply_loop();
-                    self.handle.send(Command::Seek(r.0));
+                    self.seek_src(r.0);
                 }
                 self.handle.send(Command::Play);
                 Ok(json!({"playing": true}))
@@ -272,7 +272,7 @@ impl App {
             }
             Request::TransportLocate { bar } => {
                 let t = self.doc.song().tick_of_bar(bar.max(1));
-                self.handle.send(Command::Seek(t));
+                self.seek_src(t);
                 Ok(json!({"bar": bar}))
             }
             Request::TransportLoop { bars } => {
@@ -315,7 +315,7 @@ impl App {
                 Ok(json!({"path": out.display().to_string(), "seconds": buf.len() as f64 / 2.0 / crate::render::SAMPLE_RATE as f64, "peak": peak, "rms": rms}))
             }
             Request::ExportMidi { path } => {
-                let bytes = score::midi::export_midi(self.doc.song()).map_err(|e| e.to_string())?;
+                let bytes = score::midi::export_midi(&engine::arrange::played_song(self.doc.song())).map_err(|e| e.to_string())?;
                 std::fs::write(&path, bytes).map_err(|e| format!("write {path}: {e}"))?;
                 Ok(json!({"path": path}))
             }
@@ -336,7 +336,7 @@ impl App {
             }
             Request::UiSelection => {
                 let s = self.doc.song();
-                let pos = self.handle.status.position();
+                let pos = self.play_pos();
                 let (bar, beat) = s.bar_beat(pos);
                 let selected_notes: Vec<Value> = match self.selected {
                     Some(ti) => {

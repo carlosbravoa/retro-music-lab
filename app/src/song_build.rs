@@ -92,7 +92,7 @@ impl App {
     pub fn playhead_bar(&self) -> Tick {
         let song = self.doc.song();
         let tpb = song.ticks_per_bar().max(1);
-        self.handle.status.position() / tpb * tpb
+        self.play_pos() / tpb * tpb
     }
 }
 

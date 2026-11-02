@@ -255,3 +255,31 @@ fn nsf_export_writes_the_file_and_names_what_was_left_out() {
     let _ = std::fs::remove_file(&path);
     assert_eq!(&bytes[..5], b"NESM\x1a");
 }
+
+#[test]
+fn repeats_map_the_playhead_recording_and_midi_export_to_written_bars() {
+    let mut app = app("nes");
+    with_notes(&mut app);
+    let q = PPQ as Tick;
+    let bar = app.doc.song().ticks_per_bar();
+    app.doc.edit("repeat", |s| s.sections.push(score::Section { name: "A".into(), start_bar: 1, end_bar: 2, repeat: 2, ..Default::default() }));
+    // the transport in the second pass of bar 1: the written bar 1
+    app.handle.status.position.store(2 * bar + q, std::sync::atomic::Ordering::Relaxed);
+    assert_eq!(app.play_pos(), q);
+    assert_eq!(app.playhead_bar(), 0);
+    // after the repeat, written bar 3 plays at bar 5
+    app.handle.status.position.store(4 * bar, std::sync::atomic::Ordering::Relaxed);
+    assert_eq!(app.play_pos(), 2 * bar);
+    // a key played in the second pass is recorded into the written bar
+    app.add_to_take(0, 2 * bar + 2 * q, 2 * bar + 3 * q, 72, 100);
+    let (_, n) = app.take.last().unwrap().clone();
+    assert_eq!((n.start, n.dur), (2 * q, q));
+    // the MIDI export plays the repeat: two extra bars
+    let path = std::env::temp_dir().join(format!("chipsmith-repeat-{}.mid", std::process::id()));
+    app.export_midi_to(path.clone());
+    let back = score::midi::import_midi(&std::fs::read(&path).unwrap()).unwrap();
+    let _ = std::fs::remove_file(&path);
+    let count = |s: &score::Song| s.tracks.iter().map(|t| t.notes.len()).sum::<usize>();
+    assert_eq!(count(&back), count(app.doc.song()) + 3, "the three notes of bars 1-2 play twice");
+    assert_eq!(back.length_bars(), app.doc.song().length_bars() + 2);
+}

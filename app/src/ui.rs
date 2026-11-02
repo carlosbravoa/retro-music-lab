@@ -136,7 +136,7 @@ impl App {
         self.loop_custom = Some((lo, hi.max(lo + tpb)));
         self.looping = true;
         self.apply_loop();
-        self.handle.send(Command::Seek(lo));
+        self.seek_src(lo);
         let (b0, _) = self.doc.song().bar_beat(lo);
         let (b1, _) = self.doc.song().bar_beat(hi - 1);
         self.set_status(format!("Looping bars {b0}-{b1}"));
@@ -228,7 +228,8 @@ impl App {
     }
 
     pub fn export_midi_to(&mut self, p: PathBuf) {
-        match score::midi::export_midi(self.doc.song()).map_err(|e| e.to_string()).and_then(|b| std::fs::write(&p, b).map_err(|e| e.to_string())) {
+        // the song as it plays: repeated sections written out
+        match score::midi::export_midi(&engine::arrange::played_song(self.doc.song())).map_err(|e| e.to_string()).and_then(|b| std::fs::write(&p, b).map_err(|e| e.to_string())) {
             Ok(()) => {
                 self.set_status(format!("Exported {}", p.display()));
                 self.tut.exported = true;
@@ -363,7 +364,10 @@ impl App {
         self.poll_tutorial();
         self.roll.loop_range = self.looping.then(|| self.loop_range());
         let playing = self.handle.status.is_playing();
-        let pos = self.handle.status.position();
+        // the transport counts played ticks; views edit written ones
+        let played = self.handle.status.position();
+        let repeats = self.repeats();
+        let (pos, pass) = repeats.to_source(played);
 
         // Safe area (Android cutout / system bars): spacer panels claimed first.
         let ins = crate::platform::insets();
@@ -700,6 +704,11 @@ impl App {
                 let (r, p) = ui.allocate_painter(Vec2::new(118.0, 30.0), Sense::hover());
                 p.rect_filled(r.rect, CornerRadius::same(5), theme::BG);
                 p.text(r.rect.center(), egui::Align2::CENTER_CENTER, time, egui::FontId::monospace(18.0), if countin > 0 { ACCENT } else { theme::TEXT });
+                // inside a repeated section: which pass (the bar shown is the written one)
+                let passes = repeats.passes(pos);
+                if passes > 1 && countin == 0 {
+                    ui.label(RichText::new(format!("{}/{passes}", pass + 1)).monospace().color(TEXT_DIM)).on_hover_text("Pass of the repeated section (the bar shown is the written bar)");
+                }
                 // tempo
                 let mut bpm = self.doc.song().initial_bpm();
                 let r = ui.add(egui::DragValue::new(&mut bpm).range(20.0..=400.0).speed(0.5).suffix(" bpm").max_decimals(1));
@@ -945,8 +954,8 @@ impl App {
                 let sel = self.selected.unwrap_or(0);
                 let mut extra: Vec<Note> = self.take.iter().filter(|(t, _)| *t == sel).map(|(_, n)| n.clone()).collect();
                 for ((t, p), (start, vel)) in &self.pending {
-                    if pos > *start && *t == sel {
-                        extra.push(Note::new(*start, pos - *start, *p, *vel));
+                    if played > *start && *t == sel {
+                        extra.push(Note::new(repeats.to_source(*start).0, played - *start, *p, *vel));
                     }
                 }
                 let ann = if self.assist.show_harmony {
@@ -960,7 +969,8 @@ impl App {
                 self.roll.can_paste = self.clip.is_some();
                 self.roll.key = self.key();
                 self.roll.shade_scale = self.uist.key_rows;
-                match self.roll.show(ui, self.doc.song(), self.selected, pos, playing, self.quant.ticks(), &extra, ann.as_ref()) {
+                self.roll.repeats = repeats.clone();
+                match self.roll.show(ui, self.doc.song(), self.selected, played, playing, self.quant.ticks(), &extra, ann.as_ref()) {
                     RollAction::Seek(t) => self.handle.send(Command::Seek(t)),
                     RollAction::AddNote { start, pitch } => {
                         if let Some(ti) = self.selected {

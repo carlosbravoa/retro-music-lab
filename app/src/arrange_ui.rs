@@ -292,7 +292,7 @@ pub fn arrangement_strip(ui: &mut egui::Ui, app: &mut App) {
             let swaps = sections[i].instruments.len();
             ui.menu_button(if swaps > 0 { format!("Sounds ({swaps})…") } else { "Sounds…".to_string() }, |ui| section_sounds_menu(ui, app, i)).response.on_hover_text("Give tracks another sound inside this section");
             let mut rep = sections[i].repeat;
-            if ui.add(egui::DragValue::new(&mut rep).range(1..=8).prefix("x")).changed() {
+            if ui.add(egui::DragValue::new(&mut rep).range(1..=8).prefix("x")).on_hover_text("Play the section this many times; the roll shows the later passes as ghosted copies (edit the first)").changed() {
                 app.doc.edit("set repeat", |s| s.sections[i].repeat = rep);
             }
             if ui.button("Unroll").on_hover_text("Turn repeat counts into real copies").clicked() {
