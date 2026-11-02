@@ -36,7 +36,13 @@ to standard MIDI. Full scope and milestones: `SCOPE.md`.
   outlines, snap strong beats to chord tones.
 - Arrangement strip: sections (select = loop that section), add, rename,
   move, duplicate, repeat/unroll, delete bars, Vary menu (diatonic 3rds,
-  octaves, invert, thin, retrograde, accents) and counter-line to a new track.
+  octaves, invert, thin, retrograde, accents) and counter-line to a new track;
+  per section a Key… menu (play it transposed, modulate its notes to another
+  key, ±1 / ±12) and a Sounds… menu (other sounds for some tracks).
+- Song building without copying notes (see "Building a song"): tempo
+  changes, track echo, a volume automation lane, section sound swaps and
+  transpose, song swing; a Check song panel (View > Check song) with a Go
+  button per finding; WAV export in the background.
 - MIDI in from any controller (or every one at once) and a virtual
   `Chipsmith in` port: notes play and record at their velocity, channel 10
   into the drum track, sustain pedal, Start/Stop; 16 pads on the numeric
@@ -46,7 +52,8 @@ to standard MIDI. Full scope and milestones: `SCOPE.md`.
   as CC hints (CC1 vibrato, CC70 duty, CC65/5 slide).
 - Settings persist in `~/.config/chipsmith/settings` (MIDI ports, grid,
   metronome, velocity, octave, SoundFont path, last file, pad banks).
-- Offline render to WAV, demo songs per chip (`--demo nes`).
+- Offline render to WAV (`--render`, or File > Export > WAV audio with
+  progress in the status bar), demo songs per chip (`--demo nes`).
 - MCP server for coding agents (see `docs/mcp-tools.md`).
 - UI: HiDPI aware (auto-detected, `--scale 2`, `--size 1920x1080`, Ctrl+= / Ctrl+-), system
   fonts, menus, transport bar with tempo/time signature/key, track list with
@@ -146,6 +153,41 @@ Wave; SID Voice 1-3; POKEY Ch 1-4), each with the sound, the track and the
 note on it and a level bar that dims while the note rings out. In Hardware
 accurate mode there is one group per chip; by default extra chips show up as
 `#2`, `#3`, so you see when a song needs more than the real chip.
+
+## Building a song
+
+The tricks every chiptune uses to stretch a four-bar idea, as settings that
+leave the written notes alone (they are kept in the `.score` file, the MIDI
+export writes what they sound like, and the checker counts them):
+
+- **Tempo changes.** Right-click a bar number in the roll (or a bar row in
+  the grid; long-press on touch) for Tempo change here; the change shows as
+  an orange flag with its bpm. The Song tab lists them (tap a position to go
+  there, drag the bpm, ✕ removes) and adds one at the playhead's bar. The
+  time signature stays one per song.
+- **Echo.** Sound tab > Track effects > Echo (or the track's right-click
+  menu): delay in beats with 1/8, dotted 1/8, 1/4 and 1/4T shortcuts, each
+  repeat's volume and the number of repeats. The roll outlines the echoes
+  faintly on the selected track. Freeze echo to notes writes them as real
+  notes and turns the echo off, in one undo step.
+- **Volume lane.** Vol, left of the velocity lane (or View > Volume lane),
+  opens a lane per track: click adds a point, drag moves it, right-click
+  removes it, double-click clears the lane. Values are linear between points;
+  chips read the level at each note's start.
+- **Sections.** Select a section in the strip: Key… plays it transposed (a
+  `+2` badge appears after its name in the roll header), Modulate to… rewrites
+  its melodic notes degree for degree from the song key, ±1 / ±12 move them;
+  Sounds… gives tracks another sound inside the section. Drum tracks are never
+  transposed.
+- **Swing.** The Song tab's swing slider (0-60 %) plays every second grid
+  note late; recording takes the swing out before quantizing.
+- **Ghost notes.** View > Ghost notes (on by default) draws the other tracks
+  faintly behind the selected one; drums only behind drums.
+- **Check song.** The status bar shows `✓ check` or `N warnings`; click it
+  (or View > Check song) for the list, with Go to select the track and notes
+  of each finding.
+
+`skills/chipsmith-score/examples/song-building.score` uses all of them.
 
 ## Learning the app
 
