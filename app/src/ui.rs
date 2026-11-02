@@ -237,6 +237,55 @@ impl App {
         }
     }
 
+    pub fn export_nsf_dialog(&mut self) {
+        #[cfg(not(target_os = "android"))]
+        if let Some(p) = rfd::FileDialog::new().add_filter("NES Sound Format", &["nsf"]).set_file_name(self.export_name("nsf")).save_file() {
+            self.export_nsf_to(p);
+        }
+        #[cfg(target_os = "android")]
+        self.browse(crate::filebrowser::FilePurpose::ExportNsf);
+    }
+
+    /// Write the song's NES tracks to `p` as an NSF (see `engine::nsf`) on a
+    /// worker thread; the status bar then says what was left out.
+    pub fn export_nsf_to(&mut self, p: PathBuf) {
+        if self.nsf_job.is_some() {
+            self.set_status("An NSF export is already running");
+            return;
+        }
+        let p = if p.extension().is_none() { p.with_extension("nsf") } else { p };
+        let (song, score, out) = (self.doc.song().clone(), self.doc.path.clone(), p.clone());
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let res = engine::nsf::export(&song, score.as_deref()).and_then(|e| std::fs::write(&out, &e.nsf.bytes).map(|_| e).map_err(|err| err.to_string()));
+            let _ = tx.send(res);
+        });
+        self.set_status(format!("Writing {} …", p.display()));
+        self.nsf_job = Some((p, rx));
+    }
+
+    /// Called every frame: the result of a running NSF export.
+    pub fn poll_nsf_export(&mut self, ctx: &egui::Context) {
+        let Some((path, rx)) = &self.nsf_job else { return };
+        let res = match rx.try_recv() {
+            Ok(r) => r,
+            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                ctx.request_repaint_after(std::time::Duration::from_millis(100));
+                return;
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => Err("the export thread stopped".into()),
+        };
+        let path = path.clone();
+        self.nsf_job = None;
+        match res {
+            Ok(e) => {
+                self.set_status(crate::nsf_summary(&path, &e));
+                self.tut.exported = true;
+            }
+            Err(e) => self.set_status(format!("NSF export failed: {e}")),
+        }
+    }
+
     pub fn export_wav_dialog(&mut self) {
         #[cfg(not(target_os = "android"))]
         if let Some(p) = rfd::FileDialog::new().add_filter("WAV audio", &["wav"]).set_file_name(self.export_name("wav")).save_file() {
@@ -310,6 +359,7 @@ impl App {
         self.poll_audition();
         self.poll_autosave();
         self.poll_wav_export(ctx);
+        self.poll_nsf_export(ctx);
         self.poll_tutorial();
         self.roll.loop_range = self.looping.then(|| self.loop_range());
         let playing = self.handle.status.is_playing();
@@ -420,6 +470,10 @@ impl App {
                         if ui.add_enabled(self.wav_job.is_none(), egui::Button::new("WAV audio…")).on_hover_text("Render the whole song to a 16-bit stereo WAV file (in the background; the status bar shows the progress)").clicked() {
                             ui.close();
                             self.export_wav_dialog();
+                        }
+                        if ui.add_enabled(self.nsf_job.is_none(), egui::Button::new("NSF (NES music)…")).on_hover_text("The NES tracks as an NSF file for NES players and real hardware (General MIDI and other chips are left out; the status bar says what)").clicked() {
+                            ui.close();
+                            self.export_nsf_dialog();
                         }
                     });
                     if ui.button("Import sample…").on_hover_text("A WAV file becomes a new sound on a new track (desktop: or drop it on the window)").clicked() {
@@ -1560,6 +1614,7 @@ impl App {
                             ("Pads header: plays", "the pads' own track: Auto sends drum pads to the drum track and scale / chord pads to a melodic one"),
                             ("File > Import sample…", "a WAV becomes a sound on a new track (desktop: or drop the file on the window); saving copies it into <song>.samples/"),
                             ("Sound tab > + New sound > Sampler", "a WAV, a kit of WAVs, or the NES DMC (DPCM); the editor's Sample… button replaces a file"),
+                            ("File > Export > NSF", "the NES tracks as an NSF for NES players and the console (hardware accurate; GM and other chips are left out and the status bar says so)"),
                             ("Pads: Samples bank", "the song's sample sounds, one per pad; a pad's menu also has Sample and Note…"),
                             ("Song tab > Input", "MIDI in port (or all); virtual port \"Chipsmith in\"; channel 10 plays the drum track"),
                             ("PageUp / PageDown", "octave up / down"),

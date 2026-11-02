@@ -301,9 +301,63 @@ pub struct Nes {
     /// DC blocker state (the real console's output is AC-coupled).
     dc_x: f32,
     dc_y: f32,
+    /// Register logging for the NSF export (off in live playback): the
+    /// DPCM sample the last note-on started, and whether a PCM sample played.
+    log: bool,
+    dmc_trigger: Option<Arc<[u8]>>,
+    pcm_used: bool,
+}
+
+/// The APU register values that make the sound the core is making right
+/// now, as a register-stream player (the NSF export) would write them.
+/// Constant-volume envelopes and halted length counters throughout, so the
+/// registers alone hold the state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ApuShadow {
+    /// `$4000`–`$4010`, indexed by address − `$4000`. Unused slots are 0.
+    pub regs: [u8; 0x11],
+    /// The DMC's output level (what a `$4011` write would set).
+    pub dmc_level: u8,
+    /// The DMC is playing a DPCM sample.
+    pub dmc_playing: bool,
+    /// A note-on started this DPCM sample since the last shadow was taken.
+    pub dmc_start: Option<Arc<[u8]>>,
+    /// A 7-bit PCM sample played since the last shadow (a 60 Hz register
+    /// stream cannot write `$4011` at sample rate).
+    pub pcm_used: bool,
 }
 
 impl Nes {
+    /// Turn register logging on or off (see [`Nes::apu_shadow`]). Only the
+    /// NSF export turns it on, on the main thread.
+    pub fn set_logging(&mut self, on: bool) {
+        self.log = on;
+        self.dmc_trigger = None;
+        self.pcm_used = false;
+    }
+
+    /// The registers for the current state, and the DMC events since the
+    /// last call (taken: the next call reports new ones only).
+    pub fn apu_shadow(&mut self) -> ApuShadow {
+        let mut r = [0u8; 0x11];
+        for (i, p) in self.pulse.iter().enumerate() {
+            r[i * 4] = (p.duty & 3) << 6 | 0x30 | (p.vol & 15);
+            r[i * 4 + 1] = 0x08; // sweep off, negate set (no sweep muting)
+            r[i * 4 + 2] = (p.t & 0xff) as u8;
+            r[i * 4 + 3] = 0x08 | (p.t >> 8) as u8 & 7;
+        }
+        let tri_on = self.tri.on && !self.tri.stopping;
+        r[8] = if tri_on { 0xff } else { 0x80 };
+        r[0xa] = (self.tri.t & 0xff) as u8;
+        r[0xb] = 0x08 | (self.tri.t >> 8) as u8 & 7;
+        r[0xc] = 0x30 | (self.noise.vol & 15);
+        r[0xe] = (self.noise.short as u8) << 7 | (self.noise.idx & 15);
+        r[0xf] = 0x08;
+        let rate = DPCM_PERIODS.iter().position(|p| *p as u32 == self.dmc.period).unwrap_or(15) as u8;
+        r[0x10] = (self.dmc.looping as u8) << 6 | rate;
+        ApuShadow { regs: r, dmc_level: self.dmc.level, dmc_playing: self.dmc.mode == DmcMode::Dpcm, dmc_start: self.dmc_trigger.take(), pcm_used: std::mem::take(&mut self.pcm_used) }
+    }
+
     pub fn new(sample_rate: u32) -> Self {
         // nesdev mixer: pulse_out = 95.88 / (8128 / (p1 + p2) + 100)
         //               tnd_out   = 159.79 / (1 / (t / 8227 + n / 12241) + 100)
@@ -347,6 +401,9 @@ impl Nes {
             noise_log_rate,
             dc_x: 0.0,
             dc_y: 0.0,
+            log: false,
+            dmc_trigger: None,
+            pcm_used: false,
         };
         // the held triangle level is DC: start the blocker settled on it so a
         // new unit does not click
@@ -483,6 +540,9 @@ impl ChipCore for Nes {
             ch.mode = DmcMode::Dpcm;
             ch.next = ch.period;
             ch.done = false;
+            if self.log {
+                self.dmc_trigger = Some(bytes.clone());
+            }
         } else if let Some(d) = s.data.as_ref().filter(|d| !d.data.is_empty()) {
             ch.pcm = Some(d.clone());
             ch.pos = 0;
@@ -493,11 +553,16 @@ impl ChipCore for Nes {
             ch.level = ch.pcm_level();
             ch.next = ch.pcm_next();
             ch.done = false;
+            self.pcm_used |= self.log;
         }
     }
 
     fn voice_done(&self, voice: usize) -> bool {
         voice == 4 && self.dmc.done
+    }
+
+    fn as_nes(&mut self) -> Option<&mut Nes> {
+        Some(self)
     }
 
     /// `dmc=1` (chip-wide, set when a song has a DPCM instrument): the DMC

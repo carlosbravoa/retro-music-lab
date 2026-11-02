@@ -229,3 +229,29 @@ fn follow_comes_back_when_play_starts() {
     app.toggle_play();
     assert!(!app.roll.follow, "Follow off stays off");
 }
+
+#[test]
+fn nsf_export_writes_the_file_and_names_what_was_left_out() {
+    let mut app = app("nes");
+    let q = PPQ as Tick;
+    app.doc.edit("setup", |s| {
+        s.tracks[0].notes.push(Note::new(0, q, 69, 100));
+        let mut piano = score::Track::new("Piano", 3, 0);
+        piano.notes.push(Note::new(0, q, 60, 100));
+        s.tracks.push(piano);
+    });
+    let path = std::env::temp_dir().join(format!("chipsmith-nsf-ui-{}.nsf", std::process::id()));
+    app.export_nsf_to(path.clone());
+    let ctx = egui::Context::default();
+    let t0 = std::time::Instant::now();
+    while app.nsf_job.is_some() {
+        app.poll_nsf_export(&ctx);
+        assert!(t0.elapsed().as_secs() < 30, "the export never finished");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(app.status_line.starts_with("Exported"), "{}", app.status_line);
+    assert!(app.status_line.contains("1 General MIDI track left out"), "{}", app.status_line);
+    let bytes = std::fs::read(&path).unwrap();
+    let _ = std::fs::remove_file(&path);
+    assert_eq!(&bytes[..5], b"NESM\x1a");
+}

@@ -5,6 +5,7 @@ pub mod arrange;
 pub mod assist;
 pub mod check;
 pub mod document;
+pub mod nsf;
 pub mod playable;
 pub mod presets;
 pub mod sequencer;

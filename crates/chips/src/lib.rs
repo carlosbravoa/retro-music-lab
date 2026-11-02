@@ -3,6 +3,7 @@
 pub mod core;
 pub mod cores;
 pub mod instrument;
+pub mod nsf;
 pub mod presets;
 pub mod rack;
 pub mod sample;

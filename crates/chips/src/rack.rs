@@ -131,6 +131,16 @@ impl Rack {
         self.units.iter().filter(|u| u.chip == chip).map(|u| u.slots.iter().filter(|s| s.is_some()).count()).sum()
     }
 
+    /// The core of unit `unit` (0 = the first) of `chip`, spawning units up
+    /// to it if needed (offline use: the NSF export reads the NES registers).
+    pub fn core_mut(&mut self, chip: &str, unit: usize) -> Option<&mut dyn ChipCore> {
+        while self.unit_count(chip) <= unit {
+            self.spawn_unit(chip)?;
+        }
+        let ui = self.units.iter().enumerate().filter(|(_, u)| u.chip == chip).nth(unit)?.0;
+        Some(self.units[ui].core.as_mut())
+    }
+
     fn spawn_unit(&mut self, chip: &str) -> Option<usize> {
         // a sampler is not hardware: it may always grow to 16 units
         let max = if chip == "sampler" { self.max_units.max(16) } else { self.max_units };

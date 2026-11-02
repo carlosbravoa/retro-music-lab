@@ -81,6 +81,11 @@ pub trait ChipCore: Send {
     fn voice_done(&self, _voice: usize) -> bool {
         false
     }
+    /// The core as the NES model, for the NSF export's register log (None
+    /// for every other chip).
+    fn as_nes(&mut self) -> Option<&mut crate::cores::nes::Nes> {
+        None
+    }
     /// Silence everything immediately and reset state.
     fn reset(&mut self);
     /// Add `out.len()/2` stereo frames (interleaved, -1..1) into `out`.

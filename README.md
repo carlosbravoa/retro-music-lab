@@ -58,6 +58,13 @@ to standard MIDI. Full scope and milestones: `SCOPE.md`.
   metronome, velocity, octave, SoundFont path, last file, pad banks).
 - Offline render to WAV (`--render`, or File > Export > WAV audio with
   progress in the status bar), demo songs per chip (`--demo nes`).
+- NSF export of the NES tracks (`--nsf out.nsf`, or File > Export > NSF):
+  a register-stream NSF that plays in NES music players and on the console,
+  looping. It is what Hardware accurate plays: echoes, section sounds,
+  transpose, swing, volume automation and tempo changes included, DPCM
+  samples at `$C000` when they fit in 16 KB. General MIDI and other chips
+  are left out, and 7-bit PCM too (it needs `$4011` writes at the sample
+  rate); the status bar names what was left out.
 - MCP server for coding agents (see `docs/mcp-tools.md`).
 - UI: HiDPI aware (auto-detected, `--scale 2`, `--size 1920x1080`, Ctrl+= / Ctrl+-), system
   fonts, menus, transport bar with tempo/time signature/key, track list with

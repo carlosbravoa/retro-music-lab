@@ -57,6 +57,7 @@ Headless flags, no window or audio device needed:
 ```
 chipsmith song.score --check                       # validate, exit 1 on errors
 chipsmith song.score --render out.wav --seconds 20 # offline render
+chipsmith song.score --nsf out.nsf                 # NES tracks as a looping NSF
 chipsmith --demo nes --save nes.score              # write a demo to study
 chipsmith song.mid --save song.score               # MIDI -> .score (GM tracks)
 ```

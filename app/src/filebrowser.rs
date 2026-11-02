@@ -13,6 +13,7 @@ pub enum FilePurpose {
     SaveSong,
     ExportMidi,
     ExportWav,
+    ExportNsf,
     LoadSf2,
     /// A WAV for a sample instrument (the Sample… buttons, File > Import sample).
     Sample(crate::samples_ui::SampleTarget),
@@ -25,12 +26,13 @@ impl FilePurpose {
             FilePurpose::SaveSong => "Save song as",
             FilePurpose::ExportMidi => "Export MIDI file",
             FilePurpose::ExportWav => "Export WAV audio",
+            FilePurpose::ExportNsf => "Export NSF (NES music)",
             FilePurpose::LoadSf2 => "Load SoundFont",
             FilePurpose::Sample(_) => "Import sample (WAV)",
         }
     }
     fn saves(self) -> bool {
-        matches!(self, FilePurpose::SaveSong | FilePurpose::ExportMidi | FilePurpose::ExportWav)
+        matches!(self, FilePurpose::SaveSong | FilePurpose::ExportMidi | FilePurpose::ExportWav | FilePurpose::ExportNsf)
     }
     fn extensions(self) -> &'static [&'static str] {
         match self {
@@ -38,6 +40,7 @@ impl FilePurpose {
             FilePurpose::SaveSong => &["score"],
             FilePurpose::ExportMidi => &["mid"],
             FilePurpose::ExportWav => &["wav"],
+            FilePurpose::ExportNsf => &["nsf"],
             FilePurpose::LoadSf2 => &["sf2"],
             FilePurpose::Sample(_) => &["wav"],
         }
@@ -212,6 +215,7 @@ impl App {
                 FilePurpose::SaveSong => self.save_to(p),
                 FilePurpose::ExportMidi => self.export_midi_to(p),
                 FilePurpose::ExportWav => self.export_wav_to(p),
+                FilePurpose::ExportNsf => self.export_nsf_to(p),
                 FilePurpose::LoadSf2 => self.set_soundfont(p),
                 FilePurpose::Sample(t) => self.import_sample(p, t),
             }

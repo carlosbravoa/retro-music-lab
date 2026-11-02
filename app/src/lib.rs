@@ -227,6 +227,8 @@ pub struct App {
     pub check_cache: Option<(u64, engine::check::Report)>,
     /// File > Export > WAV audio running in the background.
     pub wav_job: Option<render::WavJob>,
+    /// A running NSF export: its file and the worker's result.
+    pub nsf_job: Option<(PathBuf, std::sync::mpsc::Receiver<Result<engine::nsf::NsfExport, String>>)>,
 }
 
 impl App {
@@ -298,6 +300,7 @@ impl App {
             clipboard_out: None,
             check_cache: None,
             wav_job: None,
+            nsf_job: None,
         }
     }
 
@@ -1671,9 +1674,23 @@ fn scale_pointer(ev: Event, m: f32) -> Event {
     }
 }
 
+/// One line about a finished NSF export: where, how long, how big, and
+/// what was left out.
+pub(crate) fn nsf_summary(path: &std::path::Path, e: &engine::nsf::NsfExport) -> String {
+    let secs = e.frames as f64 / 60.0;
+    let banks = if e.nsf.bankswitched { ", bankswitched" } else { "" };
+    let mut s = format!("Exported {} ({secs:.1} s, {} KB{banks})", path.display(), e.nsf.bytes.len().div_ceil(1024));
+    if !e.warnings.is_empty() {
+        s.push_str(": ");
+        s.push_str(&e.warnings.join("; "));
+    }
+    s
+}
+
 struct Cli {
     path: Option<PathBuf>,
     render: Option<PathBuf>,
+    nsf: Option<PathBuf>,
     seconds: Option<f64>,
     screenshot: Option<PathBuf>,
     frames: u32,
@@ -1693,11 +1710,12 @@ struct Cli {
 }
 
 fn parse_cli() -> Result<Cli> {
-    let mut cli = Cli { path: None, render: None, seconds: None, screenshot: None, frames: 30, play: false, demo: None, grid: false, pads: false, no_mcp: false, midi_out: None, midi_in: None, midi_all: false, scale: None, size: (1280, 760), check: false, save: None, tutorial: None };
+    let mut cli = Cli { path: None, render: None, nsf: None, seconds: None, screenshot: None, frames: 30, play: false, demo: None, grid: false, pads: false, no_mcp: false, midi_out: None, midi_in: None, midi_all: false, scale: None, size: (1280, 760), check: false, save: None, tutorial: None };
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
             "--render" => cli.render = Some(PathBuf::from(args.next().context("--render needs a .wav path")?)),
+            "--nsf" => cli.nsf = Some(PathBuf::from(args.next().context("--nsf needs a .nsf path")?)),
             "--seconds" => cli.seconds = Some(args.next().context("--seconds needs a number")?.parse()?),
             "--screenshot" => cli.screenshot = Some(PathBuf::from(args.next().context("--screenshot needs a .ppm path")?)),
             "--frames" => cli.frames = args.next().context("--frames needs a number")?.parse()?,
@@ -1719,7 +1737,7 @@ fn parse_cli() -> Result<Cli> {
             "--midi-in" => cli.midi_in = Some(args.next().context("--midi-in needs a port name substring or all")?),
             "--demo" => cli.demo = Some(args.next().context("--demo needs a chip: nes|gameboy|c64|atari|gm")?),
             "-h" | "--help" => {
-                println!("chipsmith [song.score|song.mid] [--demo nes|gameboy|c64|atari|gm] [--play] [--check] [--save out.score] [--render out.wav [--seconds N]] [--grid] [--pads] [--tutorial id] [--no-mcp] [--midi-out name] [--midi-in name|all] [--scale N] [--size WxH (UI points)] [--screenshot out.ppm [--frames N]]");
+                println!("chipsmith [song.score|song.mid] [--demo nes|gameboy|c64|atari|gm] [--play] [--check] [--save out.score] [--render out.wav [--seconds N]] [--nsf out.nsf] [--grid] [--pads] [--tutorial id] [--no-mcp] [--midi-out name] [--midi-in name|all] [--scale N] [--size WxH (UI points)] [--screenshot out.ppm [--frames N]]");
                 std::process::exit(0);
             }
             other if !other.starts_with('-') => cli.path = Some(PathBuf::from(other)),
@@ -1768,6 +1786,17 @@ pub fn run() -> Result<()> {
         let (peak, rms) = render::stats(&buf);
         render::write_wav(out, &buf, render::SAMPLE_RATE)?;
         println!("rendered {:.1} s to {} (peak {:.3}, rms {:.4})", buf.len() as f64 / 2.0 / render::SAMPLE_RATE as f64, out.display(), peak, rms);
+        return Ok(());
+    }
+    if let Some(out) = &cli.nsf {
+        let song = match (&cli.demo, &cli.path) {
+            (Some(chip), _) => engine::presets::demo_song(chip),
+            (None, Some(path)) => score::load_path(path)?,
+            (None, None) => anyhow::bail!("--nsf needs a song file or --demo"),
+        };
+        let e = engine::nsf::export(&song, if cli.demo.is_some() { None } else { cli.path.as_deref() }).map_err(anyhow::Error::msg)?;
+        std::fs::write(out, &e.nsf.bytes).with_context(|| format!("write {}", out.display()))?;
+        println!("{}", nsf_summary(out, &e));
         return Ok(());
     }
     let arg_path = cli.path.clone();

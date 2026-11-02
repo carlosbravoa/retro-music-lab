@@ -547,6 +547,12 @@ impl AudioEngine {
         }
     }
 
+    /// The chip rack, for offline renders that read the chips' state (the
+    /// NSF export). Not for the audio callback's owner to use while playing.
+    pub fn rack_mut(&mut self) -> &mut Rack {
+        &mut self.synths.rack
+    }
+
     /// Fill `out` (interleaved stereo f32). Call from the audio callback.
     pub fn render(&mut self, out: &mut [f32]) {
         let t0 = std::time::Instant::now();
