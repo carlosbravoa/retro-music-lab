@@ -124,3 +124,123 @@ format copy + one new example song that uses tempo changes, echo, automation,
 a section swap and a transposed section; it must pass `--check`), MCP docs if
 a tool grew, Android README for the touch gestures (long-press bar header,
 lane editing). Then the report under `## Report` here.
+
+## Report
+
+Commits, in order (main, on top of 20cf21d):
+
+- `36811fb` tempo: place, edit and remove tempo changes from the roll, grid and Song tab
+- `e29a7d2` echo: track echo as delayed, quieter copies of every note
+- `b9622b5` automation: a volume lane per track, in the format, playback and the roll
+- `56c0c3f` sections: swap a track's sound inside a section
+- `9b705e3` sections: play a section transposed, or modulate its notes to another key
+- `3728e2d` swing: the song's swing plays, and recording takes it out again
+- `60d980b` check: a Check song panel with Go buttons, and the verdict in the status bar
+- `bd775d1` roll: ghost notes can be turned off, and drums only ghost behind drums
+- `95a2d6a` export: WAV export renders on a worker thread with progress in the status bar
+- `1504cb0` roll: the velocity and volume lanes shrink when the roll is short (a fix to item 3, found on the tablet-proportion screenshot)
+- `e6476f6` docs: README and the skill cover song building, with an example song
+- chipsmith-android `00e40c6` docs: touch gestures for song building
+
+Every commit passed `cargo test --workspace`, clippy `-D warnings`, `cargo
+build --release` and the Android `cargo check` + clippy. `./gradlew
+assembleRelease -q` builds (APK not installed). All six skill examples pass
+`--check`.
+
+### Left out, and why
+
+- **FLAC export**: no pure-Rust FLAC encoder is in the local cargo cache and
+  this run does not fetch crates. WAV only.
+- **Pan automation**: GM pan is sent once per song load (CC10 in
+  `set_song`); a lane would need per-block CC10 on the GM path. Chips have no
+  pan. `param=volume` is the only parameter; the checker warns on others.
+- **Time signature changes**: bar arithmetic is one song-level
+  `ticks_per_bar()` used throughout the app (roll, grid, sections, clipboard,
+  arrange). The signature stays song-level.
+- **Automation and section reorder**: inserting, deleting and duplicating
+  bars move or copy volume points, and so do track moves and deletes.
+  Reordering sections (`< >` in the strip) does not move points.
+
+### Decisions where the brief was open
+
+- **Volume automation is read at each note's start**, not once per block. It
+  scales the velocity together with the track volume. Chip voices have no
+  continuous level, so a held note keeps its level. This is still
+  allocation-free (`Automation::value_at` is a binary search). The MIDI
+  export writes CC7 at each point, plus a step every sixteenth along ramps.
+- **One expansion module.** `score::expand::sounding_notes` applies echo,
+  section sound swaps, section transpose and swing. Playback, the MIDI
+  export and the checker all read it, so the exported MIDI is what you hear
+  (echoes, transposed pitches and swung timing included).
+- **Echo**: `echo_vol` defaults to 50 and `echo_n` to 1; at most 16 repeats.
+  A repeat is dropped once its velocity rounds below 1 or it starts past the
+  song end, and a repeat that runs past the end is cut there. Echoes keep
+  the effects, the section sound and the transpose of their written note.
+  Echo controls live in the Sound tab under "Track effects" (there is no
+  Track tab) and in the track row's right-click menu.
+- **Section sound swaps**: a chip sound can stand in on any track. A
+  SoundFont sound only works on a GM melodic track, where it changes the
+  channel's program; the sequencer tracks the program per channel and
+  restores it after the section. Any other swap keeps the track's sound and
+  the checker warns. Swapped notes count against the swapped chip's voices.
+- **Section Key… menu** also holds the non-destructive `transpose=`
+  (− / value / +), next to Modulate to… (24 keys) and ±1 / ±12. Modulate
+  moves notes from the song key, or the detected key when none is set. The
+  tonic moves by the nearest interval (−6..+5), and scales of different
+  sizes move chromatically.
+- **Swing** moves only notes that start exactly on the second grid unit of
+  a pair. It uses the song's `grid` (sixteenths unless the file says
+  otherwise); the app has no control for `grid`. A note end on an off-beat
+  moves too. Recording undoes the swing with the inverse warp before
+  quantizing. The Song tab slider is 0–60 %; files with more still play.
+- **Tempo menu**: the bar-header menu has the bpm field inline with −5 / +5
+  and Set / Remove, instead of a submenu. The Song tab list commits a
+  dragged bpm when the drag ends, so each change is one labelled step. A
+  right-click on a grid bar row (its position label) opens the same menu.
+- **Check song**: errors are listed first. A finding about a sound jumps to
+  the first track that uses it and opens the Sound tab. The panel's open
+  state is saved as `show_check`, and ghost notes as `show_ghosts`. The
+  volume lane's state is saved as `volume_lane`.
+
+### What the brief got wrong about the code
+
+- It is `Playable::new`, not `Playable::from_song`.
+- The roll already drew every other track as faint ghost notes. Item 8 was
+  only a toggle plus the drums/melodic filter.
+- File > Export > WAV audio already existed, but it rendered on the UI
+  thread. Item 9 moved it to a worker.
+- The Song tab already had a swing slider (0–100, "file"); only playback was
+  missing.
+- There is no Track tab; per-track settings live in the Sound tab.
+- The grid has no bar header; its bar rows' position labels serve instead.
+- The SECTION parser rejected unknown attributes. `inst=` and `transpose=`
+  had to be taught to it, so builds from before this wave refuse files that
+  use them. An older build also fails on `## AUTOMATION`: it ignores the
+  block line, then reads the point lines as broken note lines. Additive, but
+  not forward compatible.
+- The roadmap says unknown blocks are "preserved on round trip". The parser
+  ignores them and the writer drops them; this wave did not change that.
+
+### What to try (desktop and tablet)
+
+1. Open `skills/chipsmith-score/examples/song-building.score` and play it.
+   You should hear the drum fade-in, the lead echo, a brighter lead in B,
+   and C a step higher at 150 bpm. The orange "150 bpm" flag and the "+2"
+   badge are in the roll header.
+2. Right-click (tablet: long-press) a bar number → Tempo change here; check
+   that Song tab > Tempo lists it and that undo says "tempo N at bar M".
+3. Lead track → Sound tab → Echo 1/8.; the echoes are faint outlines in the
+   roll. Then Freeze echo to notes, and undo.
+4. Vol (left of the velocity lane): add, drag, remove (long-press) and clear
+   (double-tap) points, and listen to a fade.
+5. Tap a section in the strip → Sounds… (pick another sound for the lead),
+   then Key… (+2 transpose; Modulate to G major on a C-major song).
+6. Song tab swing at 40 %, record a hi-hat line over the loop, and check
+   that it lands on the grid.
+7. Make an out-of-key note: the status bar says "1 warning"; tap it, then
+   Go, and the note is selected. On the tablet, with the pads and the check
+   panel both open, the roll gets small: collapse a panel.
+8. File > Export > WAV audio: the status bar counts percent, then shows the
+   length and peak.
+9. View > Ghost notes off and on, with a drum track selected and with the
+   lead selected.
