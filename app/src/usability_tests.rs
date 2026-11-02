@@ -170,6 +170,11 @@ fn hints_follow_the_state() {
     app.selected = None;
     assert_eq!(app.hint().as_deref(), Some("Click a track on the left to edit it"));
     app.selected = Some(0);
+    // an empty song: the hint points at the sound button first
+    assert!(app.hint().unwrap().starts_with("The sound button under a track's name (Ctrl+I)"), "{:?}", app.hint());
+    let mut s = app.doc.song().clone();
+    s.tracks[1].notes.push(Note::new(0, 120, 40, 100));
+    app.doc.replace("note on the bass", s);
     assert!(app.hint().unwrap().starts_with("Click in the roll to add a note"));
     with_notes(&mut app);
     assert_eq!(app.hint(), None, "nothing to suggest: the last message stays");

@@ -22,8 +22,7 @@ pub fn track_list(ui: &mut egui::Ui, app: &mut App) {
     let mut rename_commit: Option<(usize, String)> = None;
     let mut remove: Option<usize> = None;
     let mut move_track: Option<(usize, i32)> = None;
-    let mut sound_pick: Option<(usize, Option<u32>)> = None;
-    let mut open_sound: Option<usize> = None;
+    let mut open_picker: Option<usize> = None;
 
     egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
         for i in 0..n {
@@ -35,10 +34,12 @@ pub fn track_list(ui: &mut egui::Ui, app: &mut App) {
             let vol = engine::track_gain(tr) * 100.0;
             let pan = engine::track_pan(tr) * 100.0;
             let pannable = song.instrument_for_track(tr).map(|i| i.chip().is_none()).unwrap_or(true);
-            let inst = match song.instrument_for_track(tr) {
-                Some(ins) => format!("{} · {}", ins.name, ins.chip().map(chips::presets::chip_display_name).unwrap_or(if ins.get("midi").is_some() { "MIDI out" } else { "SoundFont" })),
-                None if tr.is_percussion() => "GM drums".to_string(),
-                None => format!("GM · {}", score::notes::gm_name(tr.program)),
+            let ins = song.instrument_for_track(tr);
+            let tag = crate::sound_picker::kind_tag(ins);
+            let inst = match ins {
+                Some(ins) => ins.name.clone(),
+                None if tr.is_percussion() => "Drum kit".to_string(),
+                None => score::notes::gm_name(tr.program).to_string(),
             };
             let name = tr.name.clone();
             let notes = tr.notes.len();
@@ -86,31 +87,12 @@ pub fn track_list(ui: &mut egui::Ui, app: &mut App) {
                                 }
                             });
                         });
-                        ui.horizontal(|ui| {
-                            // the sound line is a menu: another sound of the song, or the Sound tab
-                            let r = ui.add(egui::Button::new(RichText::new(format!("{inst} · {notes} ▾")).small().color(TEXT_DIM)).frame(false)).on_hover_text("Change this track's sound");
-                            egui::Popup::menu(&r).show(|ui| {
-                                ui.label(RichText::new("Sound of this track").small().weak());
-                                let song = app.doc.song();
-                                let current = song.tracks[i].instrument;
-                                for ins in &song.instruments {
-                                    let text = format!("{}  ·  {}", ins.name, ins.chip().map(chips::presets::chip_display_name).unwrap_or(if ins.get("midi").is_some() { "MIDI out" } else { "SoundFont" }));
-                                    if ui.selectable_label(current == Some(ins.id), text).clicked() {
-                                        sound_pick = Some((i, Some(ins.id)));
-                                        ui.close();
-                                    }
-                                }
-                                if ui.selectable_label(current.is_none(), "General MIDI (track program)").clicked() {
-                                    sound_pick = Some((i, None));
-                                    ui.close();
-                                }
-                                ui.separator();
-                                if ui.button("New sound, or edit this one…").on_hover_text("Opens the Sound tab for this track").clicked() {
-                                    open_sound = Some(i);
-                                    ui.close();
-                                }
-                            });
-                        });
+                        // the sound button: kind tag and name; opens the sound picker
+                        let h = if crate::platform::touch_first() { 30.0 } else { 20.0 };
+                        let b = egui::Button::new((RichText::new(tag).small().strong().color(theme::ACCENT_2), RichText::new(&inst).color(theme::TEXT))).right_text(RichText::new(format!("{notes} ▾")).small().color(TEXT_DIM)).fill(theme::PANEL_2).min_size(Vec2::new(ui.available_width(), h)).truncate();
+                        if ui.add(b).on_hover_text("Change this track's sound (Ctrl+I)").clicked() {
+                            open_picker = Some(i);
+                        }
                         ui.horizontal(|ui| {
                             let mut v = vol;
                             ui.spacing_mut().slider_width = if pannable { 90.0 } else { 150.0 };
@@ -147,7 +129,7 @@ pub fn track_list(ui: &mut egui::Ui, app: &mut App) {
                     ui.close();
                 }
                 if ui.button("Change sound…").clicked() {
-                    open_sound = Some(i);
+                    open_picker = Some(i);
                     ui.close();
                 }
                 ui.menu_button("Echo…", |ui| crate::song_build::echo_controls(ui, app, i));
@@ -180,18 +162,13 @@ pub fn track_list(ui: &mut egui::Ui, app: &mut App) {
         }
     });
 
-    if let Some((i, p)) = sound_pick {
-        app.doc.edit("set track sound", |s| s.tracks[i].instrument = p);
-        select = Some(i);
-    }
-    if let Some(i) = open_sound {
-        select = Some(i);
-        app.uist.tab = Some(crate::ui::RightTab::Sound);
-    }
     if let Some(i) = select {
         app.selected = Some(i);
         app.grid.col = i;
         app.roll.selection.clear();
+    }
+    if let Some(i) = open_picker {
+        app.open_picker(i);
     }
     if let Some((i, name)) = rename_commit {
         app.tracks_ui.renaming = None;

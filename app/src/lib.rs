@@ -1800,6 +1800,12 @@ impl App {
                 self.scale_lock = !self.scale_lock;
                 return;
             }
+            Some(Keycode::I) if ctrl => {
+                if let Some(t) = self.selected {
+                    self.open_picker(t);
+                }
+                return;
+            }
             Some(Keycode::E) if ctrl => {
                 self.step_record = !self.step_record;
                 return;

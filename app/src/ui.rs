@@ -1162,28 +1162,26 @@ impl App {
         let tr = &song.tracks[ti];
         let current = tr.instrument;
         theme::section(ui, &format!("Track {}: {}", ti + 1, tr.name));
-        let label = match current.and_then(|id| song.instrument(id)) {
-            Some(i) => format!("{}  ·  {}", i.name, i.chip().map(chips::presets::chip_display_name).unwrap_or(if i.get("midi").is_some() { "MIDI out" } else { "SoundFont" })),
-            None if tr.is_percussion() => "GM drum kit".to_string(),
-            None => format!("GM {}", score::notes::gm_name(tr.program)),
+        let ins = current.and_then(|id| song.instrument(id));
+        let label = match ins {
+            Some(i) => i.name.clone(),
+            None if tr.is_percussion() => "Drum kit".to_string(),
+            None => score::notes::gm_name(tr.program).to_string(),
         };
-        let mut pick: Option<Option<u32>> = None;
+        let tag = crate::sound_picker::kind_tag(ins);
         let mut add: Option<(String, Vec<(String, String)>)> = None;
         let mut warn_silent = false;
         let mut sample_pick: Option<crate::samples_ui::SampleTarget> = None;
         let mut dmc_pick = false;
+        let mut open_picker = false;
         ui.horizontal(|ui| {
-            egui::ComboBox::from_id_salt("track_sound").selected_text(label).width(200.0).show_ui(ui, |ui| {
-                if ui.selectable_label(current.is_none(), "General MIDI (track program)").clicked() {
-                    pick = Some(None);
-                }
-                for i in &song.instruments {
-                    if ui.selectable_label(current == Some(i.id), format!("{}  ·  {}", i.name, i.chip().map(chips::presets::chip_display_name).unwrap_or("SoundFont / MIDI"))).clicked() {
-                        pick = Some(Some(i.id));
-                    }
-                }
-            });
-            ui.menu_button("+ New sound", |ui| {
+            let h = if crate::platform::touch_first() { 36.0 } else { 26.0 };
+            ui.label(RichText::new(tag).small().strong().color(theme::ACCENT_2));
+            ui.label(RichText::new(label).strong().size(15.0));
+            if ui.add(egui::Button::new(RichText::new("Change sound…").strong().color(Color32::BLACK)).fill(ACCENT).min_size(Vec2::new(0.0, h))).on_hover_text("Every sound in one list: this song's, General MIDI, chips, samples, your presets, MIDI out (Ctrl+I)").clicked() {
+                open_picker = true;
+            }
+            ui.menu_button(RichText::new("+ New sound").small().color(TEXT_DIM), |ui| {
                 for chip in chips::presets::CHIPS {
                     ui.menu_button(chips::presets::chip_display_name(chip), |ui| {
                         for (name, params) in chips::presets::templates(chip) {
@@ -1271,8 +1269,8 @@ impl App {
                 self.doc.edit("set program", |s| s.tracks[ti].program = prog);
             }
         }
-        if let Some(p) = pick {
-            self.doc.edit("set track sound", |s| s.tracks[ti].instrument = p);
+        if open_picker {
+            self.open_picker(ti);
         }
         if warn_silent {
             self.set_status("This track now plays through MIDI out: open a port in Song tab > Output, or it stays silent");
@@ -1608,6 +1606,7 @@ impl App {
                             ("View > Pads", "on-screen pads above the piano; right-click a pad to change its sound"),
                             ("Pads header: plays", "the pads' own track: Auto sends drum pads to the drum track and scale / chord pads to a melodic one"),
                             ("File > Import sample…", "a WAV becomes a sound on a new track (desktop: or drop the file on the window); saving copies it into <song>.samples/"),
+                            ("Ctrl+I", "sound picker for the selected track (also the sound button under each track name): every sound with search, Audition and Use"),
                             ("Sound tab > + New sound > Sampler", "a WAV, a kit of WAVs, or the NES DMC (DPCM); the editor's Sample… button replaces a file"),
                             ("File > Export > NSF", "the NES tracks as an NSF for NES players and the console (hardware accurate; GM and other chips are left out and the status bar says so)"),
                             ("Pads: Samples bank", "the song's sample sounds, one per pad; a pad's menu also has Sample and Note…"),

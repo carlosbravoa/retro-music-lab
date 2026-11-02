@@ -741,6 +741,18 @@ mod tests {
     }
 
     #[test]
+    fn ctrl_i_opens_the_picker_on_the_selected_track_and_escape_closes_it() {
+        use egui_sdl2_gl::sdl2::keyboard::{Keycode, Mod, Scancode};
+        let (_eng, mut app) = app();
+        app.selected = Some(3);
+        app.key_down(Scancode::I, Some(Keycode::I), Mod::LCTRLMOD, false);
+        let st = app.picker.as_ref().expect("open");
+        assert_eq!((st.track, st.cat), (3, Category::Gm), "a GM drum track opens on General MIDI");
+        app.key_down(Scancode::Escape, Some(Keycode::Escape), Mod::NOMOD, false);
+        assert!(app.picker.is_none());
+    }
+
+    #[test]
     fn midi_out_use_waits_for_the_confirmation() {
         let (_eng, mut app) = app();
         app.open_picker(0);

@@ -16,6 +16,9 @@ impl App {
         let Some(track) = self.selected.and_then(|i| song.tracks.get(i)) else {
             return Some(if touch { "Tap a track on the left to edit it" } else { "Click a track on the left to edit it" }.to_string());
         };
+        if song.tracks.iter().all(|t| t.notes.is_empty()) && !playing && !self.recording {
+            return Some(if touch { "Tap the sound button under a track's name to pick its sound; tap the roll to add a note, ● records" } else { "The sound button under a track's name (Ctrl+I) picks its sound; click in the roll to add a note, Z-/ plays" }.to_string());
+        }
         if track.notes.is_empty() && !playing && !self.recording {
             return Some(if touch { "Tap the roll to add a note, tap the piano to play, ● records" } else { "Click in the roll to add a note, play Z-/ to try sounds, ● records" }.to_string());
         }
