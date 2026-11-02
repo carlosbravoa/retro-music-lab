@@ -1246,7 +1246,8 @@ impl App {
             }
         });
         let mut swing = self.doc.song().swing;
-        if ui.add(egui::Slider::new(&mut swing, 0.0..=100.0).text("swing % (file)")).changed() {
+        let unit = match self.doc.song().grid { 1 => "quarter", 2 => "eighth", 3 => "triplet eighth", 4 => "sixteenth", 8 => "32nd", _ => "grid" };
+        if ui.add(egui::Slider::new(&mut swing, 0.0..=60.0).text("swing %").integer()).on_hover_text(format!("Plays every second {unit} note late by this share of half a {unit} (the song's grid); recording takes it out again before quantizing. The Vary menu swings a selection instead.")).changed() {
             self.doc.edit_coalesced("swing", |s| s.swing = swing);
         }
         self.tempo_list(ui);

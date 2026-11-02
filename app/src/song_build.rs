@@ -219,6 +219,22 @@ mod tests {
     }
 
     #[test]
+    fn recording_takes_the_swing_out_before_quantizing() {
+        let mut app = app("nes");
+        app.doc.edit("swing", |s| s.swing = 60.0);
+        app.quant = Quant { div: 4, triplet: false };
+        let u = PPQ as Tick / 4;
+        let swung = score::expand::swing_tick(app.doc.song(), u);
+        // a little after the swung off-beat sixteenth: plain rounding would say beat 2
+        app.add_to_take(0, swung + u / 5, swung + u / 5 + u, 60, 100);
+        assert_eq!(app.take[0].1.start, u);
+        // 0% swing: plain quantizing
+        app.doc.edit("swing", |s| s.swing = 0.0);
+        app.add_to_take(0, u + u / 5, 2 * u + u / 5, 60, 100);
+        assert_eq!(app.take[1].1.start, u);
+    }
+
+    #[test]
     fn echo_set_and_freeze_is_one_undo_step() {
         let mut app = app("nes");
         let q = PPQ as Tick;

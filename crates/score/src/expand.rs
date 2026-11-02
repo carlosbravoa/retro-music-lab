@@ -9,6 +9,8 @@
 //!   the notes that start in that section (echoes follow their written note).
 //! - `transpose=+2` on a SECTION line shifts the melodic notes that start in
 //!   it (not drum tracks or kits).
+//! - `swing: N%` in the header plays notes on the second grid unit of each
+//!   pair (the off-beat sixteenth at `grid: 4`) late by N% of half a unit.
 
 use crate::model::{attr, Note, Song, Tick, Track, PPQ};
 
@@ -38,6 +40,39 @@ impl Echo {
     pub fn delay(&self) -> Tick {
         ((self.beats * PPQ as f64).round() as Tick).max(1)
     }
+}
+
+/// Ticks an off-beat grid unit is delayed by at the song's swing.
+fn swing_shift(song: &Song) -> (Tick, Tick) {
+    let unit = PPQ as Tick / song.grid.max(1) as Tick;
+    let shift = (song.swing.clamp(0.0, 100.0) as f64 / 100.0 * unit as f64 / 2.0).round() as Tick;
+    (unit, shift)
+}
+
+/// Where a tick plays with the song's swing: a tick exactly on the second
+/// grid unit of a pair moves late by `swing% x half a unit`; every other
+/// tick stays.
+pub fn swing_tick(song: &Song, t: Tick) -> Tick {
+    let (unit, shift) = swing_shift(song);
+    if shift == 0 || unit == 0 || t % (2 * unit) != unit {
+        return t;
+    }
+    t + shift
+}
+
+/// The written position of a played tick (recording): undoes the swing
+/// warp (each pair of grid units with its middle moved late) so quantizing
+/// the result lands swung off-beats on the straight grid.
+pub fn unswing_tick(song: &Song, t: Tick) -> Tick {
+    let (unit, shift) = swing_shift(song);
+    if shift == 0 || unit == 0 || shift >= unit {
+        return t;
+    }
+    let base = t / (2 * unit) * (2 * unit);
+    let pos = (t - base) as f64;
+    let (u, s) = (unit as f64, shift as f64);
+    let straight = if pos < u + s { pos * u / (u + s) } else { u + (pos - u - s) * u / (u - s) };
+    base + straight.round() as Tick
 }
 
 /// One note as it sounds.
@@ -88,6 +123,12 @@ pub fn sounding_notes(song: &Song, ti: usize) -> Vec<Sounding> {
         let tr = song.section_transpose(ti, src_start);
         if tr != 0 {
             s.note.pitch = (s.note.pitch as i32 + tr as i32).clamp(0, 127) as u8;
+        }
+        if song.swing > 0.0 {
+            let start = swing_tick(song, s.note.start);
+            let end = swing_tick(song, s.note.end()).max(start + 1);
+            s.note.start = start;
+            s.note.dur = end - start;
         }
     }
     out.sort_by_key(|s| (s.note.start, s.note.pitch, s.echo));
@@ -201,6 +242,42 @@ mod tests {
         assert_eq!(lead, vec![60, 60, 66, 66], "bar 1 as written; bar 2 note and its echo +2");
         let drums: Vec<u8> = sounding_notes(&s, 1).iter().map(|x| x.note.pitch).collect();
         assert_eq!(drums, vec![38, 36], "drums are not transposed");
+    }
+
+    #[test]
+    fn swing_moves_off_beats_only() {
+        let mut s = Song { swing: 50.0, ..Default::default() };
+        let mut t = Track::new("Hats", 0, 0);
+        let u = PPQ as Tick / 4;
+        for k in 0..4 {
+            t.notes.push(Note::new(k * u, u, 60, 100)); // straight sixteenths
+        }
+        t.notes.push(Note::new(u / 2, 10, 62, 100)); // off the grid: stays
+        s.tracks.push(t);
+        let starts: Vec<(Tick, Tick)> = sounding_notes(&s, 0).iter().map(|x| (x.note.start, x.note.dur)).collect();
+        let sh = u / 4; // 50% of half a unit
+        assert_eq!(starts, vec![(0, u + sh), (u / 2, 10), (u + sh, u - sh), (2 * u, u + sh), (3 * u + sh, u - sh)]);
+        // 0% changes nothing
+        s.swing = 0.0;
+        let plain: Vec<Tick> = sounding_notes(&s, 0).iter().map(|x| x.note.start).collect();
+        assert_eq!(plain, vec![0, u / 2, u, 2 * u, 3 * u]);
+    }
+
+    #[test]
+    fn unswing_maps_a_swung_off_beat_back_to_the_grid() {
+        let s = Song { swing: 60.0, ..Default::default() };
+        let u = PPQ as Tick / 4;
+        let swung = swing_tick(&s, u);
+        assert!(swung > u);
+        assert_eq!(unswing_tick(&s, swung), u);
+        assert_eq!(unswing_tick(&s, 0), 0);
+        assert_eq!(unswing_tick(&s, 2 * u), 2 * u);
+        // played a little late after the swung off-beat: plain rounding would
+        // take it to the next beat, the unswung tick still rounds to the off-beat
+        let late = swung + u * 2 / 10;
+        assert_eq!((late + u / 2) / u * u, 2 * u);
+        assert_eq!((unswing_tick(&s, late) + u / 2) / u * u, u);
+        assert_eq!(unswing_tick(&Song::default(), 123), 123);
     }
 
     #[test]

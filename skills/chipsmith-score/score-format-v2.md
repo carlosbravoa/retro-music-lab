@@ -49,7 +49,7 @@ tracks: 2
 | `time_signature` | `num/den`; beats in the body are always quarter notes |
 | `grid` | resolution the file was written at; the parser accepts any beat fraction |
 | `key` | free text, e.g. `A minor`; used by the harmony helper |
-| `swing` | percent, applied to off-beat grid units at playback |
+| `swing` | percent: a note starting exactly on the second grid unit of each pair (the off-beat sixteenth at `grid: 4`, the off-beat eighth at `grid: 2`) plays late by that percent of half a unit; 0–60 is the useful range. Recording takes it out again before quantizing |
 | `preset` | default chip for new tracks: `gm`, `nes`, `c64`, `atari`, `gameboy` |
 | `strict` | `1` for hardware accuracy: one real chip per type (voices are stolen instead of adding a chip) and drums cut each other on the shared channel; the checker treats overflow as an error. Off by default. |
 | `length_bars`, `tracks` | informational, recomputed on write |

@@ -1122,6 +1122,10 @@ impl App {
 
     fn add_to_take(&mut self, track: usize, start: Tick, end: Tick, pitch: u8, vel: u8) {
         let q = self.quant.ticks();
+        // played against a swung song: take the swing out before quantizing,
+        // so a late off-beat lands on the straight grid (playback swings it again)
+        let song = self.doc.song();
+        let (start, end) = (score::expand::unswing_tick(song, start), if end >= start { score::expand::unswing_tick(song, end) } else { end });
         let (loop_start, loop_end) = self.loop_range();
         let s = (start + q / 2) / q * q;
         let mut e = if end >= start { end } else { loop_end }; // key released after a wrap
