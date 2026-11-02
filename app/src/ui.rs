@@ -38,6 +38,10 @@ pub struct UiState {
     pub show_channels: bool,
     /// Channel view open; collapsed to its header when false.
     pub channels_open: bool,
+    /// Check song panel (View > Check song, or the status bar verdict).
+    pub show_check: bool,
+    /// Check song panel open; collapsed to its header when false.
+    pub check_open: bool,
     /// Pads edit mode: a tap or click on a pad opens its sound menu.
     pub pads_edit: bool,
     /// Pad held with the mouse.
@@ -491,6 +495,9 @@ impl App {
                     ui.checkbox(&mut self.uist.show_keys, "Keyboard strip");
                     ui.checkbox(&mut self.uist.show_pads, "Pads").on_hover_text("16 pads for drums, scale notes or chords; the numeric keypad plays them");
                     ui.checkbox(&mut self.uist.show_channels, "Channels").on_hover_text("The hardware channels of each chip and what plays on them");
+                    if ui.checkbox(&mut self.uist.show_check, "Check song").on_hover_text("What the song checker finds, with a Go button to each place (the status bar shows the verdict)").changed() && self.uist.show_check {
+                        self.uist.check_open = true;
+                    }
                     ui.checkbox(&mut self.uist.big_keys, "Big piano keys (touch)");
                     ui.checkbox(&mut self.uist.show_scope, "Oscilloscope");
                     ui.checkbox(&mut self.uist.hints, "Hints").on_hover_text("When the last message is a few seconds old, the status bar suggests what to do next");
@@ -701,6 +708,14 @@ impl App {
                     }
                     ui.add_space(4.0);
                     fixed_label(ui, &format!("load {:>3}%", st.load_pct.load(Ordering::Relaxed).min(999)), 10, egui::Align::Max).on_hover_text("Audio render time, in percent of the time the sound card allows");
+                    // the checker's verdict; a click opens the Check song panel
+                    let (text, color) = crate::check_ui::verdict(self.check_report());
+                    let b = egui::Button::new(RichText::new(format!("{text:>11}")).monospace().color(color)).frame(false).min_size(Vec2::new(0.0, if crate::platform::touch_first() { 26.0 } else { 0.0 }));
+                    if ui.add(b).on_hover_text("Song check (View > Check song): click for the list").clicked() {
+                        let open = !(self.uist.show_check && self.uist.check_open);
+                        self.uist.show_check = open;
+                        self.uist.check_open = open;
+                    }
                     if self.uist.show_scope {
                         let (r, p) = ui.allocate_painter(Vec2::new(160.0, 18.0), Sense::hover());
                         p.rect_filled(r.rect, CornerRadius::same(3), theme::BG);
@@ -797,6 +812,19 @@ impl App {
             if self.handle.status.is_playing() || self.channels.iter().any(|v| v.note.is_some()) {
                 ctx.request_repaint_after(std::time::Duration::from_millis(50));
             }
+        }
+
+        if self.uist.show_check {
+            let (mut open, mut show) = (self.uist.check_open, self.uist.show_check);
+            let (text, color) = crate::check_ui::verdict(self.check_report());
+            crate::dock::section(ctx, "check", "Check song", &mut open, &mut show, crate::check_ui::HEIGHT, crate::check_ui::MIN_HEIGHT, |ui, part| match part {
+                crate::dock::Part::Header => {
+                    ui.add(egui::Label::new(RichText::new(format!("· {text}")).color(color)).selectable(false));
+                }
+                crate::dock::Part::Body => crate::check_ui::check_panel(ui, self),
+            });
+            self.uist.check_open = open;
+            self.uist.show_check = show;
         }
 
         // ---------------------------------------------------------- side panels
@@ -1465,6 +1493,7 @@ impl App {
                             ("Hold keypad + / −", "accented (127) / soft (55) pad hits"),
                             ("Shift+pad", "note repeat on the grid while held"),
                             ("View > Channels", "every chip channel side by side: sound, track, note and level (extra chips show as #2, #3)"),
+                            ("View > Check song", "the checker's findings with Go buttons that show the place and select the notes; the status bar verdict (✓ / N warnings) opens it"),
                             ("View > Pads", "on-screen pads above the piano; right-click a pad to change its sound"),
                             ("Pads header: plays", "the pads' own track: Auto sends drum pads to the drum track and scale / chord pads to a melodic one"),
                             ("Song tab > Input", "MIDI in port (or all); virtual port \"Chipsmith in\"; channel 10 plays the drum track"),

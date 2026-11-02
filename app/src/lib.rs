@@ -21,6 +21,7 @@ mod midi;
 mod midi_in;
 mod pads;
 mod channels_ui;
+mod check_ui;
 mod dock;
 mod pads_ui;
 mod platform;
@@ -221,6 +222,8 @@ pub struct App {
     pub clip: Option<clipboard::Clip>,
     /// Text for the system clipboard, handed to egui on the next frame.
     pub clipboard_out: Option<String>,
+    /// Last check report and the document revision it was made for.
+    pub check_cache: Option<(u64, engine::check::Report)>,
 }
 
 impl App {
@@ -290,6 +293,7 @@ impl App {
             last_sent_revision: u64::MAX,
             clip: None,
             clipboard_out: None,
+            check_cache: None,
         }
     }
 
@@ -318,6 +322,8 @@ impl App {
         self.uist.pads_open = s.pads_open;
         self.uist.show_channels = s.show_channels;
         self.uist.channels_open = s.channels_open;
+        self.uist.show_check = s.show_check;
+        self.uist.check_open = s.show_check;
         self.roll.show_volume = s.volume_lane;
         self.pads.load_setting(&s.pads);
         self.pads.target = pads::PadTarget::from_setting(&s.pads_track);
@@ -364,6 +370,7 @@ impl App {
         self.settings.key_rows = self.uist.key_rows;
         self.settings.hints = self.uist.hints;
         self.settings.roll_row_h = self.roll.row_h;
+        self.settings.show_check = self.uist.show_check;
         self.settings.volume_lane = self.roll.show_volume;
     }
 

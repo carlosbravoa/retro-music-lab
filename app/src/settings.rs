@@ -44,6 +44,8 @@ pub struct Settings {
     pub roll_row_h: f32,
     /// Volume automation lane under the velocity lane (View > Volume lane).
     pub volume_lane: bool,
+    /// Check song panel (View > Check song).
+    pub show_check: bool,
 }
 
 fn path() -> Option<PathBuf> {
@@ -129,6 +131,9 @@ impl Settings {
         if let Some(v) = get("volume_lane") {
             s.volume_lane = v == "1";
         }
+        if let Some(v) = get("show_check") {
+            s.show_check = v == "1";
+        }
         if let Some(v) = get("tutorials") {
             s.tutorials_done = v.split('|').filter(|x| !x.is_empty()).map(str::to_string).collect();
         }
@@ -147,7 +152,7 @@ impl Settings {
             let _ = std::fs::create_dir_all(dir);
         }
         let text = format!(
-            "midi_port={}\nmidi_in_port={}\nmidi_ch10_drums={}\nquant_div={}\nquant_triplet={}\nmetronome={}\nvelocity={}\noctave={}\nsoundfont={}\nlast_file={}\nui_scale={}\nrecent={}\nshow_keys={}\nshow_scope={}\nbig_keys={}\nkey_rows={}\nhints={}\nshow_pads={}\npads_open={}\npads={}\npads_track={}\nshow_channels={}\nchannels_open={}\nroll_row_h={}\nvolume_lane={}\ntutorials={}\n",
+            "midi_port={}\nmidi_in_port={}\nmidi_ch10_drums={}\nquant_div={}\nquant_triplet={}\nmetronome={}\nvelocity={}\noctave={}\nsoundfont={}\nlast_file={}\nui_scale={}\nrecent={}\nshow_keys={}\nshow_scope={}\nbig_keys={}\nkey_rows={}\nhints={}\nshow_pads={}\npads_open={}\npads={}\npads_track={}\nshow_channels={}\nchannels_open={}\nroll_row_h={}\nvolume_lane={}\nshow_check={}\ntutorials={}\n",
             self.midi_port,
             self.midi_in_port,
             self.midi_ch10_drums as u8,
@@ -173,6 +178,7 @@ impl Settings {
             self.channels_open as u8,
             self.roll_row_h,
             self.volume_lane as u8,
+            self.show_check as u8,
             self.tutorials_done.join("|")
         );
         let _ = std::fs::write(p, text);

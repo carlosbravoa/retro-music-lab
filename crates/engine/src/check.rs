@@ -30,6 +30,13 @@ pub enum Level {
 pub struct Finding {
     pub level: Level,
     pub text: String,
+    /// Where the app's Check song panel jumps for this finding (any may be
+    /// missing): the track, a tick to show, note indices in that track to
+    /// select, and the instrument it is about.
+    pub track: Option<usize>,
+    pub tick: Option<score::model::Tick>,
+    pub notes: Vec<usize>,
+    pub instrument: Option<u32>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -46,7 +53,15 @@ impl Report {
         self.findings.iter().filter(|f| f.level == Level::Warning).count()
     }
     fn push(&mut self, level: Level, text: impl Into<String>) {
-        self.findings.push(Finding { level, text: text.into() });
+        self.findings.push(Finding { level, text: text.into(), track: None, tick: None, notes: Vec::new(), instrument: None });
+    }
+    /// Give the last finding a place to jump to.
+    fn at(&mut self, track: Option<usize>, tick: Option<score::model::Tick>, notes: Vec<usize>) {
+        if let Some(f) = self.findings.last_mut() {
+            f.track = track.or(f.track);
+            f.tick = tick.or(f.tick);
+            f.notes = notes;
+        }
     }
     /// Plain-text rendering, one finding per line, ending with a verdict line.
     pub fn to_text(&self) -> String {
@@ -297,6 +312,7 @@ pub fn check(song: &Song) -> Report {
             if !bad.is_empty() {
                 let ex: Vec<String> = bad.iter().take(4).map(|&i| format!("{} {}", pos(song, tr.notes[i].start), pitch_name(tr.notes[i].pitch))).collect();
                 r.push(Level::Warning, format!("{label}: {} note(s) outside {}: {}{}", bad.len(), k.name(), ex.join(", "), if bad.len() > 4 { ", ..." } else { "" }));
+                r.at(Some(ti), Some(tr.notes[bad[0]].start), bad.clone());
             }
         }
 
@@ -306,9 +322,10 @@ pub fn check(song: &Song) -> Report {
         // notes a section swaps to another chip sound use that sound's voices
         let mut swapped: Vec<(String, score::model::Tick, score::model::Tick, VoiceKind)> = Vec::new();
         let voice_of = |d: &InstrumentDef, pitch: u8| if let Some(kit) = &d.kit { kit.sound(pitch).map(|s| s.kind).unwrap_or(d.kind) } else { d.kind };
-        for n in &tr.notes {
+        for (ni, n) in tr.notes.iter().enumerate() {
             if n.dur == 0 {
                 r.push(Level::Error, format!("{label}: zero-length note at {}", pos(song, n.start)));
+                r.at(Some(ti), Some(n.start), vec![ni]);
             }
             for (k, _) in &n.effects {
                 if !NOTE_EFFECTS.contains(&k.as_str()) && !bad_effects.contains(k) {
@@ -323,10 +340,12 @@ pub fn check(song: &Song) -> Report {
                 let kind = voice_of(d, n.pitch);
                 if is_kit && d.kit.as_ref().unwrap().sound(n.pitch).is_none() {
                     r.push(Level::Warning, format!("{label}: {} at {} has no sound in the {} kit (use Kick Snare Snare2 Clap Stick HiHatC HiHatP HiHatO TomLo..TomHi Crash Ride Cowbell)", drum_or_note(n.pitch), pos(song, n.start), d.kit.as_ref().unwrap().name));
+                    r.at(Some(ti), Some(n.start), vec![ni]);
                 }
                 if let Some(lo) = lowest_pitch(&d.chip, kind) {
                     if !is_kit && n.pitch < lo {
                         r.push(Level::Warning, format!("{label}: {} at {} is below the {} {:?} range (lowest {})", pitch_name(n.pitch), pos(song, n.start), d.chip, kind, pitch_name(lo)));
+                        r.at(Some(ti), Some(n.start), vec![ni]);
                     }
                 }
                 spans.push((n.start, n.end().max(n.start + 1), kind));
@@ -372,18 +391,25 @@ pub fn check(song: &Song) -> Report {
         // overlapping notes on a mono chip voice
         if let Some(d) = def {
             if d.poly_limit(score::is_strict(song)) <= 1 && !is_kit {
-                let mut sorted: Vec<&score::model::Note> = tr.notes.iter().collect();
-                sorted.sort_by_key(|n| n.start);
+                let mut sorted: Vec<(usize, &score::model::Note)> = tr.notes.iter().enumerate().collect();
+                sorted.sort_by_key(|(_, n)| n.start);
                 let mut overlaps = 0;
                 let mut first = None;
+                let mut involved: Vec<usize> = Vec::new();
                 for w in sorted.windows(2) {
-                    if w[1].start < w[0].end() {
+                    if w[1].1.start < w[0].1.end() {
                         overlaps += 1;
-                        first.get_or_insert(w[1].start);
+                        first.get_or_insert(w[1].1.start);
+                        for i in [w[0].0, w[1].0] {
+                            if !involved.contains(&i) {
+                                involved.push(i);
+                            }
+                        }
                     }
                 }
                 if overlaps > 0 {
                     r.push(Level::Warning, format!("{label}: {overlaps} overlapping note(s) on a mono instrument (first at {}); they steal each other: use arp= for chords, set poly=3, or turn Hardware accurate off", pos(song, first.unwrap())));
+                    r.at(Some(ti), first, involved);
                 }
             }
         }
@@ -416,6 +442,7 @@ pub fn check(song: &Song) -> Report {
         if worst.0 > 1 {
             let level = if strict { Level::Error } else { Level::Info };
             r.push(level, format!("chip {chip}: needs {} chips at {} (one {chip} has {} voices: {}); {}", worst.0, pos(song, worst.1), layout.len(), describe_layout(layout), if strict { "strict: 1 keeps one chip, so notes would be stolen" } else { "extra chips are added as needed (up to 16); 'strict: 1' in the header keeps one real chip" }));
+            r.at(None, Some(worst.1), Vec::new());
         }
         if worst.0 > 16 && !strict {
             r.push(Level::Error, format!("chip {chip}: more than 16 chips needed; notes will be stolen"));
@@ -426,17 +453,21 @@ pub fn check(song: &Song) -> Report {
     for s in &song.sections {
         for &(t, id) in &s.instruments {
             let what = format!("section \"{}\": inst={t}:{id}", s.name);
+            let sec_tick = Some(song.tick_of_bar(s.start_bar));
             let Some(tr) = song.tracks.get(t as usize) else {
                 r.push(Level::Warning, format!("{what}: there is no track {t} (tracks are numbered from 0)"));
+                r.at(None, sec_tick, Vec::new());
                 continue;
             };
             let Some(inst) = song.instrument(id) else {
                 r.push(Level::Error, format!("{what}: instrument {id} is not defined"));
+                r.at(Some(t as usize), sec_tick, Vec::new());
                 continue;
             };
             let track_chip = song.instrument_for_track(tr).map(|i| i.chip().is_some()).unwrap_or(false);
             if inst.chip().is_none() && (track_chip || tr.is_percussion()) {
                 r.push(Level::Warning, format!("{what}: a SoundFont sound only swaps on a General MIDI melodic track; track {t} keeps its own sound"));
+                r.at(Some(t as usize), sec_tick, Vec::new());
             }
         }
     }
@@ -448,6 +479,7 @@ pub fn check(song: &Song) -> Report {
         }
         if !score::Automation::PARAMS.contains(&a.param.as_str()) {
             r.push(Level::Warning, format!("automation track={} param={}: unknown parameter, ignored (known: {})", a.track, a.param, score::Automation::PARAMS.join(" ")));
+            r.at(Some(a.track).filter(|t| *t < song.tracks.len()), None, Vec::new());
         }
     }
 
@@ -457,6 +489,21 @@ pub fn check(song: &Song) -> Report {
             r.push(Level::Error, format!("section \"{}\": bad range {}-{}", s.name, s.start_bar, s.end_bar));
         } else if s.end_bar > bars.max(1) {
             r.push(Level::Warning, format!("section \"{}\": ends at bar {} but the song has {} bar(s)", s.name, s.end_bar, bars));
+            r.at(None, Some(song.tick_of_bar(s.start_bar.max(1))), Vec::new());
+        }
+    }
+
+    // findings about one track or instrument that were not given a place: by their label
+    for f in &mut r.findings {
+        if f.track.is_none() {
+            if let Some(rest) = f.text.strip_prefix("track ") {
+                f.track = rest.split(' ').next().and_then(|n| n.parse::<usize>().ok()).filter(|t| *t < song.tracks.len());
+            }
+        }
+        if f.instrument.is_none() {
+            if let Some(rest) = f.text.strip_prefix("instrument ") {
+                f.instrument = rest.split(' ').next().and_then(|n| n.parse::<u32>().ok());
+            }
         }
     }
     r
@@ -532,6 +579,19 @@ mod tests {
         assert!(t.contains("there is no track 5"), "{t}");
         // two triangle notes at bar 2 (the lead swapped to the bass sound): one NES has one triangle
         assert!(t.contains("needs 2 chips"), "{t}");
+    }
+
+    #[test]
+    fn findings_carry_where_to_jump() {
+        let text = "# SCORE v2\ntempo: 120 bpm\nkey: C major\n\n## INSTRUMENT 0 \"lead\" chip=nes voice=pulse duty=33 poly=1\n\n## TRACK 0 \"Lead\" channel=0 program=80 instrument=0\n001:01.00 C4 1 v100\n002:01.00 F#4 1 v100\n002:03.00 C#4 1 v100\n## TRACK 1 \"Empty\" channel=1 program=1\n";
+        let song = score::parse_score(text).unwrap();
+        let r = check(&song);
+        let ook = r.findings.iter().find(|f| f.text.contains("outside C major")).unwrap();
+        assert_eq!((ook.track, ook.tick, ook.notes.clone()), (Some(0), Some(song.tick_of_bar(2)), vec![1, 2]));
+        let duty = r.findings.iter().find(|f| f.text.contains("duty '33'")).unwrap();
+        assert_eq!(duty.instrument, Some(0));
+        let empty = r.findings.iter().find(|f| f.text.contains("no notes")).unwrap();
+        assert_eq!((empty.track, empty.tick), (Some(1), None));
     }
 
     #[test]
