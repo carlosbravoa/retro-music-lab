@@ -363,6 +363,7 @@ impl App {
         self.poll_pads();
         self.poll_audition();
         self.poll_autosave();
+        self.update_recovery();
         self.poll_wav_export(ctx);
         self.poll_nsf_export(ctx);
         self.poll_tutorial();

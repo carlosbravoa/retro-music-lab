@@ -311,7 +311,10 @@ exports write what they sound like, and the checker counts them):
 
 - **Save** (Ctrl+S) writes a `.score`: plain text you can read, diff, edit by
   hand or hand to a coding agent (format: `docs/score-format-v2.md`). The app
-  autosaves a backup while you work.
+  autosaves a backup every two minutes while you work, when it goes to the
+  background on Android, and if it ever crashes (the last edit is kept);
+  the start page then offers to recover it (`~/.config/chipsmith/autosave.score`,
+  the app's private storage on Android).
 - **File > Export > MIDI file** writes a standard MIDI file as the song
   plays (repeats, echoes, transposed sections and swing included); chip
   effects travel as CC hints (CC1 vibrato, CC70 duty, CC65/5 slide).

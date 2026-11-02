@@ -10,6 +10,7 @@ mod arrange_ui;
 mod assist_ui;
 mod bridge;
 mod clipboard;
+mod crash;
 mod filebrowser;
 mod grid;
 mod hints;
@@ -141,6 +142,10 @@ pub struct App {
     pub tracks_ui: tracks_ui::TracksState,
     pub quit: bool,
     pub last_autosave: Option<std::time::Instant>,
+    /// The unsaved song as text for the panic hook ([`crash`]), and the
+    /// document (revision, dirty) it was taken at.
+    pub recovery: crash::RecoverySlot,
+    pub recovery_rev: Option<(u64, bool)>,
     pub selected: Option<usize>,
     pub keymap: KeyMap,
     /// Held key or finger -> sounding pitches (several in chord mode).
@@ -259,6 +264,8 @@ impl App {
             tracks_ui: tracks_ui::TracksState::default(),
             quit: false,
             last_autosave: None,
+            recovery: std::sync::Arc::new(std::sync::Mutex::new(None)),
+            recovery_rev: None,
             selected: None,
             keymap: KeyMap::default(),
             held: HashMap::new(),
@@ -633,6 +640,20 @@ impl App {
             MidiEvent::Control { ch, cc: 11, value } => self.handle.send(Command::Control { track: self.midi_track(ch) as u16, ctl: engine::Control::Expression(value) }),
             MidiEvent::ProgramChange { ch, program } => self.midi_program(self.midi_track(ch), program),
             _ => {}
+        }
+    }
+
+    /// Refresh the song the panic hook would write: serialized only when the
+    /// document changed, cleared when there is nothing unsaved.
+    pub fn update_recovery(&mut self) {
+        let rev = (self.doc.revision, self.doc.dirty);
+        if self.recovery_rev == Some(rev) {
+            return;
+        }
+        self.recovery_rev = Some(rev);
+        let text = (self.doc.dirty && !self.doc.song().tracks.is_empty()).then(|| self.doc.text());
+        if let Ok(mut slot) = self.recovery.lock() {
+            *slot = text;
         }
     }
 
@@ -2110,6 +2131,7 @@ pub fn run() -> Result<()> {
     let mut event_pump = sdl.event_pump().map_err(anyhow::Error::msg)?;
 
     let mut app = App::new(handle, "no SoundFont".into());
+    crash::install(app.recovery.clone(), library::autosave_path());
     let sf_wake = UiWaker::new(&sdl);
     app.wake = Some(std::sync::Arc::new(move || if let Some(w) = &sf_wake { w.wake() }));
     if let Some(p) = sf_path {
