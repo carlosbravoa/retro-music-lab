@@ -501,6 +501,7 @@ impl App {
                     ui.checkbox(&mut self.uist.big_keys, "Big piano keys (touch)");
                     ui.checkbox(&mut self.uist.show_scope, "Oscilloscope");
                     ui.checkbox(&mut self.uist.hints, "Hints").on_hover_text("When the last message is a few seconds old, the status bar suggests what to do next");
+                    ui.checkbox(&mut self.roll.show_ghosts, "Ghost notes").on_hover_text("The other tracks' notes, faint, behind the selected track's (drum tracks only with drums)");
                     ui.checkbox(&mut self.roll.show_volume, "Volume lane").on_hover_text("Volume automation of the selected track, under the velocity lane (also the Vol button there)");
                     ui.checkbox(&mut self.uist.key_rows, "Shade scale rows").on_hover_text("Tint the roll rows of the notes in the song key; the tonic is a little stronger");
                     if ui.checkbox(&mut self.roll.follow_pref, "Follow playhead").changed() {
@@ -1518,6 +1519,7 @@ impl App {
                             ("Ctrl+V", "paste at the start of the playhead's bar (grid: at the cursor)"),
                             ("Ctrl+Shift+V", "paste after the last note of the track"),
                             ("Right-click empty roll", "Paste here / Select all in this bar"),
+                            ("View > Ghost notes", "the other tracks' notes, faint, behind the selected track's (drums only with drums); on by default"),
                             ("Vol (roll, left of the velocity lane)", "volume automation lane: click adds a point, drag moves, right-click removes, double-click clears (touch: tap, drag, long-press, double-tap)"),
                             ("Sections > Key…", "with a section selected: play it transposed (badge in the bar header), modulate its notes to another key, or move them ±1 / ±12"),
                             ("Sections > Sounds…", "with a section selected: give tracks another sound inside it"),

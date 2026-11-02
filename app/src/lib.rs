@@ -322,6 +322,7 @@ impl App {
         self.uist.pads_open = s.pads_open;
         self.uist.show_channels = s.show_channels;
         self.uist.channels_open = s.channels_open;
+        self.roll.show_ghosts = s.show_ghosts;
         self.uist.show_check = s.show_check;
         self.uist.check_open = s.show_check;
         self.roll.show_volume = s.volume_lane;
@@ -370,6 +371,7 @@ impl App {
         self.settings.key_rows = self.uist.key_rows;
         self.settings.hints = self.uist.hints;
         self.settings.roll_row_h = self.roll.row_h;
+        self.settings.show_ghosts = self.roll.show_ghosts;
         self.settings.show_check = self.uist.show_check;
         self.settings.volume_lane = self.roll.show_volume;
     }

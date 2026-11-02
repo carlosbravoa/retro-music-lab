@@ -55,6 +55,9 @@ pub struct RollView {
     pub show_volume: bool,
     /// A volume point being dragged (or placed by a drag on empty lane).
     auto_drag: Option<AutoDrag>,
+    /// Draw the other tracks' notes faintly behind the selected track's
+    /// (View > Ghost notes); only tracks of the same kind (drums with drums).
+    pub show_ghosts: bool,
 }
 
 /// A volume point under the pointer: the point it started as (None: a new
@@ -111,7 +114,7 @@ pub fn notes_in_rect(notes: &[Note], t0: Tick, t1: Tick, p_lo: u8, p_hi: u8) -> 
 
 impl Default for RollView {
     fn default() -> Self {
-        RollView { px_per_beat: 48.0, row_h: if crate::platform::touch_first() { 18.0 } else { 10.0 }, scroll_x: 0.0, scroll_pitch: 84.0, follow: true, follow_pref: true, selection: HashSet::new(), loop_range: None, drag: None, ctx_note: None, ctx_empty: None, ctx_header: None, tempo_buf: 120.0, can_paste: false, select_mode: false, key: None, shade_scale: true, reveal_at: None, view: Vec2::new(800.0, 500.0), show_volume: false, auto_drag: None }
+        RollView { px_per_beat: 48.0, row_h: if crate::platform::touch_first() { 18.0 } else { 10.0 }, scroll_x: 0.0, scroll_pitch: 84.0, follow: true, follow_pref: true, selection: HashSet::new(), loop_range: None, drag: None, ctx_note: None, ctx_empty: None, ctx_header: None, tempo_buf: 120.0, can_paste: false, select_mode: false, key: None, shade_scale: true, reveal_at: None, view: Vec2::new(800.0, 500.0), show_volume: false, auto_drag: None, show_ghosts: true }
     }
 }
 
@@ -843,8 +846,10 @@ impl RollView {
                 }
             }
         };
+        // ghost notes: the other tracks of the same kind, faint, not selectable
+        let sel_drums = selected.map(|t| song.track_is_drums(t));
         for (ti, tr) in song.tracks.iter().enumerate() {
-            if Some(ti) != selected {
+            if self.show_ghosts && Some(ti) != selected && sel_drums.map(|d| d == song.track_is_drums(ti)).unwrap_or(true) {
                 let c = PALETTE[ti % PALETTE.len()];
                 let faint = Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), 60);
                 for n in &tr.notes {
