@@ -2110,6 +2110,14 @@ pub fn run() -> Result<()> {
         app.ui(&egui_ctx);
         let FullOutput { platform_output, textures_delta, shapes, pixels_per_point, viewport_output, .. } = egui_ctx.end_pass();
         egui_state.process_output(&window, &platform_output);
+        // links (the tutorials' manual link): the backend does not open them
+        for cmd in &platform_output.commands {
+            if let egui::OutputCommand::OpenUrl(u) = cmd {
+                if let Err(e) = sdl2::url::open_url(&u.url) {
+                    app.set_status(format!("Could not open {}: {e}", u.url));
+                }
+            }
+        }
         let t1 = Instant::now();
         let jobs = egui_ctx.tessellate(shapes, pixels_per_point);
         let t2 = Instant::now();

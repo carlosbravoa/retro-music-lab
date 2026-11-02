@@ -283,3 +283,33 @@ fn repeats_map_the_playhead_recording_and_midi_export_to_written_bars() {
     assert_eq!(count(&back), count(app.doc.song()) + 3, "the three notes of bars 1-2 play twice");
     assert_eq!(back.length_bars(), app.doc.song().length_bars() + 2);
 }
+
+#[test]
+fn every_tutorial_links_to_a_manual_section_and_the_manual_images_exist() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let manual = std::fs::read_to_string(root.join("docs/manual.md")).unwrap();
+    // GitHub's anchors: the heading in lower case, spaces as dashes
+    let anchors: Vec<String> = manual.lines().filter_map(|l| l.strip_prefix("## ")).map(|h| h.to_lowercase().chars().filter(|c| c.is_alphanumeric() || *c == ' ' || *c == '-').collect::<String>().replace(' ', "-")).collect();
+    for t in crate::tutorial::tutorials() {
+        assert!(anchors.iter().any(|a| a == t.manual), "tutorial {} links to #{}, not a heading of docs/manual.md", t.id, t.manual);
+    }
+    for (doc, text) in [("docs", manual.as_str()), ("", &std::fs::read_to_string(root.join("README.md")).unwrap())] {
+        for part in text.split("](").skip(1) {
+            let link = part.split(')').next().unwrap();
+            if link.starts_with("http") {
+                continue;
+            }
+            let (file, anchor) = link.split_once('#').map(|(f, a)| (f, Some(a))).unwrap_or((link, None));
+            if !file.is_empty() {
+                let path = root.join(doc).join(file);
+                assert!(path.exists(), "{doc}: broken link {link}");
+                if file.ends_with(".png") {
+                    assert!(std::fs::metadata(&path).unwrap().len() < 300 * 1024, "{file} is over 300 KB");
+                }
+            }
+            if let (Some(a), true) = (anchor, file.is_empty() || file.ends_with("manual.md")) {
+                assert!(anchors.iter().any(|x| x == a), "{doc}: no heading for #{a}");
+            }
+        }
+    }
+}

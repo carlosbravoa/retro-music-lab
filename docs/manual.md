@@ -1,0 +1,410 @@
+# Chipsmith manual
+
+Chipsmith is a retro music maker: you jam on the PC keyboard, a MIDI
+controller or on-screen pads, the app keeps you in time and in key, and the
+song plays on emulated sound chips (NES, Game Boy, C64 SID, Atari POKEY)
+mixed with General MIDI SoundFont instruments. This manual follows the order
+in which you meet things: the start page, playing, writing, recording,
+sounds, arranging, finishing a song and getting it out of the app.
+
+Contents: [Getting started](#getting-started) ·
+[The main window](#the-main-window) · [Playing notes](#playing-notes) ·
+[Writing drums and notes](#writing-drums-and-notes) · [Recording](#recording) ·
+[Sounds](#sounds) · [Samples](#samples) · [Assist](#assist) ·
+[Arranging](#arranging) · [Building a song](#building-a-song) ·
+[Saving and exporting](#saving-and-exporting) · [MIDI out](#midi-out) ·
+[Settings and display](#settings-and-display) ·
+[Keyboard shortcuts](#keyboard-shortcuts) · [Android tablets](#android-tablets) ·
+[Coding agents](#coding-agents) · [Command line](#command-line) ·
+[For developers](#for-developers)
+
+## Getting started
+
+![The start page](img/welcome.png)
+
+Chipsmith opens on the start page (also File > New):
+
+- **Start a new song with** a chip: NES (2A03), Game Boy, C64 (SID), Atari
+  (POKEY) or General MIDI. Every new song has three tracks, Lead, Bass and
+  Drums, with sounds that suit the chip.
+- **Start jamming** sets up a looping NES beat with scale lock on, so the
+  keyboard plays in key over it at once.
+- **Hear a demo** loads and plays an 8-bar demo for a chip.
+- **Open…** loads a `.score` (the app's own plain-text format) or a `.mid`.
+- **Learn** lists five interactive tutorials (also Help > Tutorials): your
+  first beat, recording a melody, bass and chords with Assist, shaping a
+  sound, arranging and exporting. Each step ticks itself off when you have
+  done it, and the last step links to the matching section of this manual.
+  `chipsmith --tutorial first-beat` starts one from the command line.
+
+F1 lists every shortcut. With View > Hints on, the status bar suggests what
+to do next when nothing else is going on.
+
+Installing: the snap bundles a SoundFont and fonts (`snapcraft`, then `sudo
+snap install --dangerous chipsmith_*.snap`; `sudo snap connect
+chipsmith:alsa` for hardware MIDI). From source: `cargo build --release`
+with the SDL2 and OpenGL development libraries; the app looks for a GM
+SoundFont in `$CHIPSMITH_SF2`, then `assets/*.sf2` (`scripts/get-soundfont.sh`
+links a system one there), then `/usr/share/sounds/sf2/`.
+
+## The main window
+
+![The main window with the NES demo](img/main.png)
+
+- **Transport** (top): ◀◀ to the start (Home), play / stop (Space), record
+  (Ctrl+R), undo ↶ and redo ↷, Loop (Ctrl+L), Click (the metronome, Ctrl+M),
+  the position as bar:beat, tempo, time signature and key, the Grid (note
+  value for snapping and quantizing), Step (step entry), Scale (scale lock),
+  Chord (chord mode), Roll / Grid (the two editors, Tab), Follow (scroll with
+  the playhead).
+- **Sections** strip: the song's sections, a name box, + section and Vary
+  (see [Arranging](#arranging)).
+- **Tracks** (left): one row per track with its sound, mute (M), solo (S)
+  and volume. Click a track to select it: the selected track is what the
+  keyboard plays and what recording writes into. Right-click (long-press)
+  for rename, change sound, echo, move up and down, delete. + Add track adds
+  one.
+- **Piano roll** (centre): notes of the selected track, the other tracks as
+  faint ghost notes, the bar header with sections and tempo flags, the
+  velocity lane and, behind Vol, the volume lane.
+- **Sound / Assist / Song** tabs (right): the selected track's sound and
+  instrument editor; writing helpers; song settings (tempo changes, swing,
+  Hardware accurate, MIDI ports).
+- **Keyboard strip** (bottom): the on-screen piano with the PC key under
+  each note; View > Big piano keys gives two octaves of finger-sized keys.
+- **Status bar**: messages and hints, octave (oct − +) and velocity (vel),
+  a MIDI activity dot, the oscilloscope, the checker's verdict (✓ check or
+  N warnings), audio load and the chip units in use.
+
+## Playing notes
+
+- **PC keyboard**: `Z`–`/` plays from C3, `Q`–`]` from C4. PageUp / PageDown
+  shift the octave, F2 / F3 the velocity (also oct and vel in the status
+  bar). Esc stops every note.
+- **Scale lock** (Scale, Ctrl+K): keys snap to the song key, so no note is
+  wrong. **Chord mode** (Chord, Ctrl+H): one key plays the diatonic triad
+  on that note.
+- **MIDI input**: Song tab > Input picks a port, `all inputs`, or none
+  (`--midi-in name` or `--midi-in all` for one run); the choice is
+  remembered. The desktop build also opens a virtual ALSA port, `Chipsmith
+  in`, that any program can send to (`aconnect 'Arturia KeyStep' 'Chipsmith
+  in'`, `aplaymidi -p 'Chipsmith in' song.mid`). Notes play the selected
+  track at the controller's velocity, with scale lock and chord mode. With
+  *Channel 10 plays the drum track* on (the default), channel 10 goes to the
+  drum track whatever is selected. The sustain pedal holds notes, CC 120/123
+  stop everything, MIDI Start / Continue / Stop drive the transport; program
+  change, pitch bend and other controllers are ignored.
+  `CHIPSMITH_MIDI_LOG=1` prints every message to stderr.
+
+![Pads and the channel view while the demo plays](img/pads.png)
+
+- **Pads**: sixteen pads laid out like the numeric keypad (`7 8 9 -` /
+  `4 5 6 +` / `1 2 3 Enter` / `0 . * /`) that play sounds rather than
+  pitches. Banks: Drums (kick on `1`, snare on `2`, hats on `3` and `6`,
+  toms, crash, ride), Scale (the key's degrees from the tonic above middle
+  C), Chords (triads I to vii°) and Samples (the song's sample sounds, up to
+  14). The bank follows the selected track until you pick one; NumLock
+  cycles them. Hold keypad `+` for accented (127) or `-` for soft (55) hits,
+  and Shift with a pad for note repeat on the grid. View > Pads (`--pads`)
+  shows them on screen: several fingers play at once, Accent and Soft latch,
+  ⟳ Repeat turns on note repeat, and right-click (or ✎ Edit, then tap) gives
+  a pad another sound, a fixed note (Note…) or a sample. The pads have their
+  own track (`plays:`): on Auto, drum pads play the drum track and scale or
+  chord pads a melodic one, so you can play drums on the pads and the lead
+  on the keyboard at once. The header collapses the panel (▸ Pads) or hides
+  it (✕); its top edge drags to resize it.
+
+## Writing drums and notes
+
+In the **piano roll** (Roll, Tab switches):
+
+- Click adds a note on the selected track (the Grid sets its length), drag
+  moves notes, drag a note's right edge to resize, Delete removes the
+  selection. Drag on empty space draws a selection box (Shift adds, Ctrl
+  toggles; on touch, turn on Select in the roll header first). Shift+click
+  adds one note to the selection, Ctrl+A selects the whole track.
+- Copy, cut and paste: Ctrl+C / Ctrl+X / Ctrl+V (paste lands at the start
+  of the playhead's bar; Ctrl+Shift+V after the track's last note).
+  Right-click empty space for Paste here and Select all in this bar. The
+  clipboard also holds the notes as `.score` lines, so you can paste them
+  into a text editor or a chat with a coding agent.
+- Ctrl+D duplicates the selection one phrase later; arrows nudge it.
+- Right-click a note (long-press) for chip effects: arpeggio, slide, duty,
+  vibrato, and Clear all effects. Notes with effects show a dot.
+- The velocity lane under the roll: drag over notes to set their velocity.
+- Navigation: the wheel scrolls pitch, Shift+wheel time, Ctrl+wheel zooms
+  time, Ctrl+Shift+wheel or Alt+wheel makes the rows taller or shorter,
+  Alt+drag or middle-drag pans. On touch: two fingers pinch and pan, and
+  − + Fit in the roll header size the rows. Click the bar header to move
+  the playhead. Home / End go to the start / the last bar with notes.
+- Rows of the song key are shaded (View > Shade scale rows); the tonic a
+  little stronger.
+- Undo / redo: Ctrl+Z / Ctrl+Y or ↶ ↷; the roll scrolls to the change and
+  selects its track. Edit > History jumps several steps at once.
+
+![The pattern grid](img/grid.png)
+
+The **pattern grid** (Grid) is a tracker view: one column per track, one row
+per grid step. Arrows move the cursor, piano keys write a note there and
+advance, Delete clears a cell, Ctrl+C / Ctrl+V copy the cell and paste at
+the cursor. Right-click a bar row's position for the tempo menu.
+
+**Step entry** (Step, Ctrl+E): with the transport stopped, every key you
+press writes a note at the playhead and moves on by the grid. Ctrl+Shift+L
+loops the bars of the selection.
+
+## Recording
+
+Press record (Ctrl+R): a one-bar count-in clicks, then everything you play
+on the selected track (keyboard, MIDI, pads) is written, snapped to the
+grid. With Loop on, every pass adds notes, so you can build a drum part a
+hit at a time; without it recording runs on past the end of the song. Pads
+and channel-10 notes record into the track they play on. Notes played
+against a swung song have the swing taken out before quantizing, so they
+land on the straight grid and play swung. Inside a repeated section's
+second pass, notes land in the bars the section repeats.
+
+Assist > Timing tidies a take afterwards (see [Assist](#assist)).
+
+## Sounds
+
+The **Sound tab** edits the selected track's sound:
+
+- The sound menu picks one of the song's sounds; **+ New sound** adds one
+  from the chip templates, the drum kits, your presets (My presets), a
+  SoundFont program, a MIDI output, or the Sampler.
+- **Track effects**: Echo (see [Building a song](#building-a-song)).
+- **Instrument editor**: name, Audition, Save preset (to your library, for
+  every song), then the chip's controls: voice (pulse, triangle, noise,
+  wave, DMC…), duty or waveform, drum kit, the envelope (attack, decay,
+  sustain, release, with a graph and presets), and modulation (vibrato,
+  arpeggio and duty macros). The SID adds its filter and ring / sync, the
+  POKEY its distortions and clock, the Game Boy its wavetable.
+- File > Save as template keeps a whole set of sounds and tracks for new
+  songs.
+
+**Hardware accurate** (Song tab, `strict: 1` in the file): by default a
+song is not bound to the hardware. When a chip runs out of voices another
+unit of it is added, any sound takes chords and drums ring together; a peak
+limiter turns the mix down rather than clipping. Hardware accurate keeps one
+real chip: one note per sound unless its `poly=` says otherwise, voices are
+stolen, and drum hits cut each other on the shared channel, as on the
+console. The NSF export always plays this way.
+
+**Channels** (View > Channels, see the picture above) shows every chip's
+hardware channels side by side (NES Pulse 1, Pulse 2, Triangle, Noise, DPCM;
+Game Boy Wave; SID Voice 1-3; POKEY Ch 1-4), each with the sound, track and
+note on it and a level bar. Without Hardware accurate, extra chips show as
+`#2`, `#3`, so you see when a song needs more than the real chip.
+
+## Samples
+
+Any WAV (8/16/24/32-bit or float, mono or stereo, any rate) can be a sound:
+
+- **File > Import sample…**, or drop a `.wav` on the window (desktop): a new
+  sound named after the file on a new track, playing the file at its own
+  speed on C4 and pitched from there.
+- **Sound tab > + New sound > Sampler**: a WAV for this track, a kit of WAVs
+  (add drums in the editor and pick a file for each; each plays to its end),
+  or the NES DMC.
+- In the editor, **Sample…** replaces the file; Root sets the key that plays
+  it unchanged, Loop holds it while the key is down, and the envelope shapes
+  it (2 ms attack by default, so nothing clicks).
+- **NES DMC**: Voice > DMC: DPCM samples encodes the WAV to the console's
+  1-bit delta format at one of 16 rates (Rate; lower is grittier and leaves
+  room to pitch up); DMC: 7-bit PCM plays it as games did through `$4011`.
+  With Hardware accurate on it is the fifth NES channel, one sample at a
+  time.
+
+Until the song is saved the sound points at the original file; saving copies
+it into `<song name>.samples/` beside the `.score`, so the folder can be
+moved or shared whole. A missing file plays silence and shows as a warning
+(red in the editor, and in Check song). The Samples pad bank plays the
+song's sample sounds.
+
+## Assist
+
+The **Assist tab** writes and tidies parts for the bar range at its top
+(Bars … to …; `song` sets the whole song):
+
+- **Drums**: pick a style and Write pattern (kick, snare and hats on the drum
+  track, created if missing); Fill in writes a one-bar fill before the next
+  section, cycling three variants.
+- **Accompaniment**: type a progression (`Am F C G`, bars separated by `|`),
+  pick bass and comp styles and Generate bass + comp: Bass and Comp tracks
+  for the range.
+- **Timing**: Quantize (strength and swing) the selected notes or the whole
+  track to the Grid, Humanize, or Strict (full quantize, four velocity
+  levels, no doubled notes).
+- **Harmony**: Detect key, show chords (the chord of each bar in the roll
+  header), out-of-key notes outlined in red, and Snap strong beats (notes on
+  beats 1 and 3 move to the nearest chord tone).
+
+## Arranging
+
+![A repeated section: the later passes are ghosted copies](img/repeats.png)
+
+Sections are named bar ranges. Select one in the strip to loop it; then:
+
+- **+ section** marks the Assist tab's bar range, the name box renames,
+  `< >` moves a section, Dup copies it right after itself, Delete bars
+  removes it and its bars, `x` forgets the marker and keeps the music.
+- **Repeat** (`x2` … `x8`): the section plays that many times in a row and
+  everything after it plays later. The roll draws the later passes as
+  ghosted copies after the section, with an `x2` badge on the section and
+  "A 2/3" over each pass; a ghosted note is the written one, so editing it
+  (in any pass) edits them all. The transport shows the written bar and
+  which pass is playing (`2/2`). Loops, seeks and the MIDI, WAV and NSF
+  exports all play the repeats. **Unroll** writes the repeats out as real
+  bars.
+- **Vary** makes variations of the selected track or section: transpose,
+  diatonic steps, octave, invert, thin, retrograde, accents; Counter-line
+  writes a second melody that answers the first on a new track.
+- **Key…** plays the section transposed (a `+2` badge in the roll header),
+  Modulate to… rewrites its melodic notes degree for degree into another
+  key, ±1 / ±12 move them. Drum tracks are never transposed.
+- **Sounds…** gives tracks another sound inside the section.
+
+## Building a song
+
+![The volume lane and Check song](img/building.png)
+
+The tricks every chiptune uses to stretch a four-bar idea, as settings that
+leave the written notes alone (they are kept in the `.score` file, the
+exports write what they sound like, and the checker counts them):
+
+- **Tempo changes**: right-click a bar number in the roll (or a bar row in
+  the grid; long-press on touch) for Tempo change here; it shows as an
+  orange flag with its bpm. The Song tab lists them (tap a position to go
+  there, drag the bpm, ✕ removes) and adds one at the playhead's bar. The
+  time signature stays one per song.
+- **Echo**: Sound tab > Track effects > Echo (or the track's right-click
+  menu): delay in beats with 1/8, dotted 1/8, 1/4 and 1/4T shortcuts, each
+  repeat's volume and the number of repeats. The roll outlines the echoes
+  faintly. Freeze echo to notes writes them as real notes.
+- **Volume lane**: Vol, left of the velocity lane (or View > Volume lane):
+  click adds a point, drag moves it, right-click removes it, double-click
+  clears the lane (touch: tap, drag, long-press, double-tap). Chips read the
+  level at each note's start.
+- **Swing**: the Song tab's slider (0-60 %) plays every second grid note
+  late.
+- **Ghost notes**: View > Ghost notes draws the other tracks faintly behind
+  the selected one; drums only behind drums.
+- **Check song**: the status bar shows `✓ check` or `N warnings`; click it
+  (or View > Check song) for the list, with Go to each finding's track and
+  notes.
+
+`skills/chipsmith-score/examples/song-building.score` uses all of them.
+
+## Saving and exporting
+
+- **Save** (Ctrl+S) writes a `.score`: plain text you can read, diff, edit by
+  hand or hand to a coding agent (format: `docs/score-format-v2.md`). The app
+  autosaves a backup while you work.
+- **File > Export > MIDI file** writes a standard MIDI file as the song
+  plays (repeats, echoes, transposed sections and swing included); chip
+  effects travel as CC hints (CC1 vibrato, CC70 duty, CC65/5 slide).
+- **File > Export > WAV audio** renders the song to 16-bit stereo in the
+  background; the status bar counts the percent, then shows the length and
+  peak. `chipsmith song.score --render out.wav` does the same headless.
+- **File > Export > NSF (NES music)** writes the NES tracks as an NSF file
+  for NES music players and the console, looping from the start. It plays
+  what Hardware accurate plays (echoes, section sounds and transpose,
+  swing, volume automation, tempo changes and repeats included) and
+  carries DPCM samples when they fit in 16 KB at `$C000`. General MIDI
+  tracks, other chips and 7-bit PCM are left out; the status bar names what
+  was. `chipsmith song.score --nsf out.nsf` does the same headless.
+
+## MIDI out
+
+A track can play on a hardware synth: + New sound > MIDI out, with its
+channel and program. Song tab > Output > MIDI out picks the port; *Play General MIDI
+tracks on the MIDI output* (or `--midi-all`) sends every GM track there
+instead of the SoundFont (`chipsmith --demo gm --midi-out DOREMiDi
+--midi-all`).
+
+## Settings and display
+
+Settings live in `~/.config/chipsmith/settings` (MIDI ports, grid,
+metronome, velocity, octave, SoundFont path, recent files, pad banks, which
+panels are open). The UI follows the screen's DPI; `--scale 2`, `--size
+1920x1080` and Ctrl+= / Ctrl+- / Ctrl+0 change it. The View menu holds the
+keyboard strip, pads, channels, Check song, big piano keys, oscilloscope,
+hints, ghost notes, the volume lane, scale row shading and Follow.
+
+## Keyboard shortcuts
+
+Space play / stop · Home / End start / last bar · Ctrl+R record · Ctrl+L
+loop · Ctrl+M metronome · Ctrl+K scale lock · Ctrl+H chord mode · Ctrl+E step
+entry · Tab roll / grid · Ctrl+S save · Ctrl+O open · Ctrl+Z / Ctrl+Y undo /
+redo · Ctrl+A select all · Ctrl+C / Ctrl+X / Ctrl+V copy, cut, paste ·
+Ctrl+Shift+V paste after the track · Ctrl+D duplicate · Ctrl+Shift+L loop the
+selection · Delete remove · Arrows nudge (roll) or move the cursor (grid) ·
+F2 / F3 velocity · PageUp / PageDown octave · Esc all notes off and clear the
+selection · F1 the full list. Piano: `Z`–`/` from C3, `Q`–`]` from C4.
+Numeric keypad: the pads (NumLock next bank, hold `+` / `-` for accent /
+soft, Shift+pad repeats).
+
+## Android tablets
+
+The Android build (`../chipsmith-android`, its README covers building it)
+is the same app on a touch screen: tap where a mouse clicks, long-press
+where it right-clicks, two fingers to pinch and pan the roll, several
+fingers on the big piano keys and the pads at once. Files open and save
+through an in-app browser on the app's documents folder. MIDI in and out
+work over USB OTG, with hot-plug.
+
+## Coding agents
+
+`skills/chipsmith-score/` is a Claude Code skill that teaches an agent the
+`.score` format, each chip's parameters and kits, the `--check` validator
+and the MCP workflow; `scripts/install-skill.sh` installs it. While the app
+runs it serves MCP at `http://127.0.0.1:7878/mcp` (Help > About shows the
+address; `--no-mcp` turns it off): `claude mcp add --transport http
+chipsmith http://127.0.0.1:7878/mcp` lets the agent read and edit the open
+song, with every change on the undo stack (tools: `docs/mcp-tools.md`).
+
+## Command line
+
+```sh
+chipsmith song.score                    # or song.mid; --play starts playing
+chipsmith --demo nes                    # a demo per chip: nes gameboy c64 atari gm
+chipsmith --tutorial melody             # start a tutorial
+chipsmith --midi-in all --midi-out NAME --midi-all
+chipsmith --scale 2 --size 1920x1080    # UI scale and window size (points)
+chipsmith --pads --grid                 # open with the pads / the grid
+chipsmith --no-mcp                      # without the MCP server
+```
+
+Headless, no window or audio device:
+
+```sh
+chipsmith song.score --check            # validate; exit 1 on errors
+chipsmith song.score --render out.wav [--seconds N]
+chipsmith song.score --nsf out.nsf      # NES tracks as an NSF
+chipsmith song.mid --save song.score    # convert
+chipsmith --demo c64 --save demo.score  # write a demo to study
+```
+
+`--screenshot out.ppm [--frames N]` renders N frames (default 30), writes
+the window as a PPM and quits.
+
+## For developers
+
+```
+crates/score    .score v2 model, parser/writer, MIDI import/export, sounding notes
+crates/sf2      SoundFont synth wrapper
+crates/chips    chip cores, the rack, samples, the NSF builder
+crates/engine   sequencer, playable snapshot, document + undo, arrange, NSF export
+crates/mcp      MCP server
+app/            SDL2 + egui application (also linked by the Android build)
+tests/scores    conformance corpus (must round-trip text and MIDI)
+docs/           format, tool and plan documents
+```
+
+`cargo test` runs the tests; `scripts/ci.sh` runs what CI runs (tests,
+clippy, the release build, `--check` on the example scores, the Android lib
+check). `CHIPSMITH_FRAME_STATS=1` prints the UI's CPU time per frame
+(building the shapes, of which the piano roll, tessellating, painting, and
+the number of meshes, each one GL draw) every second and at exit, with vsync
+off; `--frames N` without `--screenshot` quits after N frames.

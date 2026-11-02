@@ -21,8 +21,14 @@ pub struct Tutorial {
     pub title: &'static str,
     pub blurb: &'static str,
     pub minutes: u8,
+    /// Anchor of the matching section of `docs/manual.md`, linked from the
+    /// last step.
+    pub manual: &'static str,
     pub steps: Vec<Step>,
 }
+
+/// Where the manual lives online (the tutorials' last step links to it).
+pub const MANUAL_URL: &str = "https://github.com/carlosbravoa/chipsmith/blob/main/docs/manual.md";
 
 #[derive(Default)]
 pub struct TutorialState {
@@ -107,6 +113,7 @@ pub fn tutorials() -> Vec<Tutorial> {
             title: "Your first beat",
             blurb: "Drums from a pattern, by hand and live; loop, fill, save.",
             minutes: 5,
+            manual: "writing-drums-and-notes",
             steps: vec![
                 Step {
                     title: "Start a song",
@@ -183,6 +190,7 @@ pub fn tutorials() -> Vec<Tutorial> {
             title: "Record a melody",
             blurb: "Play in key, record, quantize, edit notes.",
             minutes: 5,
+            manual: "recording",
             steps: vec![
                 Step {
                     title: "Select the Lead track",
@@ -240,6 +248,7 @@ pub fn tutorials() -> Vec<Tutorial> {
             title: "Bass and chords with Assist",
             blurb: "A chord progression becomes bass and comp tracks; harmony checks.",
             minutes: 4,
+            manual: "assist",
             steps: vec![
                 Step {
                     title: "Write a progression",
@@ -281,6 +290,7 @@ pub fn tutorials() -> Vec<Tutorial> {
             title: "Shape a sound",
             blurb: "Templates, envelope, waveform, vibrato, your preset library.",
             minutes: 4,
+            manual: "sounds",
             steps: vec![
                 Step {
                     title: "Pick a melodic track",
@@ -319,6 +329,7 @@ pub fn tutorials() -> Vec<Tutorial> {
             title: "Arrange and export",
             blurb: "Sections, copies, variations, MIDI and WAV export.",
             minutes: 4,
+            manual: "arranging",
             steps: vec![
                 Step {
                     title: "Mark a section",
@@ -435,6 +446,12 @@ impl App {
                 ui.label(RichText::new(step.title).size(16.0).strong());
                 ui.add_space(4.0);
                 ui.label(RichText::new(step.text).color(theme::TEXT));
+                if si + 1 == n {
+                    // the last step: where to read more (opens the browser)
+                    ui.add_space(4.0);
+                    let section = t.manual.replace('-', " ");
+                    ui.hyperlink_to(RichText::new(format!("Manual: {section}")).small(), format!("{MANUAL_URL}#{}", t.manual)).on_hover_text("docs/manual.md in the source; opens in the browser");
+                }
                 ui.add_space(10.0);
                 if done {
                     ui.label(RichText::new("✓ Done").color(OK).strong());
