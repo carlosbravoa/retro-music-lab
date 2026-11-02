@@ -146,6 +146,25 @@ impl Key {
         (self.tonic as i32 + new_oct * 12 + iv[new_deg as usize] as i32).clamp(0, 127) as u8
     }
 
+    /// Move `pitch` from key `self` to key `to`, degree for degree: the tonic
+    /// moves by the nearest interval (−6..+5 semitones) and each note keeps
+    /// its scale degree (C major's E becomes G major's B). Notes outside the
+    /// scale keep their distance from the degree below. Scales of different
+    /// sizes move chromatically.
+    pub fn modulate(&self, pitch: u8, to: &Key) -> u8 {
+        let shift = (to.tonic as i32 - self.tonic as i32 + 6).rem_euclid(12) - 6;
+        let rel = pitch as i32 - self.tonic as i32;
+        let (oct, pc) = (rel.div_euclid(12), rel.rem_euclid(12));
+        let (from_iv, to_iv) = (self.mode.intervals(), to.mode.intervals());
+        let new_pc = if from_iv.len() == to_iv.len() {
+            let d = from_iv.iter().rposition(|iv| (*iv as i32) <= pc).unwrap_or(0);
+            to_iv[d] as i32 + pc - from_iv[d] as i32
+        } else {
+            pc
+        };
+        (self.tonic as i32 + shift + oct * 12 + new_pc).clamp(0, 127) as u8
+    }
+
     /// Diatonic triad (or seventh) built on `root`, stacking scale thirds.
     pub fn chord(&self, root: u8, seventh: bool) -> Vec<u8> {
         let root = self.snap(root);
@@ -192,6 +211,21 @@ impl Key {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn modulate_c_major_i_iv_v_to_g_major() {
+        let c = Key::parse("C major").unwrap();
+        let g = Key::parse("G major").unwrap();
+        let chords = [[60u8, 64, 67], [65, 69, 72], [67, 71, 74]];
+        let moved: Vec<Vec<u8>> = chords.iter().map(|ch| ch.iter().map(|p| c.modulate(*p, &g)).collect()).collect();
+        // G B D, C E G, D F# A: a fourth down (the nearest G)
+        assert_eq!(moved, vec![vec![55, 59, 62], vec![60, 64, 67], vec![62, 66, 69]]);
+        // to A minor: degree for degree (C major's E -> A minor's C), a chromatic note keeps its offset
+        let am = Key::parse("A minor").unwrap();
+        assert_eq!(c.modulate(64, &am), 60);
+        assert_eq!(c.modulate(61, &am), 58, "C# (C + 1) -> A# (A + 1)");
+        assert_eq!(c.modulate(60, &c), 60);
+    }
+
     use super::*;
 
     #[test]

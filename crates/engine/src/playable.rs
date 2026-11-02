@@ -195,6 +195,20 @@ mod swap_tests {
 }
 
 #[cfg(test)]
+mod transpose_tests {
+    use super::*;
+    #[test]
+    fn a_transposed_section_plays_higher() {
+        let text = "# SCORE v2\ntempo: 120 bpm\n## SECTION \"B\" bars=2-2 transpose=+2\n## TRACK 0 \"L\" channel=0 program=80\n001:01.00 C4 1 v100\n002:01.00 C4 1 v100\n## TRACK 1 \"D\" channel=9 program=0\n002:01.00 Kick 1 v100\n";
+        let p = Playable::new(Arc::new(score::parse_score(text).unwrap()));
+        let keys: Vec<(u16, u8)> = p.events.iter().filter_map(|e| match e.kind { EventKind::NoteOn { key, .. } => Some((e.track, key)), _ => None }).collect();
+        assert_eq!(keys, vec![(0, 60), (0, 62), (1, 36)]);
+        let off = p.events.iter().filter(|e| e.track == 0 && matches!(e.kind, EventKind::NoteOff { key: 62 })).count();
+        assert_eq!(off, 1, "the note-off matches the transposed key");
+    }
+}
+
+#[cfg(test)]
 mod automation_tests {
     use super::*;
     #[test]

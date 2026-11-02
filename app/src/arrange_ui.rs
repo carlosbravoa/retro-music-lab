@@ -5,6 +5,7 @@
 use crate::App;
 use egui::{Color32, RichText};
 use engine::arrange::{self, Variation, VARIATIONS};
+use engine::theory::{Key, Mode};
 use score::{Section, Track};
 
 #[derive(Default)]
@@ -56,6 +57,60 @@ impl App {
         self.set_status(what);
     }
 
+    /// Play section `si` `semis` semitones higher without changing its notes
+    /// (`transpose=`); repeated changes within a second are one undo step.
+    pub fn set_section_transpose(&mut self, si: usize, semis: i8) {
+        if self.doc.song().sections.get(si).map(|s| s.transpose == semis).unwrap_or(true) {
+            return;
+        }
+        self.doc.edit_coalesced("section transpose", |s| s.sections[si].transpose = semis.clamp(-48, 48));
+    }
+
+    /// Rewrite the melodic notes starting in section `si` with `f` (pitch
+    /// in, pitch out) as one undo step; drum tracks are left alone.
+    fn rewrite_section_pitches(&mut self, si: usize, label: String, f: impl Fn(u8) -> u8) -> usize {
+        let song = self.doc.song();
+        let Some(sec) = song.sections.get(si) else { return 0 };
+        let (lo, hi) = (song.tick_of_bar(sec.start_bar), song.tick_of_bar(sec.end_bar + 1));
+        let melodic: Vec<usize> = (0..song.tracks.len()).filter(|t| !song.track_is_drums(*t)).collect();
+        let count = melodic.iter().map(|t| song.tracks[*t].notes.iter().filter(|n| n.start >= lo && n.start < hi).count()).sum();
+        if count == 0 {
+            self.set_status("No melodic notes in this section");
+            return 0;
+        }
+        self.doc.edit(label, |s| {
+            for t in melodic {
+                for n in s.tracks[t].notes.iter_mut().filter(|n| n.start >= lo && n.start < hi) {
+                    n.pitch = f(n.pitch);
+                }
+            }
+        });
+        count
+    }
+
+    /// Shift the melodic notes of section `si` by `semis` semitones (the notes change).
+    pub fn transpose_section_notes(&mut self, si: usize, semis: i32) {
+        let Some(name) = self.doc.song().sections.get(si).map(|s| s.name.clone()) else { return };
+        let n = self.rewrite_section_pitches(si, format!("transpose {name} {semis:+}"), |p| (p as i32 + semis).clamp(0, 127) as u8);
+        if n > 0 {
+            self.set_status(format!("Section {name}: {n} notes moved {semis:+} semitones"));
+        }
+    }
+
+    /// Move the melodic notes of section `si` from the song key to `to`,
+    /// degree for degree (`Key::modulate`).
+    pub fn modulate_section(&mut self, si: usize, to: Key) {
+        let Some(name) = self.doc.song().sections.get(si).map(|s| s.name.clone()) else { return };
+        let Some(from) = self.key().or_else(|| engine::assist::detect_key(self.doc.song()).map(|(k, _)| k)) else {
+            self.set_status("Set the song key first (transport bar), so the notes can move degree for degree");
+            return;
+        };
+        let n = self.rewrite_section_pitches(si, format!("modulate {name} to {}", to.name()), |p| from.modulate(p, &to));
+        if n > 0 {
+            self.set_status(format!("Section {name}: {n} notes moved from {} to {}", from.name(), to.name()));
+        }
+    }
+
     pub fn apply_variation(&mut self, v: Variation, label: &str) {
         let Some(ti) = self.selected else {
             self.set_status("Select a track to vary");
@@ -85,6 +140,53 @@ impl App {
         });
         self.selected = Some(n);
     }
+}
+
+/// Section `si`'s key menu: a playback transpose that leaves the notes
+/// alone, and the destructive Modulate to key and ±1 / ±12 shifts.
+fn section_key_menu(ui: &mut egui::Ui, app: &mut App, si: usize) {
+    let Some(sec) = app.doc.song().sections.get(si).cloned() else { return };
+    let h = if crate::platform::touch_first() { 30.0 } else { 0.0 };
+    ui.label(RichText::new(format!("Section {} (bars {}-{}); drum tracks are never moved", sec.name, sec.start_bar, sec.end_bar)).small().weak());
+    ui.horizontal(|ui| {
+        ui.label("Play transposed");
+        let mut t = sec.transpose;
+        if ui.add(egui::Button::new("−").min_size(egui::Vec2::new(h, h))).clicked() {
+            t = (t - 1).max(-48);
+        }
+        ui.add(egui::DragValue::new(&mut t).range(-24..=24).speed(0.1).custom_formatter(|v, _| format!("{:+}", v as i32)));
+        if ui.add(egui::Button::new("+").min_size(egui::Vec2::new(h, h))).clicked() {
+            t = (t + 1).min(48);
+        }
+        if t != sec.transpose {
+            app.set_section_transpose(si, t);
+        }
+    })
+    .response
+    .on_hover_text("Semitones added at playback; the written notes stay as they are (the roll shows a badge in the bar header)");
+    ui.separator();
+    ui.label(RichText::new("Rewrite the notes").small().weak());
+    let from = app.key().map(|k| k.name()).unwrap_or_else(|| "the song key".into());
+    ui.menu_button(format!("Modulate from {from} to…"), |ui| {
+        egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+            for mode in [Mode::Major, Mode::Minor] {
+                for tonic in 0..12u8 {
+                    let k = Key { tonic, mode };
+                    if ui.add(egui::Button::new(k.name()).min_size(egui::Vec2::new(0.0, h))).clicked() {
+                        app.modulate_section(si, k);
+                        ui.close();
+                    }
+                }
+            }
+        });
+    });
+    ui.horizontal(|ui| {
+        for semis in [-12, -1, 1, 12] {
+            if ui.add(egui::Button::new(format!("{semis:+}")).min_size(egui::Vec2::new(h.max(34.0), h))).on_hover_text(format!("Move the section's melodic notes {semis:+} semitones")).clicked() {
+                app.transpose_section_notes(si, semis);
+            }
+        }
+    });
 }
 
 /// One row per track: its sound inside section `si`, "(track default)" or
@@ -185,6 +287,8 @@ pub fn arrangement_strip(ui: &mut egui::Ui, app: &mut App) {
                     song.sort_all();
                 });
             }
+            let tr = sections[i].transpose;
+            ui.menu_button(if tr != 0 { format!("Key {tr:+}…") } else { "Key…".to_string() }, |ui| section_key_menu(ui, app, i)).response.on_hover_text("Play the section transposed, or rewrite its notes in another key");
             let swaps = sections[i].instruments.len();
             ui.menu_button(if swaps > 0 { format!("Sounds ({swaps})…") } else { "Sounds…".to_string() }, |ui| section_sounds_menu(ui, app, i)).response.on_hover_text("Give tracks another sound inside this section");
             let mut rep = sections[i].repeat;

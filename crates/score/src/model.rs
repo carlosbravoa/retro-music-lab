@@ -98,6 +98,9 @@ pub struct Section {
     /// Sound swaps inside the section (`inst=0:2,1:3`): (track index,
     /// instrument id). Notes starting in the section play that instrument.
     pub instruments: Vec<(u32, u32)>,
+    /// Semitones added at playback to the melodic notes that start in the
+    /// section (`transpose=+2`); drum tracks and kits are left alone.
+    pub transpose: i8,
 }
 
 /// An automation lane (`## AUTOMATION track=N param=volume`): points of
@@ -351,6 +354,21 @@ impl Song {
     pub fn section_instrument(&self, ti: usize, tick: Tick) -> Option<u32> {
         let sec = self.section_at_bar(self.bar_beat(tick).0)?;
         sec.instruments.iter().find(|(t, _)| *t as usize == ti).map(|(_, i)| *i)
+    }
+
+    /// The track plays drums: channel 9, or a kit / bank 128 sound.
+    pub fn track_is_drums(&self, ti: usize) -> bool {
+        let Some(t) = self.tracks.get(ti) else { return false };
+        t.is_percussion() || self.instrument_for_track(t).map(|i| i.get("kit").is_some() || i.get("bank") == Some("128")).unwrap_or(false)
+    }
+
+    /// Semitones a note of track `ti` starting at `tick` is transposed by at
+    /// playback (its section's `transpose=`; 0 for drum tracks).
+    pub fn section_transpose(&self, ti: usize, tick: Tick) -> i8 {
+        if self.track_is_drums(ti) {
+            return 0;
+        }
+        self.section_at_bar(self.bar_beat(tick).0).map(|s| s.transpose).unwrap_or(0)
     }
 
     /// Remove track `i` and what refers to it (automation, section sound

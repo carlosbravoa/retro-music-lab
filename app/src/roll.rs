@@ -787,7 +787,14 @@ impl RollView {
             if r.width() > 0.0 {
                 painter.rect_filled(r, CornerRadius::ZERO, Color32::from_rgba_unmultiplied(80, 120, 200, 60));
                 let digits = format!("{}", s.start_bar).len() as f32;
-                painter.text(Pos2::new(r.min.x + 8.0 + 7.0 * digits, r.min.y + 2.0), Align2::LEFT_TOP, &s.name, FontId::proportional(11.0), Color32::from_gray(230));
+                let name = painter.text(Pos2::new(r.min.x + 8.0 + 7.0 * digits, r.min.y + 2.0), Align2::LEFT_TOP, &s.name, FontId::proportional(11.0), Color32::from_gray(230));
+                if s.transpose != 0 {
+                    // played transposed (transpose=): a small badge after the name
+                    let g = painter.layout_no_wrap(format!("{:+}", s.transpose), FontId::proportional(10.0), Color32::BLACK);
+                    let b = Rect::from_min_size(Pos2::new(name.max.x + 4.0, r.min.y + 2.0), Vec2::new(g.size().x + 6.0, HEADER_H - 5.0));
+                    painter.rect_filled(b, CornerRadius::same(3), Color32::from_rgb(150, 220, 140));
+                    painter.galley(Pos2::new(b.min.x + 3.0, b.center().y - g.size().y * 0.5), g, Color32::BLACK);
+                }
             }
         }
 

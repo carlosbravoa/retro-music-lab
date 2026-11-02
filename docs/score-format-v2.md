@@ -60,8 +60,9 @@ tracks: 2
   `c64`, `atari`, `gameboy`) or `sf2=` (a SoundFont id, `gm` = the bundled one).
   Other keys are chip specific (`voice`, `duty`, `env`, `vib`, `sweep`, `wave`,
   `filter`...) or SoundFont (`bank`, `program`). `bank=128` or `kit=` mark a kit.
-- `## SECTION "name" bars=a-b [repeat=n] [inst=t:i,...]` — arrangement labels,
-  1-based inclusive; `inst=` swaps sounds inside the section (see below).
+- `## SECTION "name" bars=a-b [repeat=n] [transpose=+n] [inst=t:i,...]` —
+  arrangement labels, 1-based inclusive; `transpose=` and `inst=` are
+  playback settings (see below).
 - `## TEMPO bar:beat N bpm` — tempo change at that position.
 - `## AUTOMATION track=N param=volume` — followed by `bar:beat value` lines; see
   "Playback settings" below.
@@ -94,6 +95,15 @@ the checker apply them the same way.
 
   ```
   ## SECTION "B"  bars=5-12  inst=0:2,1:3
+  ```
+
+- **Section transpose** — `transpose=+2` (semitones, −48..48) on a SECTION
+  line plays the melodic notes that start in the section higher or lower;
+  drum tracks (`channel=9`, kits) are not moved. The classic last-chorus key
+  change without copying notes.
+
+  ```
+  ## SECTION "C2"  bars=17-24  transpose=+2
   ```
 
 - **Volume automation** — a block after the tracks, one per track and

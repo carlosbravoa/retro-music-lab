@@ -70,6 +70,9 @@ pub fn write_score(song: &Song) -> String {
     if !song.sections.is_empty() {
         for s in &song.sections {
             let mut rep = if s.repeat > 1 { format!("  repeat={}", s.repeat) } else { String::new() };
+            if s.transpose != 0 {
+                let _ = write!(rep, "  transpose={:+}", s.transpose);
+            }
             if !s.instruments.is_empty() {
                 let pairs: Vec<String> = s.instruments.iter().map(|(t, i)| format!("{t}:{i}")).collect();
                 let _ = write!(rep, "  inst={}", pairs.join(","));
@@ -138,8 +141,8 @@ mod tests {
     fn roundtrip_text() {
         let mut s = Song { title: "T".into(), key: Some("C major".into()), ..Default::default() };
         s.instruments.push(Instrument { id: 0, name: "lead".into(), params: vec![("chip".into(), "nes".into()), ("voice".into(), "pulse".into())] });
-        s.sections.push(Section { name: "A".into(), start_bar: 1, end_bar: 4, repeat: 2, instruments: vec![(0, 0), (1, 0)] });
-        s.sections.push(Section { name: "B".into(), start_bar: 5, end_bar: 8, repeat: 1, ..Default::default() });
+        s.sections.push(Section { name: "A".into(), start_bar: 1, end_bar: 4, repeat: 2, instruments: vec![(0, 0), (1, 0)], transpose: 2 });
+        s.sections.push(Section { name: "B".into(), start_bar: 5, end_bar: 8, repeat: 1, transpose: -3, ..Default::default() });
         s.tempos.push(TempoChange { tick: s.tick_at(3, 1.0), bpm: 90.0 });
         let mut t = Track::new("Lead", 0, 80);
         t.instrument = Some(0);
@@ -159,6 +162,8 @@ mod tests {
         assert!(text.contains("## AUTOMATION track=0  param=volume\n001:01.00  100\n005:01.00  60\n"), "{text}");
         assert!(text.contains("001:01.333"));
         assert!(text.contains("Kick"));
+        assert!(text.contains("transpose=+2  inst=0:0,1:0"), "{text}");
+        assert!(text.contains("transpose=-3"));
     }
 
     #[test]

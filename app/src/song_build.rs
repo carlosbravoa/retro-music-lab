@@ -196,6 +196,29 @@ mod tests {
     }
 
     #[test]
+    fn section_transpose_and_modulate() {
+        let mut app = app("nes");
+        app.load_song(engine::presets::demo_song("nes"), None, String::new());
+        app.set_section_transpose(1, 2);
+        assert_eq!(app.doc.song().sections[1].transpose, 2);
+        let drums = app.doc.song().tracks.iter().position(|t| t.is_percussion()).unwrap();
+        let drum_notes = app.doc.song().tracks[drums].notes.clone();
+        let lead_before = app.doc.song().tracks[0].notes.clone();
+        app.doc.edit("key", |s| s.key = Some("C major".into()));
+        app.modulate_section(1, engine::theory::Key::parse("G major").unwrap());
+        assert_eq!(app.doc.undo_labels().next(), Some("modulate B to G major"));
+        assert_eq!(app.doc.song().tracks[drums].notes, drum_notes, "drums untouched");
+        let lo = app.doc.song().tick_of_bar(5);
+        let c = engine::theory::Key::parse("C major").unwrap();
+        let g = engine::theory::Key::parse("G major").unwrap();
+        for (a, b) in lead_before.iter().zip(&app.doc.song().tracks[0].notes) {
+            assert_eq!(b.pitch, if a.start >= lo { c.modulate(a.pitch, &g) } else { a.pitch });
+        }
+        app.transpose_section_notes(0, 12);
+        assert_eq!(app.doc.undo_labels().next(), Some("transpose A +12"));
+    }
+
+    #[test]
     fn echo_set_and_freeze_is_one_undo_step() {
         let mut app = app("nes");
         let q = PPQ as Tick;

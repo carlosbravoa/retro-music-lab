@@ -7,6 +7,8 @@
 //!   delayed, quieter copies of every note, clipped to the song end.
 //! - `inst=track:instrument,...` on a SECTION line swaps a track's sound for
 //!   the notes that start in that section (echoes follow their written note).
+//! - `transpose=+2` on a SECTION line shifts the melodic notes that start in
+//!   it (not drum tracks or kits).
 
 use crate::model::{attr, Note, Song, Tick, Track, PPQ};
 
@@ -81,7 +83,12 @@ pub fn sounding_notes(song: &Song, ti: usize) -> Vec<Sounding> {
     let mut out: Vec<Sounding> = track.notes.iter().enumerate().map(|(i, n)| Sounding { note: n.clone(), src: i, echo: 0, inst: None }).collect();
     out.extend(echo_notes(track, song.end_tick()));
     for s in &mut out {
-        s.inst = song.section_instrument(ti, track.notes[s.src].start);
+        let src_start = track.notes[s.src].start;
+        s.inst = song.section_instrument(ti, src_start);
+        let tr = song.section_transpose(ti, src_start);
+        if tr != 0 {
+            s.note.pitch = (s.note.pitch as i32 + tr as i32).clamp(0, 127) as u8;
+        }
     }
     out.sort_by_key(|s| (s.note.start, s.note.pitch, s.echo));
     out
@@ -176,13 +183,24 @@ mod tests {
     #[test]
     fn section_swaps_the_sound_of_notes_starting_in_it() {
         let mut s = song_with_echo("2", None, None);
-        s.sections.push(crate::model::Section { name: "B".into(), start_bar: 2, end_bar: 2, repeat: 1, instruments: vec![(0, 7)] });
+        s.sections.push(crate::model::Section { name: "B".into(), start_bar: 2, end_bar: 2, repeat: 1, instruments: vec![(0, 7)], ..Default::default() });
         let snd = sounding_notes(&s, 0);
         // bar 1 note and its echo (which lands in bar 1): track sound; bar 2 note: 7
         let got: Vec<(Tick, Option<u32>)> = snd.iter().map(|x| (x.note.start, x.inst)).collect();
         let q = PPQ as Tick;
         assert_eq!(got, vec![(0, None), (2 * q, None), (4 * q, Some(7)), (6 * q, Some(7))]);
         assert!(sounding_notes(&s, 1).iter().all(|x| x.inst.is_none()), "other tracks keep theirs");
+    }
+
+    #[test]
+    fn transposed_section_shifts_melodic_notes_only() {
+        let mut s = song_with_echo("0.5", None, None);
+        s.tracks[1].notes.push(Note::new(5 * PPQ as Tick, 100, 38, 100));
+        s.sections.push(crate::model::Section { name: "B".into(), start_bar: 2, end_bar: 3, repeat: 1, transpose: 2, ..Default::default() });
+        let lead: Vec<u8> = sounding_notes(&s, 0).iter().map(|x| x.note.pitch).collect();
+        assert_eq!(lead, vec![60, 60, 66, 66], "bar 1 as written; bar 2 note and its echo +2");
+        let drums: Vec<u8> = sounding_notes(&s, 1).iter().map(|x| x.note.pitch).collect();
+        assert_eq!(drums, vec![38, 36], "drums are not transposed");
     }
 
     #[test]

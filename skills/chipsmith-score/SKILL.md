@@ -90,7 +90,8 @@ chipsmith song.mid --save song.score               # MIDI -> .score (GM tracks)
   `score-format-v2.md`, "Playback settings"): `echo=0.75 echo_n=2` on a TRACK
   line for a dotted-eighth echo on the lead; an `## AUTOMATION track=N
   param=volume` block (after the tracks) for fades and a quieter verse;
-  `inst=0:2` on a SECTION line so the lead switches sound in the chorus.
+  `inst=0:2` on a SECTION line so the lead switches sound in the chorus;
+  `transpose=+2` on the last chorus's SECTION line for the key change.
 - **Effects per note** when the chip supports them: `arp=0,3,7`, `slide=+2`
   (portamento into the note), `duty=25` (NES/GB), `vib=5/0.3`, `cut=0.5`
   (staccato). Lead lines gain life from `vib` on held notes and `duty` changes
