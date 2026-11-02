@@ -36,6 +36,8 @@ pub struct UiState {
     pub pads_open: bool,
     /// Channel view: every chip channel and what is on it (View > Channels).
     pub show_channels: bool,
+    /// Pitch bend ribbon and mod wheel beside the piano (View > Wheels).
+    pub show_wheels: bool,
     /// Channel view open; collapsed to its header when false.
     pub channels_open: bool,
     /// Check song panel (View > Check song, or the status bar verdict).
@@ -591,6 +593,7 @@ impl App {
                         self.uist.check_open = true;
                     }
                     ui.checkbox(&mut self.uist.big_keys, "Big piano keys (touch)");
+                    ui.checkbox(&mut self.uist.show_wheels, "Wheels").on_hover_text("A pitch bend ribbon (springs back) and a mod wheel (vibrato) left of the piano; a MIDI keyboard's wheels move them too");
                     ui.checkbox(&mut self.uist.show_scope, "Oscilloscope");
                     ui.checkbox(&mut self.uist.hints, "Hints").on_hover_text("When the last message is a few seconds old, the status bar suggests what to do next");
                     ui.checkbox(&mut self.roll.show_ghosts, "Ghost notes").on_hover_text("The other tracks' notes, faint, behind the selected track's (drum tracks only with drums)");
@@ -1471,6 +1474,13 @@ impl App {
             }
         });
         ui.checkbox(&mut self.midi_ch10_drums, "Channel 10 plays the drum track").on_hover_text("Notes on MIDI channel 10 (the General MIDI drum channel) play and record into the song's drum track, whatever track is selected");
+        ui.horizontal(|ui| {
+            let mut range = self.bend_range as i32;
+            ui.label("Pitch bend range");
+            if ui.add(egui::DragValue::new(&mut range).range(1..=12).suffix(" semitones")).on_hover_text("How far a full pitch bend moves, from a MIDI keyboard or the on-screen ribbon (View > Wheels). The wheels, mod (vibrato), CC 7 volume and CC 11 expression play live and are not saved; a program change on a General MIDI track sets its program").changed() {
+                self.set_bend_range(range as u8);
+            }
+        });
         if self.midi_in.iter().any(|m| m.is_virtual) {
             ui.label(RichText::new(format!("Virtual port \"{}\" is open", crate::midi::VIRTUAL_IN)).small().color(TEXT_DIM));
         } else if let Some(e) = &self.midi_virtual_err {
@@ -1629,7 +1639,8 @@ impl App {
                             ("Sound tab > + New sound > Sampler", "a WAV, a kit of WAVs, or the NES DMC (DPCM); the editor's Sample… button replaces a file"),
                             ("File > Export > NSF", "the NES tracks as an NSF for NES players and the console (hardware accurate; GM and other chips are left out and the status bar says so)"),
                             ("Pads: Samples bank", "the song's sample sounds, one per pad; a pad's menu also has Sample and Note…"),
-                            ("Song tab > Input", "MIDI in port (or all); virtual port \"Chipsmith in\"; channel 10 plays the drum track"),
+                            ("Song tab > Input", "MIDI in port (or all); virtual port \"Chipsmith in\"; channel 10 plays the drum track; pitch bend range"),
+                            ("View > Wheels", "pitch bend ribbon (springs back) and mod wheel (vibrato) left of the piano; a MIDI keyboard's bend, mod wheel, aftertouch, CC 7 / CC 11 and program change work too"),
                             ("PageUp / PageDown", "octave up / down"),
                             ("F2 / F3", "key velocity down / up"),
                             ("Ctrl+K", "scale lock (keys snap to the song key)"),

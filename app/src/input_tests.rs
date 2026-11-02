@@ -298,3 +298,64 @@ fn held_pad_repeats_on_the_grid_while_stopped() {
     app.key_down(Scancode::Kp1, None, Mod::NOMOD, false);
     assert!(app.pad_repeat.is_empty());
 }
+
+#[test]
+fn wheels_and_controllers_reach_the_selected_track() {
+    let (mut eng, mut app) = app("nes");
+    app.selected = Some(0);
+    app.midi_message(msg(&[0xE0, 0x7F, 0x7F])); // full bend up
+    app.midi_message(msg(&[0xB0, 1, 127])); // mod wheel
+    app.midi_message(msg(&[0xB0, 7, 50]));
+    app.midi_message(msg(&[0xB0, 11, 127]));
+    run(&mut eng, 256);
+    let live = eng.rack_mut().live(0);
+    assert!((live.bend - 1.0).abs() < 0.001 && live.modulation == 1.0 && (live.volume - 0.5).abs() < 0.001, "{live:?}");
+    assert!((app.wheels.bend - 1.0).abs() < 0.001, "the on-screen ribbon follows the keyboard");
+    // aftertouch adds to the mod depth only when it is deeper than the wheel
+    app.midi_message(msg(&[0xB0, 1, 0]));
+    app.midi_message(msg(&[0xD0, 64]));
+    run(&mut eng, 256);
+    assert!((eng.rack_mut().live(0).modulation - 64.0 / 127.0).abs() < 0.01);
+    // the on-screen ribbon: a finger bends, lifting springs back
+    app.wheels.hits = [egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(100.0, 100.0)), egui::Rect::from_min_max(egui::pos2(100.0, 0.0), egui::pos2(140.0, 100.0))];
+    app.finger(egui::TouchPhase::Start, 7, egui::pos2(6.0, 50.0));
+    run(&mut eng, 256);
+    assert!((eng.rack_mut().live(0).bend + 1.0).abs() < 0.001, "left edge: full bend down");
+    assert!(app.held.is_empty(), "a finger on the wheels plays no note");
+    app.finger(egui::TouchPhase::End, 7, egui::pos2(6.0, 50.0));
+    run(&mut eng, 256);
+    assert_eq!(eng.rack_mut().live(0).bend, 0.0);
+    // the mod slider keeps its value
+    app.finger(egui::TouchPhase::Start, 8, egui::pos2(120.0, 6.0));
+    app.finger(egui::TouchPhase::End, 8, egui::pos2(120.0, 6.0));
+    assert_eq!(app.wheels.modulation, 1.0);
+}
+
+#[test]
+fn program_change_sets_a_gm_track_program_as_one_undo_step() {
+    let (_eng, mut app) = app("gm");
+    let melodic = app.doc.song().tracks.iter().position(|t| !t.is_percussion()).unwrap();
+    app.selected = Some(melodic);
+    let before = app.doc.song().clone();
+    app.midi_message(msg(&[0xC0, 40]));
+    let song = app.doc.song();
+    let tr = &song.tracks[melodic];
+    let prog = match song.instrument_for_track(tr) {
+        Some(i) => i.get("program").and_then(|p| p.parse::<u8>().ok()).unwrap(),
+        None => tr.program,
+    };
+    assert_eq!(prog, 40);
+    app.doc.undo();
+    assert_eq!(*app.doc.song(), before);
+    // a chip track ignores it
+    let (_eng, mut app) = app_nes_chip();
+    let before = app.doc.song().clone();
+    app.midi_message(msg(&[0xC0, 40]));
+    assert_eq!(*app.doc.song(), before);
+}
+
+fn app_nes_chip() -> (engine::AudioEngine, App) {
+    let (eng, mut app) = app("nes");
+    app.selected = app.doc.song().tracks.iter().position(|t| !t.is_percussion());
+    (eng, app)
+}

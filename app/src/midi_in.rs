@@ -12,10 +12,14 @@ pub enum MidiEvent {
     NoteOff { ch: u8, key: u8 },
     Control { ch: u8, cc: u8, value: u8 },
     ProgramChange { ch: u8, program: u8 },
+    /// Pitch bend, -8192..=8191 (0 = centre).
+    PitchBend { ch: u8, value: i16 },
+    /// Channel pressure (aftertouch), 0..=127.
+    Pressure { ch: u8, value: u8 },
     Start,
     Continue,
     Stop,
-    /// Anything else (pitch bend, aftertouch, clock...): ignored.
+    /// Anything else (polyphonic aftertouch, clock...): ignored.
     Other,
 }
 
@@ -27,6 +31,8 @@ impl MidiEvent {
             MidiEvent::NoteOff { .. } => "note-off",
             MidiEvent::Control { .. } => "control",
             MidiEvent::ProgramChange { .. } => "program",
+            MidiEvent::PitchBend { .. } => "bend",
+            MidiEvent::Pressure { .. } => "pressure",
             MidiEvent::Start => "start",
             MidiEvent::Continue => "continue",
             MidiEvent::Stop => "stop",
@@ -37,7 +43,7 @@ impl MidiEvent {
     /// The channel (0-based) of a channel message.
     pub fn channel(&self) -> Option<u8> {
         match *self {
-            MidiEvent::NoteOn { ch, .. } | MidiEvent::NoteOff { ch, .. } | MidiEvent::Control { ch, .. } | MidiEvent::ProgramChange { ch, .. } => Some(ch),
+            MidiEvent::NoteOn { ch, .. } | MidiEvent::NoteOff { ch, .. } | MidiEvent::Control { ch, .. } | MidiEvent::ProgramChange { ch, .. } | MidiEvent::PitchBend { ch, .. } | MidiEvent::Pressure { ch, .. } => Some(ch),
             _ => None,
         }
     }
@@ -64,6 +70,8 @@ pub fn parse_midi(bytes: &[u8]) -> Option<MidiEvent> {
         }
         0xB0..=0xBF => MidiEvent::Control { ch, cc: data(1)?, value: data(2)? },
         0xC0..=0xCF => MidiEvent::ProgramChange { ch, program: data(1)? },
+        0xD0..=0xDF => MidiEvent::Pressure { ch, value: data(1)? },
+        0xE0..=0xEF => MidiEvent::PitchBend { ch, value: ((data(2)? as i16) << 7 | data(1)? as i16) - 8192 },
         _ => MidiEvent::Other,
     })
 }
@@ -125,7 +133,11 @@ mod tests {
         assert_eq!(parse_midi(&[0xFA]), Some(MidiEvent::Start));
         assert_eq!(parse_midi(&[0xFB]), Some(MidiEvent::Continue));
         assert_eq!(parse_midi(&[0xFC]), Some(MidiEvent::Stop));
-        assert_eq!(parse_midi(&[0xE0, 0, 64]), Some(MidiEvent::Other), "pitch bend is ignored");
+        assert_eq!(parse_midi(&[0xE0, 0, 64]), Some(MidiEvent::PitchBend { ch: 0, value: 0 }), "centre");
+        assert_eq!(parse_midi(&[0xE1, 0x7F, 0x7F]), Some(MidiEvent::PitchBend { ch: 1, value: 8191 }));
+        assert_eq!(parse_midi(&[0xE0, 0, 0]), Some(MidiEvent::PitchBend { ch: 0, value: -8192 }));
+        assert_eq!(parse_midi(&[0xD2, 90]), Some(MidiEvent::Pressure { ch: 2, value: 90 }));
+        assert_eq!(parse_midi(&[0xA0, 60, 90]), Some(MidiEvent::Other), "poly aftertouch is ignored");
         assert_eq!(parse_midi(&[0xF8]), Some(MidiEvent::Other));
         assert_eq!(parse_midi(&[0x90, 60]), None, "truncated");
         assert_eq!(parse_midi(&[]), None);

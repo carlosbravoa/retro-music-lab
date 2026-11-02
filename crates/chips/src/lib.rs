@@ -9,7 +9,7 @@ pub mod rack;
 pub mod sample;
 
 pub use core::{ChipCore, VoiceKind, VoiceState};
-pub use rack::{Rack, VoiceInfo, VoiceNote};
+pub use rack::{LiveCtl, Rack, VoiceInfo, VoiceNote};
 
 /// Legacy per-track synth contract (kept for the engine tests).
 pub trait ChipSynth: Send {

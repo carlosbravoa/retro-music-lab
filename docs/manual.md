@@ -92,9 +92,17 @@ links a system one there), then `/usr/share/sounds/sf2/`.
   track at the controller's velocity, with scale lock and chord mode. With
   *Channel 10 plays the drum track* on (the default), channel 10 goes to the
   drum track whatever is selected. The sustain pedal holds notes, CC 120/123
-  stop everything, MIDI Start / Continue / Stop drive the transport; program
-  change, pitch bend and other controllers are ignored.
-  `CHIPSMITH_MIDI_LOG=1` prints every message to stderr.
+  stop everything, MIDI Start / Continue / Stop drive the transport.
+  Pitch bend (range in Song tab > Input, 1–12 semitones, default 2), the
+  mod wheel and channel aftertouch (vibrato on chips, CC 1 on GM), CC 7
+  volume and CC 11 expression play live on the track the notes go to; they
+  are not saved, and Esc puts them back at rest. A program change on a
+  General MIDI track sets its program as an undoable edit; chip and drum
+  tracks ignore it. `CHIPSMITH_MIDI_LOG=1` prints every message to stderr.
+- **Wheels** (View > Wheels; on by default on touch screens): a pitch bend
+  ribbon that springs back when let go and a mod wheel left of the
+  on-screen piano. Drag them with the mouse or a finger while another
+  finger plays; a MIDI keyboard's wheels move them too.
 
 ![Pads and the channel view while the demo plays](img/pads.png)
 

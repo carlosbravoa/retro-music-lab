@@ -147,6 +147,10 @@ pub struct App {
     pub last_touch: Option<Instant>,
     /// On-screen piano geometry and the fingers on it (octave swipe).
     pub strip: keyboard_strip::StripState,
+    /// Pitch bend ribbon and mod wheel (on screen and from MIDI).
+    pub wheels: keyboard_strip::Wheels,
+    /// Semitones of a full pitch bend (Song tab > Input).
+    pub bend_range: u8,
     /// In-app file browser (Android), when open.
     pub browser: Option<filebrowser::FileBrowser>,
     pub assist: assist_ui::AssistState,
@@ -253,6 +257,8 @@ impl App {
             key_hits: Vec::new(),
             last_touch: None,
             strip: keyboard_strip::StripState::default(),
+            wheels: keyboard_strip::Wheels::default(),
+            bend_range: 2,
             browser: None,
             assist: assist_ui::AssistState::default(),
             tut: tutorial::TutorialState::default(),
@@ -333,6 +339,8 @@ impl App {
         self.uist.pads_open = s.pads_open;
         self.uist.show_channels = s.show_channels;
         self.uist.channels_open = s.channels_open;
+        self.uist.show_wheels = s.show_wheels;
+        self.set_bend_range(s.bend_range);
         self.roll.show_ghosts = s.show_ghosts;
         self.uist.show_check = s.show_check;
         self.uist.check_open = s.show_check;
@@ -372,6 +380,8 @@ impl App {
         self.settings.show_pads = self.uist.show_pads;
         self.settings.pads_open = self.uist.pads_open;
         self.settings.show_channels = self.uist.show_channels;
+        self.settings.show_wheels = self.uist.show_wheels;
+        self.settings.bend_range = self.bend_range;
         self.settings.channels_open = self.uist.channels_open;
         self.settings.pads = self.pads.to_setting();
         self.settings.pads_track = self.pads.target.to_setting();
@@ -597,8 +607,96 @@ impl App {
                 }
             }
             MidiEvent::Stop if !countin && self.handle.status.is_playing() => self.stop(),
+            MidiEvent::PitchBend { ch, value } => {
+                let track = self.midi_track(ch) as u16;
+                self.bend_track(track, value);
+            }
+            MidiEvent::Control { ch, cc: 1, value } => {
+                self.wheels.modulation = value as f32 / 127.0;
+                self.send_mod(self.midi_track(ch) as u16);
+            }
+            MidiEvent::Pressure { ch, value } => {
+                self.wheels.pressure = value as f32 / 127.0;
+                self.send_mod(self.midi_track(ch) as u16);
+            }
+            MidiEvent::Control { ch, cc: 7, value } => self.handle.send(Command::Control { track: self.midi_track(ch) as u16, ctl: engine::Control::Volume(value) }),
+            MidiEvent::Control { ch, cc: 11, value } => self.handle.send(Command::Control { track: self.midi_track(ch) as u16, ctl: engine::Control::Expression(value) }),
+            MidiEvent::ProgramChange { ch, program } => self.midi_program(self.midi_track(ch), program),
             _ => {}
         }
+    }
+
+    /// Wheel `which` (0 bend, 1 mod) to where a finger is.
+    fn wheel_to(&mut self, which: usize, pos: egui::Pos2) {
+        let v = self.wheels.value_at(which, pos);
+        if which == 0 {
+            self.set_bend(v);
+        } else {
+            self.set_mod(v);
+        }
+    }
+
+    /// Bend the selected track's notes, -1..1 of the bend range (the
+    /// on-screen ribbon; 0 springs back).
+    pub fn set_bend(&mut self, v: f32) {
+        let track = self.selected.unwrap_or(0) as u16;
+        self.bend_track(track, (v.clamp(-1.0, 1.0) * 8191.0).round() as i16);
+    }
+
+    /// Mod wheel of the selected track, 0..1.
+    pub fn set_mod(&mut self, v: f32) {
+        let v = v.clamp(0.0, 1.0);
+        if v != self.wheels.modulation {
+            self.wheels.modulation = v;
+            self.send_mod(self.selected.unwrap_or(0) as u16);
+        }
+    }
+
+    fn bend_track(&mut self, track: u16, value: i16) {
+        let v = value as f32 / 8191.0;
+        if (v - self.wheels.bend).abs() > f32::EPSILON || value == 0 {
+            self.wheels.bend = v.clamp(-1.0, 1.0);
+            self.handle.send(Command::Control { track, ctl: engine::Control::Bend(value) });
+        }
+    }
+
+    /// The mod depth sent: the wheel or the channel pressure, whichever is more.
+    fn send_mod(&mut self, track: u16) {
+        let v = self.wheels.modulation.max(self.wheels.pressure);
+        self.handle.send(Command::Control { track, ctl: engine::Control::Mod((v * 127.0).round() as u8) });
+    }
+
+    /// Semitones a full pitch bend moves (1..=12).
+    pub fn set_bend_range(&mut self, semis: u8) {
+        self.bend_range = semis.clamp(1, 12);
+        self.handle.send(Command::SetBendRange(self.bend_range));
+    }
+
+    /// A program change from a MIDI controller on `track`: on a General MIDI
+    /// track it changes the program (its SoundFont sound's, or the track's),
+    /// as one undo step; chip, sampler, MIDI-out and drum tracks ignore it.
+    pub fn midi_program(&mut self, track: usize, program: u8) {
+        let song = self.doc.song();
+        let Some(tr) = song.tracks.get(track) else { return };
+        if tr.is_percussion() {
+            return;
+        }
+        let program = program & 127;
+        match song.instrument_for_track(tr) {
+            Some(i) if i.is_sf2() && i.get("bank") != Some("128") && i.get("kit").is_none() => {
+                if i.get("program").and_then(|p| p.parse::<u8>().ok()).unwrap_or(0) != program {
+                    let id = i.id;
+                    self.doc.edit(format!("program {program}"), |s| {
+                        if let Some(inst) = s.instruments.iter_mut().find(|x| x.id == id) {
+                            score::set_attr(&mut inst.params, "program", program.to_string());
+                        }
+                    });
+                }
+            }
+            None if tr.program != program => self.doc.edit(format!("program {program}"), |s| s.tracks[track].program = program),
+            _ => return,
+        }
+        self.set_status(format!("Program {program} {}", score::notes::gm_name(program)));
     }
 
     /// Track a MIDI note on channel `ch` (0-based) plays: the selected one, or
@@ -1003,6 +1101,30 @@ impl App {
     pub fn finger(&mut self, phase: egui::TouchPhase, finger_id: i64, pos: egui::Pos2) {
         use egui::TouchPhase;
         let key = self.key_hits.iter().find(|(_, r)| r.contains(pos)).map(|(k, _)| *k);
+        // the wheels: a finger that lands on one drives it until it lifts
+        match phase {
+            TouchPhase::Start => {
+                if let Some(w) = self.wheels.hits.iter().position(|r| r.contains(pos)) {
+                    self.wheels.fingers.insert(finger_id, w);
+                    self.wheel_to(w, pos);
+                    return;
+                }
+            }
+            TouchPhase::Move => {
+                if let Some(w) = self.wheels.fingers.get(&finger_id).copied() {
+                    self.wheel_to(w, pos);
+                    return;
+                }
+            }
+            TouchPhase::End | TouchPhase::Cancel => {
+                if let Some(w) = self.wheels.fingers.remove(&finger_id) {
+                    if w == 0 {
+                        self.set_bend(0.0);
+                    }
+                    return;
+                }
+            }
+        }
         // the pads come first: a finger on a pad never reaches the piano
         match phase {
             TouchPhase::Start => {

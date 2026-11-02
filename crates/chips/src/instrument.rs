@@ -592,7 +592,11 @@ pub struct ActiveNote {
     pub fresh: bool,
     pub effects: NoteEffects,
     pub kit_sound: Option<KitSound>,
+    /// Last state computed by [`ActiveNote::frame`], before the live controls.
     pub state: VoiceState,
+    /// Song track the note came from (`u16::MAX`: none), for the live
+    /// controllers (bend, mod wheel, volume) the rack keeps per track.
+    pub track: u16,
 }
 
 impl ActiveNote {

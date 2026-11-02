@@ -48,6 +48,11 @@ pub struct Settings {
     pub show_check: bool,
     /// Other tracks' notes drawn faintly behind the selected track's (View > Ghost notes).
     pub show_ghosts: bool,
+    /// Pitch bend ribbon and mod wheel beside the on-screen piano (View >
+    /// Wheels); defaults to on for touch screens.
+    pub show_wheels: bool,
+    /// Semitones a full pitch bend moves, 1..=12 (Song tab > Input).
+    pub bend_range: u8,
 }
 
 fn path() -> Option<PathBuf> {
@@ -57,7 +62,7 @@ fn path() -> Option<PathBuf> {
 
 impl Settings {
     pub fn load() -> Settings {
-        let mut s = Settings { quant_div: 4, velocity: 100, show_keys: true, show_scope: true, big_keys: crate::platform::touch_first(), key_rows: true, hints: true, midi_ch10_drums: true, show_pads: crate::platform::touch_first(), pads_open: true, channels_open: true, show_ghosts: true, ..Default::default() };
+        let mut s = Settings { quant_div: 4, velocity: 100, show_keys: true, show_scope: true, big_keys: crate::platform::touch_first(), key_rows: true, hints: true, midi_ch10_drums: true, show_pads: crate::platform::touch_first(), pads_open: true, channels_open: true, show_ghosts: true, show_wheels: crate::platform::touch_first(), bend_range: 2, ..Default::default() };
         let Some(p) = path() else { return s };
         let Ok(text) = std::fs::read_to_string(p) else { return s };
         let map: BTreeMap<&str, &str> = text.lines().filter_map(|l| l.split_once('=')).map(|(k, v)| (k.trim(), v.trim())).collect();
@@ -139,6 +144,12 @@ impl Settings {
         if let Some(v) = get("show_ghosts") {
             s.show_ghosts = v == "1";
         }
+        if let Some(v) = get("show_wheels") {
+            s.show_wheels = v == "1";
+        }
+        if let Some(v) = get("bend_range").and_then(|v| v.parse::<u8>().ok()) {
+            s.bend_range = v.clamp(1, 12);
+        }
         if let Some(v) = get("tutorials") {
             s.tutorials_done = v.split('|').filter(|x| !x.is_empty()).map(str::to_string).collect();
         }
@@ -157,7 +168,7 @@ impl Settings {
             let _ = std::fs::create_dir_all(dir);
         }
         let text = format!(
-            "midi_port={}\nmidi_in_port={}\nmidi_ch10_drums={}\nquant_div={}\nquant_triplet={}\nmetronome={}\nvelocity={}\noctave={}\nsoundfont={}\nlast_file={}\nui_scale={}\nrecent={}\nshow_keys={}\nshow_scope={}\nbig_keys={}\nkey_rows={}\nhints={}\nshow_pads={}\npads_open={}\npads={}\npads_track={}\nshow_channels={}\nchannels_open={}\nroll_row_h={}\nvolume_lane={}\nshow_check={}\nshow_ghosts={}\ntutorials={}\n",
+            "midi_port={}\nmidi_in_port={}\nmidi_ch10_drums={}\nquant_div={}\nquant_triplet={}\nmetronome={}\nvelocity={}\noctave={}\nsoundfont={}\nlast_file={}\nui_scale={}\nrecent={}\nshow_keys={}\nshow_scope={}\nbig_keys={}\nkey_rows={}\nhints={}\nshow_pads={}\npads_open={}\npads={}\npads_track={}\nshow_channels={}\nchannels_open={}\nroll_row_h={}\nvolume_lane={}\nshow_check={}\nshow_ghosts={}\nshow_wheels={}\nbend_range={}\ntutorials={}\n",
             self.midi_port,
             self.midi_in_port,
             self.midi_ch10_drums as u8,
@@ -185,6 +196,8 @@ impl Settings {
             self.volume_lane as u8,
             self.show_check as u8,
             self.show_ghosts as u8,
+            self.show_wheels as u8,
+            self.bend_range,
             self.tutorials_done.join("|")
         );
         let _ = std::fs::write(p, text);

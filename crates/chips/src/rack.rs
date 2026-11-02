@@ -50,6 +50,63 @@ pub struct Rack {
     env: f32,
     /// Per-sample release factor of `env`.
     env_release: f32,
+    /// Live controllers per track (index = track, up to [`LIVE_TRACKS`]).
+    live: Vec<LiveCtl>,
+    /// Pitch bend range in semitones (a full bend moves this far).
+    pub bend_range: f32,
+}
+
+/// Tracks the rack keeps live controller state for; notes of later tracks
+/// ignore the controllers.
+pub const LIVE_TRACKS: usize = 256;
+
+/// Vibrato the mod wheel adds at full depth: semitones and rate.
+pub const MOD_DEPTH_SEMIS: f32 = 0.5;
+pub const MOD_RATE_HZ: f32 = 5.5;
+
+/// What a MIDI controller is doing to one track's chip voices right now.
+/// Not saved: a performance, like a held key.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LiveCtl {
+    /// Pitch bend, -1..1 of `bend_range`.
+    pub bend: f32,
+    /// Mod wheel 0..1: added vibrato depth.
+    pub modulation: f32,
+    /// CC 7, as a gain (1.0 = as written).
+    pub volume: f32,
+    /// CC 11, as a gain (1.0 = full).
+    pub expression: f32,
+}
+
+impl Default for LiveCtl {
+    fn default() -> Self {
+        LiveCtl { bend: 0.0, modulation: 0.0, volume: 1.0, expression: 1.0 }
+    }
+}
+
+impl LiveCtl {
+    /// `st` (an instrument frame) with the controllers applied: bend and mod
+    /// as a frequency multiplier, volume and expression as a gain. Kit hits
+    /// keep their pitch. `frame` is the note's age in 60 Hz frames.
+    pub fn apply(&self, st: &VoiceState, bend_range: f32, frame: u32, kit: bool) -> VoiceState {
+        let mut out = *st;
+        if !kit {
+            let mut semis = self.bend * bend_range;
+            if self.modulation > 0.0 {
+                let t = frame as f32 / FRAME_HZ;
+                semis += self.modulation * MOD_DEPTH_SEMIS * (std::f32::consts::TAU * MOD_RATE_HZ * t).sin();
+            }
+            if semis != 0.0 {
+                out.freq_hz *= (semis / 12.0).exp2();
+            }
+        }
+        out.volume = (out.volume * self.volume * self.expression).clamp(0.0, 1.0);
+        out
+    }
+
+    fn is_neutral(&self) -> bool {
+        *self == LiveCtl::default()
+    }
 }
 
 /// What one hardware channel of one chip unit is doing (the channel view).
@@ -84,7 +141,7 @@ const LIMIT_RELEASE_S: f32 = 0.2;
 
 impl Rack {
     pub fn new(sample_rate: u32) -> Self {
-        Rack { sample_rate, units: Vec::new(), defs: HashMap::new(), max_units: 16, accurate: false, frame_acc: 0.0, age: 0, silent: VoiceState::default(), mix: Vec::new(), dc: [(0.0, 0.0); 2], limit: true, env: 0.0, env_release: (-1.0 / (LIMIT_RELEASE_S * sample_rate.max(1) as f32)).exp() }
+        Rack { sample_rate, units: Vec::new(), defs: HashMap::new(), max_units: 16, accurate: false, frame_acc: 0.0, age: 0, silent: VoiceState::default(), mix: Vec::new(), dc: [(0.0, 0.0); 2], limit: true, env: 0.0, env_release: (-1.0 / (LIMIT_RELEASE_S * sample_rate.max(1) as f32)).exp(), live: vec![LiveCtl::default(); LIVE_TRACKS], bend_range: 2.0 }
     }
 
     /// Replace the instrument set. Units stay (and keep sounding notes).
@@ -216,6 +273,44 @@ impl Rack {
     }
 
     pub fn note_on(&mut self, inst: u32, key: u8, vel: u8, effects: &[(String, String)]) {
+        self.note_on_track(u16::MAX, inst, key, vel, effects)
+    }
+
+    /// The live controllers of `track` (default values for an unknown one).
+    pub fn live(&self, track: u16) -> LiveCtl {
+        self.live.get(track as usize).copied().unwrap_or_default()
+    }
+
+    /// Change `track`'s live controllers and re-push its sounding voices at
+    /// once (a bend is heard before the next 60 Hz frame). Allocation-free.
+    pub fn set_live(&mut self, track: u16, f: impl FnOnce(&mut LiveCtl)) {
+        let Some(slot) = self.live.get_mut(track as usize) else { return };
+        f(slot);
+        let (ctl, range) = (*slot, self.bend_range);
+        for u in &mut self.units {
+            for (v, s) in u.slots.iter().enumerate() {
+                if let Some(n) = s.as_ref().filter(|n| n.track == track) {
+                    u.core.set_voice(v, &ctl.apply(&n.state, range, n.frame, n.kit_sound.is_some()));
+                }
+            }
+        }
+    }
+
+    /// Every track's controllers back to rest (bend centred, no mod, full volume).
+    pub fn reset_live(&mut self) {
+        if self.live.iter().all(LiveCtl::is_neutral) {
+            return;
+        }
+        for t in 0..self.live.len() {
+            if !self.live[t].is_neutral() {
+                self.set_live(t as u16, |c| *c = LiveCtl::default());
+            }
+        }
+    }
+
+    /// A note-on from song track `track` (`u16::MAX`: none), so the track's
+    /// live controllers apply to it.
+    pub fn note_on_track(&mut self, track: u16, inst: u32, key: u8, vel: u8, effects: &[(String, String)]) {
         let Some(def) = self.defs.get(&inst).cloned() else { return };
         // polyphony limit per instrument: retire its oldest note
         let active: usize = self.units.iter().map(|u| u.slots.iter().flatten().filter(|n| n.inst == inst).count()).sum();
@@ -313,10 +408,11 @@ impl Rack {
         }
         self.age += 1;
         let effects = NoteEffects::parse(&def.chip, kind, effects);
-        let mut note = ActiveNote { inst, key, vel, gate: true, env: EnvState::new(), frame: 0, age: self.age, fresh: true, effects, kit_sound, state: VoiceState::default() };
+        let mut note = ActiveNote { inst, key, vel, gate: true, env: EnvState::new(), frame: 0, age: self.age, fresh: true, effects, kit_sound, state: VoiceState::default(), track };
         // push the first frame immediately so short notes are never missed
         let st = note.frame(&def);
-        unit.core.set_voice(v, &st);
+        let ctl = self.live.get(track as usize).copied().unwrap_or_default();
+        unit.core.set_voice(v, &ctl.apply(&st, self.bend_range, 0, note.kit_sound.is_some()));
         unit.slots[v] = Some(note);
         unit.idle_ticks = 0;
     }
@@ -359,6 +455,7 @@ impl Rack {
     /// Advance the 60 Hz macro clock: update every sounding voice.
     fn tick(&mut self) {
         let defs = &self.defs;
+        let (live, range) = (&self.live, self.bend_range);
         for u in &mut self.units {
             if u.slots.iter().all(Option::is_none) {
                 u.idle_ticks = u.idle_ticks.saturating_add(1);
@@ -376,8 +473,10 @@ impl Rack {
                         continue;
                     }
                     if let Some(def) = defs.get(&n.inst) {
+                        let frame = n.frame;
                         let st = n.frame(def);
-                        u.core.set_voice(v, &st);
+                        let ctl = live.get(n.track as usize).copied().unwrap_or_default();
+                        u.core.set_voice(v, &ctl.apply(&st, range, frame, n.kit_sound.is_some()));
                         // a sample that has played to its end frees the voice too
                         done = n.finished() || u.core.voice_done(v);
                     } else {

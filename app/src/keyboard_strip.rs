@@ -20,6 +20,48 @@ const VISIBLE_SMALL: f32 = 29.0;
 /// White keys in the MIDI range (C-1 .. G9).
 pub const WHITES: f32 = 75.0;
 
+/// Width of the wheels (mod slider and bend ribbon) left of the keys.
+pub const WHEELS_W: f32 = 180.0;
+const MOD_W: f32 = 44.0;
+
+/// The on-screen pitch bend ribbon and mod wheel (View > Wheels): their
+/// values, where they were drawn, and the fingers or mouse on them. The
+/// ribbon springs back to the centre when let go; the mod wheel stays.
+pub struct Wheels {
+    /// -1..1 of the bend range.
+    pub bend: f32,
+    /// 0..1.
+    pub modulation: f32,
+    /// Channel pressure from a MIDI controller, 0..1: the mod depth sent is
+    /// the larger of this and the wheel.
+    pub pressure: f32,
+    /// Bend ribbon and mod slider as drawn this frame (empty when hidden).
+    pub hits: [Rect; 2],
+    /// Fingers on a wheel -> which (0 bend, 1 mod).
+    pub fingers: HashMap<i64, usize>,
+    /// The mouse is dragging this wheel.
+    pub mouse: Option<usize>,
+}
+
+impl Default for Wheels {
+    fn default() -> Self {
+        Wheels { bend: 0.0, modulation: 0.0, pressure: 0.0, hits: [Rect::NOTHING; 2], fingers: HashMap::new(), mouse: None }
+    }
+}
+
+impl Wheels {
+    /// The value wheel `which` takes at `pos` (bend -1..1 across the ribbon,
+    /// mod 0..1 from the bottom up).
+    pub fn value_at(&self, which: usize, pos: Pos2) -> f32 {
+        let r = self.hits[which];
+        if which == 0 {
+            ((pos.x - r.center().x) / (r.width() / 2.0 - 6.0).max(1.0)).clamp(-1.0, 1.0)
+        } else {
+            ((r.max.y - 6.0 - pos.y) / (r.height() - 12.0).max(1.0)).clamp(0.0, 1.0)
+        }
+    }
+}
+
 /// Where the strip was drawn this frame, its scroll position and the fingers
 /// on it, for the touch handling in the main loop.
 pub struct StripState {
@@ -144,7 +186,16 @@ pub fn keyboard_strip(ui: &mut egui::Ui, app: &mut App) {
     let height = height(app);
     let black_h = if perc { 0.5 } else { 0.58 };
     let (resp, p) = ui.allocate_painter(Vec2::new(ui.available_width(), height), Sense::click_and_drag());
-    let full = resp.rect;
+    let mut full = resp.rect;
+    p.rect_filled(full, CornerRadius::ZERO, theme::BG);
+    if app.uist.show_wheels && full.width() > WHEELS_W * 3.0 {
+        let w = Rect::from_min_max(full.min, Pos2::new(full.min.x + WHEELS_W, full.max.y));
+        full.min.x = w.max.x;
+        draw_wheels(&p, w, app);
+        wheels_mouse(&resp, app);
+    } else {
+        app.wheels.hits = [Rect::NOTHING; 2];
+    }
     // keys area: between the octave buttons when they are shown
     let nav_w = if big { NAV_W } else { 0.0 };
     let r = Rect::from_min_max(Pos2::new(full.min.x + nav_w, full.min.y), Pos2::new(full.max.x - nav_w, full.max.y));
@@ -152,7 +203,6 @@ pub fn keyboard_strip(ui: &mut egui::Ui, app: &mut App) {
     // Fingers are matched against these rects by the main loop (multi-touch
     // play); black keys go first so they win where they overlap the whites.
     app.key_hits.clear();
-    p.rect_filled(full, CornerRadius::ZERO, theme::BG);
     let kit = perc
         .then(|| {
             let song = app.doc.song();
@@ -275,8 +325,8 @@ pub fn keyboard_strip(ui: &mut egui::Ui, app: &mut App) {
     // mouse play (a finger is handled by the main loop through key_hits, and
     // SDL also reports it as a mouse click: skip that one)
     let touching = app.last_touch.map(|t| t.elapsed() < std::time::Duration::from_millis(500)).unwrap_or(false);
-    if (resp.clicked() || resp.drag_started()) && !touching {
-        if let Some(pos) = resp.interact_pointer_pos() {
+    if (resp.clicked() || resp.drag_started()) && !touching && app.wheels.mouse.is_none() {
+        if let Some(pos) = resp.interact_pointer_pos().filter(|p| full.contains(*p)) {
             if big && nav[0].contains(pos) {
                 app.strip.pan(-7.0);
                 return;
@@ -288,6 +338,60 @@ pub fn keyboard_strip(ui: &mut egui::Ui, app: &mut App) {
             if let Some(k) = app.key_hits.iter().find(|(_, kr)| kr.contains(pos)).map(|(k, _)| *k) {
                 let track = app.selected.unwrap_or(0) as u16;
                 app.audition(track, k);
+            }
+        }
+    }
+}
+
+/// The mod slider (left) and the bend ribbon in `r`.
+fn draw_wheels(p: &egui::Painter, r: Rect, app: &mut App) {
+    let m = Rect::from_min_max(r.min + Vec2::new(4.0, 6.0), Pos2::new(r.min.x + MOD_W, r.max.y - 6.0));
+    let b = Rect::from_min_max(Pos2::new(m.max.x + 6.0, r.min.y + 6.0), r.max - Vec2::new(6.0, 6.0));
+    app.wheels.hits = [b, m];
+    let label = |pos: Pos2, t: &str| p.text(pos, Align2::CENTER_TOP, t, FontId::proportional(11.0), TEXT_DIM);
+    // mod: a level filling from the bottom
+    p.rect_filled(m, CornerRadius::same(6), theme::PANEL);
+    let lvl = app.wheels.modulation.max(app.wheels.pressure);
+    if lvl > 0.0 {
+        let top = m.max.y - (m.height() - 4.0) * lvl - 2.0;
+        p.rect_filled(Rect::from_min_max(Pos2::new(m.min.x + 3.0, top), m.max - Vec2::new(3.0, 2.0)), CornerRadius::same(4), theme::faint(ACCENT, 200));
+    }
+    label(Pos2::new(m.center().x, m.min.y + 4.0), "Mod");
+    // bend: a ribbon with a centre line and a thumb that springs back
+    p.rect_filled(b, CornerRadius::same(6), theme::PANEL);
+    p.line_segment([Pos2::new(b.center().x, b.min.y + 20.0), Pos2::new(b.center().x, b.max.y - 4.0)], Stroke::new(1.0_f32, Color32::from_gray(90)));
+    let x = b.center().x + app.wheels.bend * (b.width() / 2.0 - 6.0);
+    let thumb = Rect::from_center_size(Pos2::new(x, b.center().y + 8.0), Vec2::new(12.0, (b.height() - 32.0).max(8.0)));
+    p.rect_filled(thumb, CornerRadius::same(4), if app.wheels.bend != 0.0 { ACCENT } else { Color32::from_gray(150) });
+    label(Pos2::new(b.center().x, b.min.y + 4.0), "Bend");
+}
+
+/// Mouse on the wheels (fingers go through `App::finger`).
+fn wheels_mouse(resp: &egui::Response, app: &mut App) {
+    let touching = app.last_touch.map(|t| t.elapsed() < std::time::Duration::from_millis(500)).unwrap_or(false);
+    if touching {
+        return;
+    }
+    let Some(pos) = resp.interact_pointer_pos() else {
+        if app.wheels.mouse.take() == Some(0) {
+            app.set_bend(0.0);
+        }
+        return;
+    };
+    if resp.drag_started() || resp.clicked() || (resp.is_pointer_button_down_on() && app.wheels.mouse.is_none()) {
+        app.wheels.mouse = app.wheels.hits.iter().position(|h| h.contains(pos));
+    }
+    if let Some(w) = app.wheels.mouse {
+        let v = app.wheels.value_at(w, pos);
+        if w == 0 {
+            app.set_bend(v);
+        } else {
+            app.set_mod(v);
+        }
+        if !resp.is_pointer_button_down_on() || resp.drag_stopped() || resp.clicked() {
+            app.wheels.mouse = None;
+            if w == 0 {
+                app.set_bend(0.0);
             }
         }
     }

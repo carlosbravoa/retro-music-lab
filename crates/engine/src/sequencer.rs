@@ -28,7 +28,33 @@ pub enum Command {
     /// Live note from the keyboard, routed like notes of `track`.
     NoteOn { track: u16, key: u8, vel: u8 },
     NoteOff { track: u16, key: u8 },
+    /// A live controller (MIDI keyboard wheels, the on-screen ribbon) moved
+    /// on `track`. Not saved; `Panic` puts every controller back at rest.
+    Control { track: u16, ctl: Control },
+    /// Semitones a full pitch bend moves (1..=12; default 2).
+    SetBendRange(u8),
     Panic,
+}
+
+/// A live controller value (see [`Command::Control`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Control {
+    /// Pitch bend, -8192..=8191 (0 = centre), of the bend range.
+    Bend(i16),
+    /// Mod wheel (CC 1), 0..=127: vibrato on chips, CC 1 on GM.
+    Mod(u8),
+    /// Channel volume (CC 7), 0..=127: a live track gain on chips (100 = as
+    /// written, as GM's default), CC 7 on GM.
+    Volume(u8),
+    /// Expression (CC 11), 0..=127 (127 = full).
+    Expression(u8),
+}
+
+impl Control {
+    /// Pitch in semitones for a bend of `value` with `range` semitones.
+    pub fn bend_semis(value: i16, range: f32) -> f32 {
+        value.clamp(-8192, 8191) as f32 / 8192.0 * range
+    }
 }
 
 /// Lock-free status the UI polls every frame.
@@ -220,7 +246,7 @@ impl Sequencer {
                         synths.program_change(r.channel, want);
                     }
                 }
-                synths.note_on(kind, r.channel, key, vel, effects);
+                synths.note_on(e.track, kind, r.channel, key, vel, effects);
                 if self.active.len() < self.active.capacity() {
                     self.active.push((e.track, key, kind));
                 }
@@ -368,7 +394,7 @@ pub struct Synths {
 }
 
 impl Synths {
-    fn note_on(&mut self, kind: RouteKind, channel: u8, key: u8, vel: u8, effects: &[(String, String)]) {
+    fn note_on(&mut self, track: u16, kind: RouteKind, channel: u8, key: u8, vel: u8, effects: &[(String, String)]) {
         match kind {
             RouteKind::Gm if self.gm_to_midi && self.midi.is_some() => self.midi_send([0x90 | (channel & 15), key & 127, vel.clamp(1, 127)]),
             RouteKind::Gm => {
@@ -376,7 +402,7 @@ impl Synths {
                     g.note_on(channel, key, vel)
                 }
             }
-            RouteKind::Inst(id) => self.rack.note_on(id, key, vel, effects),
+            RouteKind::Inst(id) => self.rack.note_on_track(track, id, key, vel, effects),
             RouteKind::Midi => self.midi_send([0x90 | (channel & 15), key & 127, vel.clamp(1, 127)]),
             RouteKind::Chip(i) => {
                 if let Some(c) = self.chips.get_mut(i as usize) {
@@ -409,6 +435,15 @@ impl Synths {
             self.midi_send([0xC0 | (channel & 15), program & 127, 0]);
         } else if let Some(g) = self.gm.as_mut() {
             g.program_change(channel, program);
+        }
+    }
+    /// A control change to the GM synth's channel (and the MIDI output when
+    /// GM tracks go there).
+    fn gm_cc(&mut self, channel: u8, cc: u8, value: u8) {
+        if self.gm_to_midi && self.midi.is_some() {
+            self.midi_send([0xB0 | (channel & 15), cc, value]);
+        } else if let Some(g) = self.gm.as_mut() {
+            g.control_change(channel, cc, value);
         }
     }
     fn midi_send(&mut self, msg: MidiMsg) {
@@ -528,10 +563,10 @@ impl AudioEngine {
                     if let Some(r) = p.routes.get(track as usize) {
                         let gain = r.gain * p.volume_at(track as usize, self.seq.pos as Tick);
                         let vel = ((vel as f32 * gain).round() as i32).clamp(1, 127) as u8;
-                        self.synths.note_on(r.kind, r.channel, key, vel, &[]);
+                        self.synths.note_on(track, r.kind, r.channel, key, vel, &[]);
                     }
                 } else {
-                    self.synths.note_on(RouteKind::Gm, 0, key, vel, &[]);
+                    self.synths.note_on(track, RouteKind::Gm, 0, key, vel, &[]);
                 }
             }
             Command::NoteOff { track, key } => {
@@ -543,7 +578,72 @@ impl AudioEngine {
                     self.synths.note_off(RouteKind::Gm, 0, key);
                 }
             }
-            Command::Panic => self.seq.all_notes_off(&mut self.synths),
+            Command::Control { track, ctl } => self.control(track, ctl),
+            Command::SetBendRange(semis) => {
+                let semis = semis.clamp(1, 12);
+                self.synths.rack.bend_range = semis as f32;
+                for ch in 0..16u8 {
+                    // RPN 0 (pitch bend sensitivity), then the null RPN
+                    for (cc, v) in [(101, 0), (100, 0), (6, semis), (38, 0), (101, 127), (100, 127)] {
+                        self.synths.gm_cc(ch, cc, v);
+                    }
+                }
+                // re-push sounding voices with the new range
+                for t in 0..chips::rack::LIVE_TRACKS as u16 {
+                    if self.synths.rack.live(t).bend != 0.0 {
+                        self.synths.rack.set_live(t, |_| {});
+                    }
+                }
+            }
+            Command::Panic => {
+                self.seq.all_notes_off(&mut self.synths);
+                self.synths.rack.reset_live();
+                for ch in 0..16u8 {
+                    self.synths.gm_cc(ch, 121, 0);
+                }
+            }
+        }
+    }
+
+    /// A live controller on `track`: the rack keeps it per track (the
+    /// track's chip notes, section swaps included); a GM or MIDI-out track
+    /// also gets the message on its channel.
+    fn control(&mut self, track: u16, ctl: Control) {
+        let rack = &mut self.synths.rack;
+        match ctl {
+            Control::Bend(v) => rack.set_live(track, |c| c.bend = v.clamp(-8192, 8191) as f32 / 8192.0),
+            Control::Mod(v) => rack.set_live(track, |c| c.modulation = v.min(127) as f32 / 127.0),
+            Control::Volume(v) => rack.set_live(track, |c| c.volume = v.min(127) as f32 / 100.0),
+            Control::Expression(v) => rack.set_live(track, |c| c.expression = v.min(127) as f32 / 127.0),
+        }
+        let Some(p) = &self.seq.playable else { return };
+        let Some(r) = p.routes.get(track as usize) else { return };
+        if !matches!(r.kind, RouteKind::Gm | RouteKind::Midi) {
+            return;
+        }
+        let ch = r.channel & 15;
+        let to_midi = r.kind == RouteKind::Midi || (self.synths.gm_to_midi && self.synths.midi.is_some());
+        match ctl {
+            Control::Bend(v) => {
+                let b = (v.clamp(-8192, 8191) as i32 + 8192) as u16;
+                if to_midi {
+                    self.synths.midi_send([0xE0 | ch, (b & 0x7f) as u8, (b >> 7) as u8]);
+                } else if let Some(g) = self.synths.gm.as_mut() {
+                    g.pitch_bend(ch, b);
+                }
+            }
+            Control::Mod(v) | Control::Volume(v) | Control::Expression(v) => {
+                let cc = match ctl {
+                    Control::Mod(_) => 1,
+                    Control::Volume(_) => 7,
+                    _ => 11,
+                };
+                if to_midi {
+                    self.synths.midi_send([0xB0 | ch, cc, v.min(127)]);
+                } else if let Some(g) = self.synths.gm.as_mut() {
+                    g.control_change(ch, cc, v.min(127));
+                }
+            }
         }
     }
 
@@ -698,5 +798,62 @@ mod tests {
         let v = h.status.voices.lock().unwrap().clone();
         assert_eq!(v.len(), 5, "an NES has five channels");
         assert_eq!(v[0].note.map(|n| (n.inst, n.key)), Some((3, 69)));
+    }
+
+    #[test]
+    fn bend_math() {
+        assert_eq!(Control::bend_semis(0, 2.0), 0.0);
+        assert!((Control::bend_semis(8191, 2.0) - 2.0).abs() < 0.001);
+        assert_eq!(Control::bend_semis(-8192, 12.0), -12.0);
+        assert_eq!(Control::bend_semis(i16::MIN, 2.0), -2.0, "clamped");
+        let st = chips::VoiceState { freq_hz: 440.0, volume: 0.5, ..Default::default() };
+        let up = chips::LiveCtl { bend: 1.0, ..Default::default() }.apply(&st, 2.0, 0, false);
+        assert!((up.freq_hz - 440.0 * 2f32.powf(2.0 / 12.0)).abs() < 0.01, "{}", up.freq_hz);
+        let kit = chips::LiveCtl { bend: 1.0, volume: 0.5, ..Default::default() }.apply(&st, 2.0, 0, true);
+        assert_eq!((kit.freq_hz, kit.volume), (440.0, 0.25), "drums keep their pitch, not their level");
+    }
+
+    /// Rising zero crossings per second of the left channel.
+    fn pitch_of(buf: &[f32]) -> f32 {
+        let l: Vec<f32> = buf.chunks_exact(2).map(|f| f[0]).collect();
+        let ups = l.windows(2).filter(|w| w[0] < 0.0 && w[1] >= 0.0).count();
+        ups as f32 / (l.len() as f32 / 48000.0)
+    }
+
+    #[test]
+    fn a_bend_command_moves_the_chip_track_and_panic_centres_it() {
+        let text = "# SCORE v2\ntempo: 120 bpm\n## INSTRUMENT 1 \"sq\" chip=nes voice=pulse duty=50 env=0,0,1,0\n## TRACK 0 \"L\" channel=0 program=80 instrument=1\n";
+        let song = score::parse_score(text).unwrap();
+        let (mut eng, mut h) = create(48000, 256, None);
+        h.send(Command::SetSong(Arc::new(Playable::new(Arc::new(song)))));
+        h.send(Command::NoteOn { track: 0, key: 57, vel: 120 }); // A3, 220 Hz
+        let mut buf = vec![0f32; 2 * 4800];
+        eng.render(&mut buf);
+        buf.fill(0.0);
+        eng.render(&mut buf);
+        let plain = pitch_of(&buf);
+        assert!((plain - 220.0).abs() < 5.0, "unbent {plain} Hz");
+        h.send(Command::SetBendRange(12));
+        h.send(Command::Control { track: 0, ctl: Control::Bend(8191) });
+        buf.fill(0.0);
+        eng.render(&mut buf);
+        buf.fill(0.0);
+        eng.render(&mut buf);
+        let bent = pitch_of(&buf);
+        assert!((bent - 440.0).abs() < 8.0, "a full bend of 12 semitones: {bent} Hz");
+        assert!((eng.synths.rack.live(0).bend - 1.0).abs() < 0.001);
+        // another track's controllers do not touch this one
+        h.send(Command::Control { track: 1, ctl: Control::Mod(127) });
+        h.send(Command::Control { track: 0, ctl: Control::Volume(50) });
+        buf.fill(0.0);
+        eng.render(&mut buf);
+        assert_eq!(eng.synths.rack.live(0).modulation, 0.0);
+        assert_eq!(eng.synths.rack.live(1).modulation, 1.0);
+        assert!((eng.synths.rack.live(0).volume - 0.5).abs() < 0.001);
+        h.send(Command::Panic);
+        buf.fill(0.0);
+        eng.render(&mut buf);
+        assert_eq!(eng.synths.rack.live(0), chips::LiveCtl::default());
+        assert_eq!(eng.synths.rack.live(1), chips::LiveCtl::default());
     }
 }
