@@ -220,6 +220,25 @@ impl Song {
         bpm
     }
 
+    /// Set the tempo from `tick` on, replacing a change at the same tick;
+    /// tick 0 sets the initial tempo. Keeps `tempos` sorted.
+    pub fn set_tempo_at(&mut self, tick: Tick, bpm: f64) {
+        if let Some(t) = self.tempos.iter_mut().find(|t| t.tick == tick) {
+            t.bpm = bpm;
+        } else {
+            self.tempos.push(TempoChange { tick, bpm });
+            self.tempos.sort_by_key(|t| t.tick);
+        }
+    }
+
+    /// Remove the tempo change at exactly `tick`. The initial tempo (tick 0)
+    /// stays. Returns whether one was removed.
+    pub fn remove_tempo_at(&mut self, tick: Tick) -> bool {
+        let before = self.tempos.len();
+        self.tempos.retain(|t| t.tick == 0 || t.tick != tick);
+        self.tempos.len() != before
+    }
+
     /// Next tempo change strictly after `tick`, if any.
     pub fn next_tempo_change(&self, tick: Tick) -> Option<&TempoChange> {
         self.tempos.iter().find(|t| t.tick > tick)
@@ -294,5 +313,22 @@ mod tests {
         assert!((s.tick_to_seconds(8 * PPQ as Tick) - 6.0).abs() < 1e-9);
         assert_eq!(s.bpm_at(0), 120.0);
         assert_eq!(s.bpm_at(4 * PPQ as Tick), 60.0);
+    }
+
+    #[test]
+    fn set_and_remove_tempo_changes() {
+        let mut s = Song::default();
+        let bar3 = s.tick_of_bar(3);
+        s.set_tempo_at(bar3, 170.0);
+        s.set_tempo_at(s.tick_of_bar(2), 140.0);
+        assert_eq!(s.tempos.iter().map(|t| t.bpm).collect::<Vec<_>>(), vec![120.0, 140.0, 170.0]);
+        s.set_tempo_at(bar3, 160.0);
+        assert_eq!(s.tempos.len(), 3);
+        assert_eq!(s.bpm_at(bar3), 160.0);
+        s.set_tempo_at(0, 100.0);
+        assert_eq!(s.initial_bpm(), 100.0);
+        assert!(s.remove_tempo_at(bar3));
+        assert!(!s.remove_tempo_at(0), "the initial tempo stays");
+        assert_eq!(s.tempos.len(), 2);
     }
 }

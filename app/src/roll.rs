@@ -33,6 +33,10 @@ pub struct RollView {
     ctx_note: Option<usize>,
     /// Tick under the last right-click on empty space (paste / select bar menu).
     ctx_empty: Option<Tick>,
+    /// Bar start under the last right-click (long press) on the bar header:
+    /// the tempo menu, with the bpm being edited in it.
+    ctx_header: Option<Tick>,
+    tempo_buf: f64,
     /// The app has a clip to paste; set by the caller every frame.
     pub can_paste: bool,
     /// Drag on empty space draws a selection box (the header's Select toggle).
@@ -93,7 +97,7 @@ pub fn notes_in_rect(notes: &[Note], t0: Tick, t1: Tick, p_lo: u8, p_hi: u8) -> 
 
 impl Default for RollView {
     fn default() -> Self {
-        RollView { px_per_beat: 48.0, row_h: if crate::platform::touch_first() { 18.0 } else { 10.0 }, scroll_x: 0.0, scroll_pitch: 84.0, follow: true, follow_pref: true, selection: HashSet::new(), loop_range: None, drag: None, ctx_note: None, ctx_empty: None, can_paste: false, select_mode: false, key: None, shade_scale: true, reveal_at: None, view: Vec2::new(800.0, 500.0) }
+        RollView { px_per_beat: 48.0, row_h: if crate::platform::touch_first() { 18.0 } else { 10.0 }, scroll_x: 0.0, scroll_pitch: 84.0, follow: true, follow_pref: true, selection: HashSet::new(), loop_range: None, drag: None, ctx_note: None, ctx_empty: None, ctx_header: None, tempo_buf: 120.0, can_paste: false, select_mode: false, key: None, shade_scale: true, reveal_at: None, view: Vec2::new(800.0, 500.0) }
     }
 }
 
@@ -125,6 +129,43 @@ pub enum RollAction {
     Cut,
     /// Paste the clip with its bar start at this tick.
     Paste(Tick),
+    /// Place or change (Some bpm) or remove (None) the tempo change at this tick.
+    SetTempo { tick: Tick, bpm: Option<f64> },
+}
+
+/// The tempo menu of a bar header (roll and grid): the bpm from `tick` on,
+/// − / + 5 buttons, and Set / Remove. `buf` holds the value being edited.
+/// Returns what to do when a button was pressed (and closes the menu).
+pub fn tempo_menu(ui: &mut egui::Ui, song: &Song, tick: Tick, buf: &mut f64) -> Option<Option<f64>> {
+    let bar = song.bar_beat(tick).0;
+    let existing = tick > 0 && song.tempos.iter().any(|t| t.tick == tick);
+    let mut out = None;
+    let h = if crate::platform::touch_first() { 32.0 } else { 0.0 };
+    ui.label(egui::RichText::new(format!("bar {bar} · plays at {} bpm", fmt_bpm(song.bpm_at(tick)))).small().weak());
+    ui.horizontal(|ui| {
+        if ui.add(egui::Button::new("−5").min_size(Vec2::new(h, h))).clicked() {
+            *buf = (*buf - 5.0).max(20.0);
+        }
+        ui.add(egui::DragValue::new(buf).range(20.0..=400.0).speed(0.5).suffix(" bpm").max_decimals(1));
+        if ui.add(egui::Button::new("+5").min_size(Vec2::new(h, h))).clicked() {
+            *buf = (*buf + 5.0).min(400.0);
+        }
+    });
+    let set = if tick == 0 { "Set the start tempo" } else if existing { "Change the tempo here" } else { "Tempo change here" };
+    if ui.add(egui::Button::new(set).min_size(Vec2::new(0.0, h))).clicked() {
+        out = Some(Some(*buf));
+        ui.close();
+    }
+    if existing && ui.add(egui::Button::new("Remove this tempo change").min_size(Vec2::new(0.0, h))).clicked() {
+        out = Some(None);
+        ui.close();
+    }
+    out
+}
+
+/// A bpm as the header and the undo labels show it: `170`, `92.5`.
+pub fn fmt_bpm(bpm: f64) -> String {
+    if (bpm - bpm.round()).abs() < 0.05 { format!("{:.0}", bpm) } else { format!("{bpm:.1}") }
 }
 
 /// The pitch belongs to the key's scale.
@@ -375,8 +416,14 @@ impl RollView {
         if resp.secondary_clicked() || resp.long_touched() {
             self.ctx_note = None;
             self.ctx_empty = None;
+            self.ctx_header = None;
             if let Some(pos) = resp.interact_pointer_pos() {
-                if pos.x >= grid.min.x && pos.y >= grid.min.y && pos.y < lane.min.y {
+                if pos.x >= grid.min.x && pos.y < grid.min.y {
+                    let tpb = song.ticks_per_bar().max(1);
+                    let bar_start = tick_at(pos.x) as Tick / tpb * tpb;
+                    self.ctx_header = Some(bar_start);
+                    self.tempo_buf = song.bpm_at(bar_start);
+                } else if pos.x >= grid.min.x && pos.y >= grid.min.y && pos.y < lane.min.y {
                     if let Some((i, _)) = note_at(pos) {
                         self.ctx_note = Some(i);
                         if !self.selection.contains(&i) {
@@ -387,6 +434,16 @@ impl RollView {
                         self.ctx_empty = Some(tick_at(pos.x) as Tick);
                     }
                 }
+            }
+        }
+        if let Some(t) = self.ctx_header {
+            let mut buf = self.tempo_buf;
+            let mut pick = None;
+            resp.context_menu(|ui| pick = tempo_menu(ui, song, t, &mut buf));
+            self.tempo_buf = buf;
+            if let Some(bpm) = pick {
+                action = RollAction::SetTempo { tick: t, bpm };
+                self.ctx_header = None;
             }
         }
         if let (Some(t), None) = (self.ctx_empty, self.ctx_note) {
@@ -643,6 +700,21 @@ impl RollView {
                 let digits = format!("{}", s.start_bar).len() as f32;
                 painter.text(Pos2::new(r.min.x + 8.0 + 7.0 * digits, r.min.y + 2.0), Align2::LEFT_TOP, &s.name, FontId::proportional(11.0), Color32::from_gray(230));
             }
+        }
+
+        // tempo changes: a flag with the bpm, left of the line it starts at
+        for tc in song.tempos.iter().skip(1) {
+            let x = x_of(tc.tick as f32);
+            if x < grid.min.x || x > grid.max.x + 60.0 {
+                continue;
+            }
+            let orange = Color32::from_rgb(255, 170, 60);
+            let galley = painter.layout_no_wrap(format!("{} bpm", fmt_bpm(tc.bpm)), FontId::proportional(10.0), Color32::from_rgb(255, 220, 170));
+            let w = galley.size().x + 6.0;
+            let flag = Rect::from_min_max(Pos2::new(x - w, rect.min.y + 1.0), Pos2::new(x, rect.min.y + HEADER_H - 4.0));
+            painter.rect_filled(flag, CornerRadius::same(2), Color32::from_rgb(90, 55, 15));
+            painter.galley(Pos2::new(flag.min.x + 3.0, flag.center().y - galley.size().y * 0.5), galley, Color32::WHITE);
+            painter.line_segment([Pos2::new(x, rect.min.y), Pos2::new(x, grid.min.y)], Stroke::new(2.0_f32, orange));
         }
 
         // notes

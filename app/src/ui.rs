@@ -48,6 +48,9 @@ pub struct UiState {
     pub templates: Vec<(String, PathBuf)>,
     pub mcp_url: String,
     pub about: bool,
+    /// Song tab tempo list: the change being dragged or typed (tick, bpm),
+    /// committed as one undo step when the drag ends or the field loses focus.
+    pub tempo_edit: Option<(Tick, f64)>,
 }
 
 #[cfg(not(target_os = "android"))]
@@ -916,6 +919,7 @@ impl App {
                     }
                     RollAction::Cut => self.cut_selection(),
                     RollAction::Paste(t) => self.paste(Some(t)),
+                    RollAction::SetTempo { tick, bpm } => self.set_tempo_change(tick, bpm),
                     RollAction::None => {}
                 }
             }
@@ -927,6 +931,7 @@ impl App {
                         self.grid.col = c;
                         self.selected = Some(c);
                     }
+                    GridAction::SetTempo { tick, bpm } => self.set_tempo_change(tick, bpm),
                     GridAction::None => {}
                 }
             }
@@ -1239,6 +1244,7 @@ impl App {
         if ui.add(egui::Slider::new(&mut swing, 0.0..=100.0).text("swing % (file)")).changed() {
             self.doc.edit_coalesced("swing", |s| s.swing = swing);
         }
+        self.tempo_list(ui);
         let preset = self.doc.song().preset.clone();
         ui.horizontal(|ui| {
             ui.label("Default chip for new sounds");
@@ -1389,6 +1395,50 @@ impl App {
         }
     }
 
+    /// The Song tab's tempo list: every change with its position (tap to go
+    /// there), its bpm and a remove button, and a button that adds one at
+    /// the playhead's bar.
+    fn tempo_list(&mut self, ui: &mut egui::Ui) {
+        theme::section(ui, "Tempo");
+        let h = if crate::platform::touch_first() { 30.0 } else { 0.0 };
+        let tempos = self.doc.song().tempos.clone();
+        let mut commit: Option<(Tick, Option<f64>)> = None;
+        for (i, t) in tempos.iter().enumerate() {
+            ui.horizontal(|ui| {
+                let pos = score::write::fmt_pos(self.doc.song(), t.tick);
+                if ui.add(egui::Button::new(RichText::new(pos).monospace()).min_size(Vec2::new(0.0, h))).on_hover_text("Go there").clicked() {
+                    self.seek_reveal(t.tick);
+                }
+                let mut v = match self.uist.tempo_edit {
+                    Some((tick, v)) if tick == t.tick => v,
+                    _ => t.bpm,
+                };
+                let r = ui.add(egui::DragValue::new(&mut v).range(20.0..=400.0).speed(0.5).suffix(" bpm").max_decimals(1));
+                if r.changed() {
+                    self.uist.tempo_edit = Some((t.tick, v));
+                }
+                if (r.drag_stopped() || r.lost_focus()) && self.uist.tempo_edit.map(|(tick, _)| tick == t.tick).unwrap_or(false) {
+                    commit = Some((t.tick, Some(v)));
+                }
+                if i > 0 && ui.add(egui::Button::new("✕").min_size(Vec2::new(h, h))).on_hover_text("Remove this tempo change").clicked() {
+                    commit = Some((t.tick, None));
+                }
+            });
+        }
+        if let Some((tick, bpm)) = commit {
+            self.uist.tempo_edit = None;
+            self.set_tempo_change(tick, bpm);
+        }
+        let at = self.playhead_bar();
+        if at > 0 && ui.add(egui::Button::new(format!("+ Tempo change at bar {}", self.doc.song().bar_beat(at).0)).min_size(Vec2::new(0.0, h))).on_hover_text("Also: right-click (long-press) a bar number in the roll").clicked() {
+            let bpm = self.doc.song().bpm_at(at);
+            // same bpm as now: a marker to edit in the list
+            self.set_tempo_change(at, Some(bpm));
+        } else if at == 0 {
+            ui.label(RichText::new("Move the playhead past bar 1 to add a change there, or right-click (long-press) a bar number in the roll").small().color(TEXT_DIM));
+        }
+    }
+
     fn help_window(&mut self, ctx: &egui::Context) {
         if self.uist.show_help {
             let mut open = true;
@@ -1433,6 +1483,7 @@ impl App {
                             ("Ctrl+V", "paste at the start of the playhead's bar (grid: at the cursor)"),
                             ("Ctrl+Shift+V", "paste after the last note of the track"),
                             ("Right-click empty roll", "Paste here / Select all in this bar"),
+                            ("Right-click a bar number", "roll and grid: tempo change from that bar (touch: long-press); Song tab > Tempo lists them"),
                             ("Ctrl+Z / Ctrl+Y", "undo / redo (also ↶ ↷ in the transport); the view scrolls to the change and selects its track"),
                             ("Edit > History", "jump back or forward several steps at once"),
                             ("Follow (transport)", "scroll the roll with the playhead; play turns it back on after you scroll"),

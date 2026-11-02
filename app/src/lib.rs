@@ -25,6 +25,7 @@ mod dock;
 mod pads_ui;
 mod platform;
 mod settings;
+mod song_build;
 mod theme;
 mod tracks_ui;
 mod tutorial;

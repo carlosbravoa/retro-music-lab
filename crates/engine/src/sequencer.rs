@@ -629,6 +629,33 @@ mod tests {
     }
 
     #[test]
+    fn a_mid_song_tempo_change_moves_later_notes() {
+        // 4 beats at 120 (2 s), then 240: a note at beat 8 starts at 2 + 1 = 3 s
+        let mut song = Song::default();
+        song.set_tempo_at(4 * PPQ as Tick, 240.0);
+        let mut t = Track::new("a", 0, 0);
+        t.notes.push(Note::new(0, PPQ as Tick, 60, 100));
+        t.notes.push(Note::new(8 * PPQ as Tick, PPQ as Tick, 62, 100));
+        song.tracks.push(t);
+        let mut p = Playable::new(Arc::new(song));
+        for r in &mut p.routes { r.kind = RouteKind::Chip(0); }
+        let log = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (mut eng, mut h) = create(48000, 256, None);
+        eng.synths.chips.push(Box::new(Rec(log.clone())));
+        h.send(Command::SetSong(Arc::new(p)));
+        h.send(Command::Play);
+        let mut buf = vec![0f32; 512];
+        let mut frames = 0usize;
+        while !log.lock().unwrap().contains(&(0, 62, true)) {
+            eng.render(&mut buf);
+            frames += 256;
+            assert!(frames < 48000 * 5, "the second note never started");
+        }
+        let secs = frames as f64 / 48000.0;
+        assert!((secs - 3.0).abs() < 0.01, "second note at {secs} s");
+    }
+
+    #[test]
     fn status_carries_the_chip_channels_every_block() {
         let (mut eng, h) = create(48000, 256, None);
         let p: Vec<(String, String)> = [("chip", "nes"), ("voice", "pulse")].iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();

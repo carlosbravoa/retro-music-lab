@@ -17,17 +17,21 @@ pub struct GridView {
     pub follow_play: bool,
     /// Row to scroll to on the next frame (the play row left the view).
     scroll_to_row: Option<usize>,
+    /// The bpm being edited in a bar row's tempo menu.
+    tempo_buf: f64,
 }
 
 impl Default for GridView {
     fn default() -> Self {
-        GridView { row: 0, col: 0, step: 1, scroll_to_cursor: true, follow_play: false, scroll_to_row: None }
+        GridView { row: 0, col: 0, step: 1, scroll_to_cursor: true, follow_play: false, scroll_to_row: None, tempo_buf: 120.0 }
     }
 }
 
 pub enum GridAction {
     None,
     SetCursor(usize, usize),
+    /// Place or change (Some bpm) or remove (None) the tempo change at this tick.
+    SetTempo { tick: Tick, bpm: Option<f64> },
 }
 
 impl GridView {
@@ -95,7 +99,27 @@ impl GridView {
                     let pos = if is_beat { format!("{bar:03}:{:02}", beat as u32) } else { format!("    .{:02}", ((beat.fract()) * 100.0).round() as u32) };
                     let pos_text = RichText::new(pos).monospace().color(if is_bar { Color32::from_gray(230) } else if is_beat { Color32::from_gray(170) } else { Color32::from_gray(110) });
                     let pos_text = if is_play { pos_text.background_color(Color32::from_rgb(120, 40, 40)) } else { pos_text };
-                    ui.add_sized([70.0, row_h], egui::Label::new(pos_text));
+                    // a tempo change in this row: orange, with the bpm on hover
+                    let tempo = song.tempos.iter().skip(1).find(|t| t.tick >= tick && t.tick < tick + step_ticks);
+                    let pos_text = if tempo.is_some() { pos_text.color(Color32::from_rgb(255, 170, 60)) } else { pos_text };
+                    // bar rows: right-click (long press) for the tempo menu
+                    let lr = ui.add_sized([70.0, row_h], egui::Label::new(pos_text).sense(if is_bar { egui::Sense::click() } else { egui::Sense::hover() }));
+                    let lr = match tempo {
+                        Some(t) => lr.on_hover_text(format!("{} bpm from here (right-click or long-press a bar row to change)", crate::roll::fmt_bpm(t.bpm))),
+                        None => lr,
+                    };
+                    if is_bar {
+                        if lr.secondary_clicked() || lr.long_touched() {
+                            self.tempo_buf = song.bpm_at(tick);
+                        }
+                        let mut buf = self.tempo_buf;
+                        let mut pick = None;
+                        lr.context_menu(|ui| pick = crate::roll::tempo_menu(ui, song, tick, &mut buf));
+                        self.tempo_buf = buf;
+                        if let Some(bpm) = pick {
+                            action = GridAction::SetTempo { tick, bpm };
+                        }
+                    }
                     for ti in 0..ncols {
                         let tr = &song.tracks[ti];
                         // notes starting in this cell
