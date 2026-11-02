@@ -349,7 +349,8 @@ impl App {
     pub fn set_soundfont(&mut self, p: PathBuf) {
         self.settings.soundfont = p.display().to_string();
         self.settings.save();
-        self.set_status(format!("SoundFont set to {} (restart Chipsmith to load it)", p.display()));
+        self.load_soundfont(p);
+        self.set_status("Loading SoundFont…");
     }
 
     pub fn ui(&mut self, ctx: &egui::Context) {
@@ -358,6 +359,7 @@ impl App {
         }
         self.poll_midi_devices();
         self.poll_midi_in();
+        self.poll_soundfont();
         self.poll_pads();
         self.poll_audition();
         self.poll_autosave();

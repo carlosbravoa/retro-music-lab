@@ -45,6 +45,10 @@ pub enum Command {
     /// Keep playing past the end of the song (linear recording).
     FreeRun(bool),
     SetSong(Arc<Playable>),
+    /// Swap in the SoundFont synth (built on another thread: the SoundFont
+    /// loads after the window opens) or remove it with None. A pointer move;
+    /// the old synth goes back through the trash ring.
+    SetGm(Option<Box<GmSynth>>),
     SetMute(u16, bool),
     /// Live note from the keyboard, routed like notes of `track`.
     NoteOn { track: u16, key: u8, vel: u8 },
@@ -232,6 +236,14 @@ impl Sequencer {
         self.mutes.clear();
         let room = self.mutes.capacity();
         self.mutes.extend(p.routes.iter().map(|r| r.muted).take(room));
+        self.setup_channels(&p, synths, true);
+        self.next_event = p.event_index_at(self.pos as Tick);
+        (self.playable.replace(p), old_defs)
+    }
+
+    /// Bank, program and pan of every GM channel the song uses (and of the
+    /// MIDI-out channels when `midi` is set).
+    fn setup_channels(&mut self, p: &Playable, synths: &mut Synths, midi: bool) {
         for r in &p.routes {
             match r.kind {
                 RouteKind::Gm => {
@@ -241,20 +253,18 @@ impl Sequencer {
                         gm.program_change(r.channel, r.program);
                         gm.control_change(r.channel, 10, ((r.pan + 1.0) * 63.5).round().clamp(0.0, 127.0) as u8);
                     }
-                    if synths.gm_to_midi {
+                    if synths.gm_to_midi && midi {
                         synths.midi_send([0xB0 | r.channel, 0, r.bank]);
                         synths.midi_send([0xC0 | r.channel, r.program, 0]);
                     }
                 }
-                RouteKind::Midi => {
+                RouteKind::Midi if midi => {
                     synths.midi_send([0xB0 | r.channel, 0, r.bank]);
                     synths.midi_send([0xC0 | r.channel, r.program, 0]);
                 }
                 _ => {}
             }
         }
-        self.next_event = p.event_index_at(self.pos as Tick);
-        (self.playable.replace(p), old_defs)
     }
 
     fn all_notes_off(&mut self, synths: &mut Synths) {
@@ -644,6 +654,21 @@ impl AudioEngine {
                 }
             }
             Command::Control { track, ctl } => self.control(track, ctl),
+            Command::SetGm(gm) => {
+                if let Some(g) = self.synths.gm.as_mut() {
+                    g.all_notes_off();
+                }
+                if let Some(old) = std::mem::replace(&mut self.synths.gm, gm) {
+                    self.discard(Trash::Gm(old));
+                }
+                if let Some(p) = self.seq.playable.clone() {
+                    self.seq.setup_channels(&p, &mut self.synths, false);
+                }
+                let semis = self.synths.rack.bend_range.round() as u8;
+                if semis != 2 {
+                    self.handle(Command::SetBendRange(semis));
+                }
+            }
             Command::SetBendRange(semis) => {
                 let semis = semis.clamp(1, 12);
                 self.synths.rack.bend_range = semis as f32;

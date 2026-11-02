@@ -112,11 +112,12 @@ fn soundfont() -> Option<sf2::GmSynth> {
 
 #[test]
 fn the_audio_callback_never_allocates_or_frees() {
-    let gm = soundfont();
+    // the synth arrives while playing, as the app's SoundFont loader sends it
+    let mut gm = soundfont().map(Box::new);
     if gm.is_none() {
         eprintln!("no SoundFont installed: the General MIDI track is not exercised");
     }
-    let (mut eng, mut h) = engine::create(48000, 256, gm);
+    let (mut eng, mut h) = engine::create(48000, 256, None);
     let smp = chips::sample::Sample::new((0..4800).map(|i| (i as f32 * 0.05).sin() * 0.5).collect(), 48000);
     let first = playable(SONG, &smp);
     // the swap: the same song a tone higher with an extra chord, so units are
@@ -130,6 +131,7 @@ fn the_audio_callback_never_allocates_or_frees() {
     drop(first);
     for block in 0..200 {
         match block {
+            5 => h.send(Command::SetGm(gm.take())),
             10 => {
                 // a chord wider than one NES (extra units), live, plus controllers
                 for k in 60..70 {

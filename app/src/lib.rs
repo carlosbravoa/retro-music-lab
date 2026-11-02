@@ -58,6 +58,10 @@ use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::time::Instant;
 
+/// What the SoundFont loader thread sends: the synth and the file name, or
+/// the error.
+pub type SfLoad = std::result::Result<(Box<sf2::GmSynth>, String), String>;
+
 struct Callback {
     engine: engine::AudioEngine,
 }
@@ -221,6 +225,10 @@ pub struct App {
     /// When `status_line` was last set; after a while the context hint shows instead.
     pub status_set_at: Instant,
     pub sf2_name: String,
+    /// A SoundFont loading on a thread: the synth (or the error) arrives here.
+    pub sf_loading: Option<std::sync::mpsc::Receiver<SfLoad>>,
+    /// Wakes the idle main loop from another thread (SDL user event).
+    pub wake: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
     pub path_field: String,
     pub last_sent_revision: u64,
     /// Notes copied with Ctrl+C / Ctrl+X, pasted with Ctrl+V.
@@ -303,6 +311,8 @@ impl App {
             status_line: if platform::touch_first() { "New or Demo to start, or open a .score/.mid. Tap the piano to play, ● records.".into() } else { "New or Demo to start, or open a .score/.mid. Space plays, Z-/ and Q-] play notes, Ctrl+R records.".into() },
             status_set_at: Instant::now(),
             sf2_name,
+            sf_loading: None,
+            wake: None,
             path_field: String::new(),
             last_sent_revision: u64::MAX,
             clip: None,
@@ -623,6 +633,53 @@ impl App {
             MidiEvent::Control { ch, cc: 11, value } => self.handle.send(Command::Control { track: self.midi_track(ch) as u16, ctl: engine::Control::Expression(value) }),
             MidiEvent::ProgramChange { ch, program } => self.midi_program(self.midi_track(ch), program),
             _ => {}
+        }
+    }
+
+    /// Load the SoundFont at `path` on a thread; [`App::poll_soundfont`]
+    /// swaps the synth in when it is ready. Until then GM tracks are silent
+    /// and everything else works.
+    pub fn load_soundfont(&mut self, path: PathBuf) {
+        let rate = self.handle.status.sample_rate.load(Ordering::Relaxed).max(8000);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let wake = self.wake.clone();
+        let spawned = std::thread::Builder::new().name("chipsmith-sf2".into()).spawn(move || {
+            let t0 = Instant::now();
+            let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let r = sf2::load_soundfont(&path).and_then(|sf| sf2::GmSynth::new(&sf, &path, rate)).map(|g| (Box::new(g), name)).map_err(|e| e.to_string());
+            eprintln!("startup: SoundFont ready in {:.0} ms on its thread", t0.elapsed().as_secs_f64() * 1000.0);
+            let _ = tx.send(r);
+            if let Some(w) = wake {
+                w();
+            }
+        });
+        if spawned.is_ok() {
+            self.sf_loading = Some(rx);
+        }
+    }
+
+    /// A SoundFont that finished loading goes to the engine (once per frame).
+    pub fn poll_soundfont(&mut self) {
+        let Some(rx) = &self.sf_loading else { return };
+        let r = match rx.try_recv() {
+            Ok(r) => r,
+            Err(std::sync::mpsc::TryRecvError::Empty) => return,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => Err("loader stopped".into()),
+        };
+        self.sf_loading = None;
+        let waiting = self.status_line.starts_with("Loading SoundFont");
+        match r {
+            Ok((gm, name)) => {
+                self.handle.send(Command::SetGm(Some(gm)));
+                if waiting {
+                    self.set_status(format!("SoundFont ready: {name}"));
+                }
+                self.sf2_name = name;
+            }
+            Err(e) => {
+                eprintln!("soundfont: {e}");
+                self.set_status(format!("SoundFont: {e}"));
+            }
         }
     }
 
@@ -1911,6 +1968,7 @@ fn parse_cli() -> Result<Cli> {
 
 /// Parse the command line and run the app (headless modes included) until quit.
 pub fn run() -> Result<()> {
+    let boot = Instant::now();
     let cli = parse_cli()?;
     if cli.check || cli.save.is_some() {
         // Headless: validate and/or write a song, no window, no audio.
@@ -1992,6 +2050,7 @@ pub fn run() -> Result<()> {
         builder.resizable().position_centered();
     }
     let mut window = builder.build().context("create window")?;
+    eprintln!("startup: window after {:.0} ms", boot.elapsed().as_secs_f64() * 1000.0);
     let _gl_ctx = window.gl_create_context().map_err(anyhow::Error::msg)?;
     // frame stats measure the UI's own cost: no waiting for the display
     let vsync = if std::env::var_os("CHIPSMITH_FRAME_STATS").is_some() { SwapInterval::Immediate } else { SwapInterval::VSync };
@@ -2001,30 +2060,21 @@ pub fn run() -> Result<()> {
     let shader = || if platform::ANDROID { ShaderVersion::Adaptive } else { ShaderVersion::Default };
 
     let pre_settings = settings::Settings::load();
+    // the SoundFont (150 MB for FluidR3) loads on a thread once the window is
+    // up; GM tracks are silent until it arrives (App::poll_soundfont)
     let sf_path = if !pre_settings.soundfont.is_empty() && std::path::Path::new(&pre_settings.soundfont).is_file() {
         Some(PathBuf::from(&pre_settings.soundfont))
     } else {
         sf2::find_soundfont()
     };
-    let sf = match &sf_path {
-        Some(p) => match sf2::load_soundfont(p) {
-            Ok(sf) => Some(sf),
-            Err(e) => {
-                eprintln!("soundfont: {e}");
-                None
-            }
-        },
-        None => {
-            eprintln!("no SoundFont found (set CHIPSMITH_SF2=/path/to/file.sf2)");
-            None
-        }
-    };
+    if sf_path.is_none() {
+        eprintln!("no SoundFont found (set CHIPSMITH_SF2=/path/to/file.sf2)");
+    }
     let desired = AudioSpecDesired { freq: Some(48000), channels: Some(2), samples: Some(256) };
     let mut handle_slot: Option<EngineHandle> = None;
     let device = audio
         .open_playback(None, &desired, |spec| {
-            let gm = sf.as_ref().and_then(|sf| sf2::GmSynth::new(sf, sf_path.as_deref().unwrap(), spec.freq as u32).map_err(|e| eprintln!("synth: {e}")).ok());
-            let (engine, handle) = engine::create(spec.freq as u32, spec.samples as u32, gm);
+            let (engine, handle) = engine::create(spec.freq as u32, spec.samples as u32, None);
             handle_slot = Some(handle);
             eprintln!("audio: {} Hz, {} frames, {} ch", spec.freq, spec.samples, spec.channels);
             Callback { engine }
@@ -2059,8 +2109,12 @@ pub fn run() -> Result<()> {
     eprintln!("ui scale {pre_scale} (auto {auto_scale}), drawable {:?}", window.drawable_size());
     let mut event_pump = sdl.event_pump().map_err(anyhow::Error::msg)?;
 
-    let sf2_name = sf_path.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "no SoundFont".into());
-    let mut app = App::new(handle, sf2_name);
+    let mut app = App::new(handle, "no SoundFont".into());
+    let sf_wake = UiWaker::new(&sdl);
+    app.wake = Some(std::sync::Arc::new(move || if let Some(w) = &sf_wake { w.wake() }));
+    if let Some(p) = sf_path {
+        app.load_soundfont(p);
+    }
     app.settings = settings::Settings::load();
     app.ui_scale = pre_scale;
     app.auto_scale = auto_scale;
@@ -2102,6 +2156,9 @@ pub fn run() -> Result<()> {
     }
     if cli.play {
         app.handle.send(Command::Play);
+    }
+    if app.sf_loading.is_some() {
+        app.set_status("Loading SoundFont…");
     }
     if cli.grid {
         app.view = View::Grid;
@@ -2251,6 +2308,9 @@ pub fn run() -> Result<()> {
             s.add(t1 - t0, app.roll_time, t2 - t1, t2.elapsed(), meshes);
         }
         frame_no += 1;
+        if frame_no == 1 {
+            eprintln!("startup: first frame after {:.0} ms", boot.elapsed().as_secs_f64() * 1000.0);
+        }
         if app.quit {
             break 'running;
         }

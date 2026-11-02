@@ -45,7 +45,10 @@ snap install --dangerous chipsmith_*.snap`; `sudo snap connect
 chipsmith:alsa` for hardware MIDI). From source: `cargo build --release`
 with the SDL2 and OpenGL development libraries; the app looks for a GM
 SoundFont in `$CHIPSMITH_SF2`, then `assets/*.sf2` (`scripts/get-soundfont.sh`
-links a system one there), then `/usr/share/sounds/sf2/`.
+links a system one there), then `/usr/share/sounds/sf2/`. It loads after the
+window opens: chip tracks play at once, General MIDI tracks are silent while
+the status bar says *Loading SoundFont…*. File > Load SoundFont… loads
+another one the same way, without a restart.
 
 ## The main window
 
@@ -415,4 +418,8 @@ clippy, the release build, `--check` on the example scores, the Android lib
 check). `CHIPSMITH_FRAME_STATS=1` prints the UI's CPU time per frame
 (building the shapes, of which the piano roll, tessellating, painting, and
 the number of meshes, each one GL draw) every second and at exit, with vsync
-off; `--frames N` without `--screenshot` quits after N frames.
+off; `--frames N` without `--screenshot` quits after N frames. Every run
+prints `startup:` lines to stderr (window, first frame, SoundFont ready on
+its thread). `crates/engine/tests/audio_thread.rs` proves the audio callback
+allocates, frees and blocks on nothing; the rules are at the top of
+`crates/engine/src/sequencer.rs`.
