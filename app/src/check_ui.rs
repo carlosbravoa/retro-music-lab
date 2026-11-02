@@ -9,10 +9,11 @@ use crate::App;
 use egui::{Color32, RichText, Vec2};
 use engine::check::{Finding, Level, Report};
 
-/// Default body height of the section, in points.
+/// Largest body height of the section, in points: it sizes to its list up
+/// to this, then the list scrolls.
 pub const HEIGHT: f32 = 120.0;
-/// Smallest body height.
-pub const MIN_HEIGHT: f32 = 60.0;
+/// Smallest body height: one line.
+pub const MIN_HEIGHT: f32 = 24.0;
 
 impl App {
     /// The check report for the current document, re-run only when the
@@ -91,7 +92,7 @@ pub fn check_panel(ui: &mut egui::Ui, app: &mut App) {
     let report = app.check_report().clone();
     let touch = crate::platform::touch_first();
     let mut go: Option<Finding> = None;
-    egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+    let out = egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
         if report.findings.is_empty() {
             ui.label(RichText::new("✓ Nothing to report: the song plays as written.").color(theme::OK));
         }
@@ -114,6 +115,8 @@ pub fn check_panel(ui: &mut egui::Ui, app: &mut App) {
         }
         ui.label(RichText::new(&report.summary).small().color(TEXT_DIM));
     });
+    // the panel sizes to the list next frame (up to its maximum)
+    app.uist.check_content_h = Some(out.content_size.y + 2.0);
     if let Some(f) = go {
         app.goto_finding(&f);
     }

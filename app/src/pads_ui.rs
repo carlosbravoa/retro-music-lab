@@ -89,7 +89,12 @@ pub fn pads_panel(ui: &mut egui::Ui, app: &mut App) {
             let (row, col) = (i / 4, i % 4);
             let min = grid.min + Vec2::new(col as f32 * (pad_w + GAP), row as f32 * (pad_h + GAP));
             let r = Rect::from_min_size(min, Vec2::new(pad_w, pad_h));
-            app.pad_hits.push((i as u8, r));
+            // only what shows: a squeezed panel scrolls, and a finger on a
+            // pad scrolled out of view must not play it
+            let shown = r.intersect(ui.clip_rect());
+            if shown.is_positive() {
+                app.pad_hits.push((i as u8, shown));
+            }
             let resp = ui.interact(r, ui.id().with(("pad", i)), Sense::click_and_drag());
             // mouse: sound while pressed (a finger is played by App::finger; SDL also
             // reports it as a mouse press, skip that one)

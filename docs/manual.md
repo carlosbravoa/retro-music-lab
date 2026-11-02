@@ -344,8 +344,13 @@ Settings live in `~/.config/chipsmith/settings` (MIDI ports, grid,
 metronome, velocity, octave, SoundFont path, recent files, pad banks, which
 panels are open). The UI follows the screen's DPI; `--scale 2`, `--size
 1920x1080` and Ctrl+= / Ctrl+- / Ctrl+0 change it. The View menu holds the
-keyboard strip, pads, channels, Check song, big piano keys, oscilloscope,
-hints, ghost notes, the volume lane, scale row shading and Follow.
+keyboard strip, wheels, pads, channels, Check song, big piano keys,
+oscilloscope, hints, ghost notes, the volume lane, scale row shading and
+Follow. Pads, Channels and Check song stack above the piano and together
+take at most 65 % of the space between the transport and the piano, so the
+roll or grid always keeps a third of it; when they want more, the lowest
+one gives way first and a squeezed section scrolls. Check song is as tall
+as its list, up to five lines.
 
 ## Keyboard shortcuts
 

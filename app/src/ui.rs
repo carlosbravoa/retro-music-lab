@@ -44,6 +44,8 @@ pub struct UiState {
     pub show_check: bool,
     /// Check song panel open; collapsed to its header when false.
     pub check_open: bool,
+    /// Height of the Check song list as last drawn (the panel sizes to it).
+    pub check_content_h: Option<f32>,
     /// Pads edit mode: a tap or click on a pad opens its sound menu.
     pub pads_edit: bool,
     /// Pad held with the mouse.
@@ -884,14 +886,30 @@ impl App {
                 crate::keyboard_strip::keyboard_strip(ui, self);
             });
         }
-        // above the piano (panels stack outward in the order they are shown)
+        // above the piano (panels stack outward in the order they are shown):
+        // together they take at most dock::MAX_SHARE of the central area, so
+        // the roll or grid keeps the rest; past that they shrink from the
+        // bottom one up (and scroll when squeezed below their size)
         self.pad_hits.clear();
         self.pads.follow_track(self.selected_is_percussion());
+        let central = ctx.available_rect().height();
+        let check_body = self.uist.check_content_h.map(|h| h.clamp(crate::check_ui::MIN_HEIGHT, crate::check_ui::HEIGHT)).unwrap_or(crate::check_ui::HEIGHT);
+        let mut sizes = [
+            crate::dock::Size { default_h: crate::pads_ui::height(), min_h: crate::pads_ui::MIN_HEIGHT, max_outer: f32::MAX, fit_body: None },
+            crate::dock::Size { default_h: crate::channels_ui::HEIGHT, min_h: crate::channels_ui::MIN_HEIGHT, max_outer: f32::MAX, fit_body: None },
+            crate::dock::Size { default_h: crate::check_ui::HEIGHT, min_h: crate::check_ui::MIN_HEIGHT, max_outer: f32::MAX, fit_body: Some(check_body) },
+        ];
+        let shown = [(self.uist.show_pads, self.uist.pads_open, "pads"), (self.uist.show_channels, self.uist.channels_open, "channels"), (self.uist.show_check, self.uist.check_open, "check")];
+        let wants: Vec<(usize, crate::dock::Want)> = shown.iter().enumerate().filter(|(_, s)| s.0).map(|(i, s)| (i, sizes[i].want(ctx, s.2, s.1))).collect();
+        let fit = crate::dock::plan(&wants.iter().map(|w| w.1).collect::<Vec<_>>(), central * crate::dock::MAX_SHARE);
+        for ((i, _), h) in wants.iter().zip(fit) {
+            sizes[*i].max_outer = h;
+        }
         if self.uist.show_pads {
             let (mut open, mut show) = (self.uist.pads_open, self.uist.show_pads);
             let bank = self.pads.current().name.clone();
             let was_open = open;
-            crate::dock::section(ctx, "pads", "Pads", &mut open, &mut show, crate::pads_ui::height(), crate::pads_ui::MIN_HEIGHT, |ui, part| match part {
+            crate::dock::section(ctx, "pads", "Pads", &mut open, &mut show, sizes[0], |ui, part| match part {
                 crate::dock::Part::Header => {
                     if !was_open {
                         ui.add(egui::Label::new(RichText::new(format!("· {bank} bank")).color(TEXT_DIM)).selectable(false));
@@ -908,7 +926,7 @@ impl App {
         if self.uist.show_channels {
             self.poll_channels();
             let (mut open, mut show) = (self.uist.channels_open, self.uist.show_channels);
-            crate::dock::section(ctx, "channels", "Channels", &mut open, &mut show, crate::channels_ui::HEIGHT, crate::channels_ui::MIN_HEIGHT, |ui, part| {
+            crate::dock::section(ctx, "channels", "Channels", &mut open, &mut show, sizes[1], |ui, part| {
                 if part == crate::dock::Part::Body {
                     crate::channels_ui::channels_panel(ui, self);
                 }
@@ -924,7 +942,7 @@ impl App {
         if self.uist.show_check {
             let (mut open, mut show) = (self.uist.check_open, self.uist.show_check);
             let (text, color) = crate::check_ui::verdict(self.check_report());
-            crate::dock::section(ctx, "check", "Check song", &mut open, &mut show, crate::check_ui::HEIGHT, crate::check_ui::MIN_HEIGHT, |ui, part| match part {
+            crate::dock::section(ctx, "check", "Check song", &mut open, &mut show, sizes[2], |ui, part| match part {
                 crate::dock::Part::Header => {
                     ui.add(egui::Label::new(RichText::new(format!("· {text}")).color(color)).selectable(false));
                 }
