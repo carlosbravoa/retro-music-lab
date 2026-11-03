@@ -180,8 +180,12 @@ or unreadable files; those notes are silent. The app copies samples into
 A track without `instrument=` plays General MIDI `program=` through the
 bundled SoundFont; `channel=9` is the GM drum kit. An explicit SoundFont
 instrument is `## INSTRUMENT n "name" sf2=gm bank=0 program=80`; `bank=128`
-marks a kit. To route a track to a hardware synth instead:
-`## INSTRUMENT n "name" midi=1 channel=0 program=80` (needs `--midi-out`).
+marks a kit. Playing on a hardware synth is not part of the song: the
+app's sound output (Setup tab, or `--midi-out NAME`) sends every track
+there, each on its own channel with its GM program (chip voices map to the
+nearest one). Older songs may carry `## INSTRUMENT n "name" midi=out
+channel=0 program=80`; it still works (that channel and program on the
+device, the SoundFont otherwise), but new songs do not need it.
 
 GM program numbers (0-based): 0 Acoustic Grand Piano, 4 Electric Piano 1,
 16 Drawbar Organ, 24 Nylon Guitar, 27 Clean Guitar, 30 Distortion Guitar,

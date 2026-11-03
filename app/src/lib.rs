@@ -2074,10 +2074,12 @@ struct Cli {
     /// `--picker CAT`: open the sound picker on the selected track at that
     /// category (screenshots of it; song|gm|chips|samples|presets).
     picker: Option<String>,
+    /// `--tab NAME`: the right panel's tab at start (sound|assist|song|setup).
+    tab: Option<String>,
 }
 
 fn parse_cli() -> Result<Cli> {
-    let mut cli = Cli { path: None, render: None, nsf: None, seconds: None, screenshot: None, frames: 30, frames_set: false, play: false, demo: None, grid: false, pads: false, no_mcp: false, midi_out: None, midi_in: None, scale: None, size: (1280, 760), check: false, save: None, tutorial: None, picker: None };
+    let mut cli = Cli { path: None, render: None, nsf: None, seconds: None, screenshot: None, frames: 30, frames_set: false, play: false, demo: None, grid: false, pads: false, no_mcp: false, midi_out: None, midi_in: None, scale: None, size: (1280, 760), check: false, save: None, tutorial: None, picker: None, tab: None };
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -2092,6 +2094,7 @@ fn parse_cli() -> Result<Cli> {
             "--play" => cli.play = true,
             "--check" => cli.check = true,
             "--tutorial" => cli.tutorial = Some(args.next().context("--tutorial needs an id: first-beat|melody|accompany|sound|arrange")?),
+            "--tab" => cli.tab = Some(args.next().context("--tab needs a tab: sound|assist|song|setup")?),
             "--picker" => cli.picker = Some(args.next().context("--picker needs a category: song|gm|chips|samples|presets")?),
             "--save" => cli.save = Some(PathBuf::from(args.next().context("--save needs a .score path")?)),
             "--grid" => cli.grid = true,
@@ -2110,7 +2113,7 @@ fn parse_cli() -> Result<Cli> {
             "--midi-in" => cli.midi_in = Some(args.next().context("--midi-in needs a port name substring or all")?),
             "--demo" => cli.demo = Some(args.next().context("--demo needs a chip: nes|gameboy|c64|atari|gm")?),
             "-h" | "--help" => {
-                println!("chipsmith [song.score|song.mid] [--demo nes|gameboy|c64|atari|gm] [--play] [--check] [--save out.score] [--render out.wav [--seconds N]] [--nsf out.nsf] [--grid] [--pads] [--tutorial id] [--picker song|gm|chips|samples|presets] [--no-mcp] [--midi-out name (every track to that MIDI device, this run only)] [--midi-in name|all] [--scale N] [--size WxH (UI points)] [--screenshot out.ppm [--frames N]]");
+                println!("chipsmith [song.score|song.mid] [--demo nes|gameboy|c64|atari|gm] [--play] [--check] [--save out.score] [--render out.wav [--seconds N]] [--nsf out.nsf] [--grid] [--pads] [--tutorial id] [--picker song|gm|chips|samples|presets] [--tab sound|assist|song|setup] [--no-mcp] [--midi-out name (every track to that MIDI device, this run only)] [--midi-in name|all] [--scale N] [--size WxH (UI points)] [--screenshot out.ppm [--frames N]]");
                 std::process::exit(0);
             }
             other if !other.starts_with('-') => cli.path = Some(PathBuf::from(other)),
@@ -2349,6 +2352,15 @@ pub fn run() -> Result<()> {
     }
     if let Some(id) = &cli.tutorial {
         app.start_tutorial_by_id(id);
+    }
+    if let Some(t) = &cli.tab {
+        app.uist.tab = match t.as_str() {
+            "sound" => Some(ui::RightTab::Sound),
+            "assist" => Some(ui::RightTab::Assist),
+            "song" => Some(ui::RightTab::Song),
+            "setup" => Some(ui::RightTab::Setup),
+            other => anyhow::bail!("unknown tab {other}: sound|assist|song|setup"),
+        };
     }
     if let Some(cat) = &cli.picker {
         app.open_picker(app.selected.unwrap_or(0));

@@ -44,7 +44,7 @@ MIDI interface wired to a hardware GM synth (output only, for now).
 | Area | Decision |
 |---|---|
 | Stack | Rust, SDL2 window/input/audio. UI widgets via `egui` drawn into the SDL2 OpenGL context (custom painter for piano roll / pattern grid). Single static binary, snap-packageable later. |
-| Sound | Own clean-room Rust cores for POKEY, SID, 2A03, GB APU, driven as synths. Plus built-in SoundFont synth (`rustysynth`, MIT, pure Rust) with a bundled small GM SF2 and user-loadable SF2s. Optional per-track MIDI-out (`midir`) to the hardware GM synth. |
+| Sound | Own clean-room Rust cores for POKEY, SID, 2A03, GB APU, driven as synths. Plus built-in SoundFont synth (`rustysynth`, MIT, pure Rust) with a bundled small GM SF2 and user-loadable SF2s. An app-wide sound output (Setup tab): the speakers, a MIDI device (`midir`; every track on its own channel with a GM program, chip voices mapped to their nearest one) or both. |
 | Format | Extend the existing `.score` format to v2 (section 5). v1 files load unchanged. The `midi-score` skill and `game-music` engine keep working on these files. |
 | Agent | MCP server embedded in the app, streamable HTTP on `127.0.0.1`, tools operate on the in-memory song with undo. The agent connects to the *already running* session. |
 | Main view | Piano roll per track, arrangement strip above, tracker-style pattern grid as the alternate precision view. |

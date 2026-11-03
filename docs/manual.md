@@ -12,7 +12,7 @@ Contents: [Getting started](#getting-started) ·
 [Writing drums and notes](#writing-drums-and-notes) · [Recording](#recording) ·
 [Sounds](#sounds) · [Samples](#samples) · [Assist](#assist) ·
 [Arranging](#arranging) · [Building a song](#building-a-song) ·
-[Saving and exporting](#saving-and-exporting) · [MIDI out](#midi-out) ·
+[Saving and exporting](#saving-and-exporting) · [Sound output and MIDI out](#sound-output-and-midi-out) · [Setup tab](#the-setup-tab) ·
 [Settings and display](#settings-and-display) ·
 [Keyboard shortcuts](#keyboard-shortcuts) · [Android tablets](#android-tablets) ·
 [Coding agents](#coding-agents) · [Command line](#command-line) ·
@@ -71,9 +71,10 @@ another one the same way, without a restart.
 - **Piano roll** (centre): notes of the selected track, the other tracks as
   faint ghost notes, the bar header with sections and tempo flags, the
   velocity lane and, behind Vol, the volume lane.
-- **Sound / Assist / Song** tabs (right): the selected track's sound and
-  instrument editor; writing helpers; song settings (tempo changes, swing,
-  Hardware accurate, MIDI ports).
+- **Sound / Assist / Song / Setup** tabs (right): the selected track's
+  sound and instrument editor; writing helpers; song settings (tempo
+  changes, swing, Hardware accurate); app settings (sound output, MIDI
+  input, SoundFont, see [The Setup tab](#the-setup-tab)).
 - **Keyboard strip** (bottom): the on-screen piano with the PC key under
   each note; View > Big piano keys gives two octaves of finger-sized keys.
 - **Status bar**: messages and hints, octave (oct − +) and velocity (vel),
@@ -88,7 +89,7 @@ another one the same way, without a restart.
 - **Scale lock** (Scale, Ctrl+K): keys snap to the song key, so no note is
   wrong. **Chord mode** (Chord, Ctrl+H): one key plays the diatonic triad
   on that note.
-- **MIDI input**: Song tab > Input picks a port, `all inputs`, or none
+- **MIDI input**: Setup tab > Input picks a port, `all inputs`, or none
   (`--midi-in name` or `--midi-in all` for one run); the choice is
   remembered. The desktop build also opens a virtual ALSA port, `Chipsmith
   in`, that any program can send to (`aconnect 'Arturia KeyStep' 'Chipsmith
@@ -97,7 +98,7 @@ another one the same way, without a restart.
   *Channel 10 plays the drum track* on (the default), channel 10 goes to the
   drum track whatever is selected. The sustain pedal holds notes, CC 120/123
   stop everything, MIDI Start / Continue / Stop drive the transport.
-  Pitch bend (range in Song tab > Input, 1–12 semitones, default 2), the
+  Pitch bend (range in Setup tab > Input, 1–12 semitones, default 2), the
   mod wheel and channel aftertouch (vibrato on chips, CC 1 on GM), CC 7
   volume and CC 11 expression play live on the track the notes go to; they
   are not saved, and Esc puts them back at rest. A program change on a
@@ -207,9 +208,11 @@ selected track. The track it opens for becomes the selected one.
   an NES DMC sample or DMC kit (see [Samples](#samples)).
 - **My presets**: your saved sounds; right-click (long-press) one to delete
   it.
-- **Advanced**: MIDI out (hardware synth). It says whether a MIDI port is
-  open; without one, Use asks first, since the track stays silent until you
-  pick a port in Song tab > Output.
+
+A MIDI device is not a sound in the picker: it is the app's sound output
+(Setup tab, see [Sound output and MIDI out](#sound-output-and-midi-out)),
+and every track plays on it once chosen. A song that already has a
+`midi=out` sound keeps it under This song.
 
 The current sound is marked ● in orange. Click a sound to choose it, then
 **▶ Audition** plays a short phrase on the track with that sound (kick, hat,
@@ -222,8 +225,8 @@ running, so you hear the sound in context.
 The **Sound tab** shows the selected track's sound and edits it:
 
 - **Change sound…** opens the picker; the small **+ New sound** menu still
-  adds a template, kit, preset, SoundFont program, MIDI output or sampler
-  sound straight into the editor.
+  adds a template, kit, preset, SoundFont program or sampler sound straight
+  into the editor.
 - **Track effects**: Echo (see [Building a song](#building-a-song)).
 - **Instrument editor**: name, Audition, Save preset (to your library, for
   every song), then the chip's controls: voice (pulse, triangle, noise,
@@ -372,18 +375,61 @@ exports write what they sound like, and the checker counts them):
   tracks, other chips and 7-bit PCM are left out; the status bar names what
   was. `chipsmith song.score --nsf out.nsf` does the same headless.
 
-## MIDI out
+## Sound output and MIDI out
 
-A track can play on a hardware synth: the sound picker's Advanced > MIDI
-out (or + New sound > MIDI out), with the track's channel and program.
-Song tab > Output > MIDI out picks the port; *Play General MIDI
-tracks on the MIDI output* (or `--midi-all`) sends every GM track there
-instead of the SoundFont (`chipsmith --demo gm --midi-out DOREMiDi
---midi-all`).
+Setup tab > Output decides where sound goes, for the whole app: **Speakers
+(this device)**, the default, or a **MIDI device** (each MIDI output port
+is a row; tap one). With a device chosen, everything plays on it: every
+track during playback, the keys, the pads and the notes from a MIDI
+keyboard, each track on its own MIDI channel. The app's own synths stay
+quiet, unless *Also play on the speakers* (under the chosen device) is
+on; then you hear both. The metronome click always plays here. The status
+bar shows `→ MIDI` while sound goes to a device (hover for its name, click
+for the Setup tab), and every change says where sound goes now ("Sound
+output: DOREMiDi-FFA4 MIDI 1").
+
+How tracks map onto the device:
+
+- **Channels**: each track keeps its own channel when no earlier track
+  took it, else gets the next free one of 1–9 and 11–16. Drums (a GM drum
+  track, any drum kit, a noise or DMC voice) share channel 10.
+- **Programs**: a General MIDI track sends its program. A chip track sends
+  the track's program when it has one, else the nearest GM program to its
+  voice: pulse 80 (Lead 1 square), NES triangle 38 (Synth Bass 1), Game Boy
+  wave 81 (Lead 2 saw), SID by waveform (saw 81, pulse 80, triangle 38),
+  POKEY 80, samples 0 (piano). A section's sound swap changes the program
+  for its bars.
+- Program, bank, volume (CC 7 at 100), pan (CC 10) and the pitch bend range
+  go out when playback starts, when the device becomes the output, and
+  when a track's sound changes. A note's `slide=` goes out as pitch bend,
+  vibrato as the mod wheel (CC 1); the wheels and a MIDI keyboard's
+  controllers go to the track's channel. Stop, Esc and changing the output
+  send all-notes-off on every channel used.
+
+If the device is unplugged (or not there when the app starts), sound plays
+on the speakers and Setup says "DOREMiDi (not found), playing here"; it
+comes back on its own when the device does. `--midi-out NAME` makes a
+device the output for one run without changing the saved choice
+(`chipsmith --demo gm --midi-out DOREMiDi`).
+
+Songs made before this keep their `midi=out` sounds: the track plays on the
+channel and program they name when a device is the output, and on the
+SoundFont otherwise. The checker lists them as an Info line.
+
+## The Setup tab
+
+The right panel's fourth tab holds what belongs to the app rather than
+the song, and is not saved in it: **Output** (above; the audio line with
+the sample rate, buffer, load and driver; on Android the audio engine
+pair), **Input** (the MIDI input port, channel 10 plays the drum track,
+pitch bend range, the virtual port), **SoundFont** (the one in use, Load…)
+and **Agent (MCP)** (the server's address). The Song tab keeps what the
+`.score` file saves: title, swing, tempo changes, default chip, Hardware
+accurate, plus the chips in use and the edit history.
 
 ## Settings and display
 
-Settings live in `~/.config/chipsmith/settings` (MIDI ports, grid,
+Settings live in `~/.config/chipsmith/settings` (sound output and MIDI ports, grid,
 metronome, velocity, octave, SoundFont path, recent files, pad banks, which
 dock tab is open). The UI follows the screen's DPI; `--scale 2`, `--size
 1920x1080` and Ctrl+= / Ctrl+- / Ctrl+0 change it. The View menu holds the
@@ -420,7 +466,7 @@ where it right-clicks, two fingers to pinch and pan the roll, several
 fingers on the big piano keys and the pads at once. Files open and save
 through an in-app browser on the app's documents folder. MIDI in and out
 work over USB OTG, with hot-plug. Sound goes out through AAudio, Android's
-current audio API; Song tab > Output > Audio engine switches to the older
+current audio API; Setup tab > Output > Audio engine switches to the older
 OpenSL ES path at the next start, and the app falls back to it by itself if
 AAudio cannot open. The Output section names the engine in use.
 
@@ -440,7 +486,7 @@ song, with every change on the undo stack (tools: `docs/mcp-tools.md`).
 chipsmith song.score                    # or song.mid; --play starts playing
 chipsmith --demo nes                    # a demo per chip: nes gameboy c64 atari gm
 chipsmith --tutorial melody             # start a tutorial
-chipsmith --midi-in all --midi-out NAME --midi-all
+chipsmith --midi-in all --midi-out NAME  # MIDI in from every port, sound to a device (this run)
 chipsmith --scale 2 --size 1920x1080    # UI scale and window size (points)
 chipsmith --pads --grid                 # open with the pads / the grid
 chipsmith --no-mcp                      # without the MCP server

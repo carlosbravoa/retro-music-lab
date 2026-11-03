@@ -49,7 +49,11 @@ chipsmith --demo nes                   # a demo per chip: nes gameboy c64 atari 
 chipsmith song.score --check           # validate (headless; exit 1 on errors)
 chipsmith song.score --render out.wav  # headless WAV render
 chipsmith song.score --nsf out.nsf     # the NES tracks as an NSF
+chipsmith --midi-out DOREMiDi          # every track and the keys to a hardware synth (this run)
 ```
+
+Where sound goes is an app setting: the Setup tab's Output picks the
+speakers or a MIDI device (every track on its own channel), or both.
 
 F1 in the app lists every shortcut; Help > Tutorials has five short guided
 tours. For coding agents: `skills/chipsmith-score/` (a Claude Code skill)

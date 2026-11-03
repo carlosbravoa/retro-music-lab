@@ -1383,7 +1383,7 @@ impl App {
 
         theme::section(ui, "Agent (MCP)");
         if self.uist.mcp_url.is_empty() {
-            ui.label(RichText::new("server not running (started without --no-mcp)").small().color(TEXT_DIM));
+            ui.label(RichText::new("server not running (started with --no-mcp)").small().color(TEXT_DIM));
         } else {
             ui.label(RichText::new(&self.uist.mcp_url).monospace().small());
             ui.label(RichText::new("claude mcp add --transport http chipsmith <url>").small().color(TEXT_DIM));
@@ -1584,7 +1584,8 @@ impl App {
                             ("Sound tab > + New sound > Sampler", "a WAV, a kit of WAVs, or the NES DMC (DPCM); the editor's Sample… button replaces a file"),
                             ("File > Export > NSF", "the NES tracks as an NSF for NES players and the console (hardware accurate; GM and other chips are left out and the status bar says so)"),
                             ("Pads: Samples bank", "the song's sample sounds, one per pad; a pad's menu also has Sample and Note…"),
-                            ("Song tab > Input", "MIDI in port (or all); virtual port \"Chipsmith in\"; channel 10 plays the drum track; pitch bend range"),
+                            ("Setup tab > Output", "where sound goes: the speakers or a MIDI device (every track, the keys and pads, each track on its own channel); \"also play on the speakers\" for both; → MIDI in the status bar while a device plays"),
+                            ("Setup tab > Input", "MIDI in port (or all); virtual port \"Chipsmith in\"; channel 10 plays the drum track; pitch bend range"),
                             ("View > Wheels", "pitch bend ribbon (springs back) and mod wheel (vibrato) left of the piano; a MIDI keyboard's bend, mod wheel, aftertouch, CC 7 / CC 11 and program change work too"),
                             ("PageUp / PageDown", "octave up / down"),
                             ("F2 / F3", "key velocity down / up"),
