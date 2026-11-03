@@ -368,6 +368,7 @@ impl App {
         self.quant = Quant { div: s.quant_div.max(1), triplet: s.quant_triplet };
         self.metronome = s.metronome;
         self.handle.send(Command::SetMetronome(s.metronome));
+        self.set_device_delay_off(s.device_delay_off);
         self.keymap.velocity = s.velocity.clamp(1, 127);
         self.keymap.octave = s.octave.clamp(-4, 4);
         self.tut.completed = s.tutorials_done.clone();
@@ -500,6 +501,20 @@ impl App {
         }
         self.handle.send(Command::SetOutput(self.output));
         self.set_status(self.output_text());
+    }
+
+    /// Setup > Output > Device delay: with the device and the speakers both
+    /// playing, the device waits one audio buffer so the two line up
+    /// (`off`: it plays at once, a buffer ahead of the speakers).
+    pub fn set_device_delay_off(&mut self, off: bool) {
+        self.settings.device_delay_off = off;
+        self.handle.send(Command::SetDeviceDelay(off.then_some(0)));
+    }
+
+    /// The audio buffer in milliseconds (the automatic device delay).
+    pub fn buffer_ms(&self) -> f32 {
+        let st = &self.handle.status;
+        st.buffer_frames.load(std::sync::atomic::Ordering::Relaxed) as f32 * 1000.0 / st.sample_rate.load(std::sync::atomic::Ordering::Relaxed).max(1) as f32
     }
 
     /// The device the output names, when the output includes one.
@@ -2791,7 +2806,7 @@ mod tests {
         eng.render(&mut buf);
         let mut got = Vec::new();
         while let Ok(m) = rx.pop() {
-            got.push(m);
+            got.push(m.msg);
         }
         assert_eq!(got, vec![[0x91, 48, 100], [0x81, 48, 0]], "the bass track's channel 2");
     }

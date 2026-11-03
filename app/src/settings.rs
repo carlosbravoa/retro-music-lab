@@ -12,6 +12,10 @@ pub struct Settings {
     /// The MIDI device chosen as the output, remembered while the output is
     /// the speakers so choosing it again is one tap.
     pub midi_port: String,
+    /// With the device and the speakers both playing, delay the device by
+    /// the audio buffer so they line up (`device_delay=auto`, the default),
+    /// or not at all (`device_delay=0`). Setup tab > Output.
+    pub device_delay_off: bool,
     /// MIDI input: "" none, "all" every input, otherwise a port name.
     pub midi_in_port: String,
     /// MIDI channel 10 plays the song's drum track whatever track is selected.
@@ -116,6 +120,9 @@ impl Settings {
         }
         if let Some(v) = get("output") {
             s.output = output_from_id(v);
+        }
+        if let Some(v) = get("device_delay") {
+            s.device_delay_off = v == "0";
         }
         if let Some(v) = get("midi_in_port") {
             s.midi_in_port = v.to_string();
@@ -222,9 +229,10 @@ impl Settings {
     /// The settings file's text.
     pub fn to_text(&self) -> String {
         format!(
-            "output={}\nmidi_port={}\nmidi_in_port={}\nmidi_ch10_drums={}\nquant_div={}\nquant_triplet={}\nmetronome={}\nvelocity={}\noctave={}\nsoundfont={}\nlast_file={}\nui_scale={}\nrecent={}\nshow_keys={}\nshow_scope={}\nbig_keys={}\nkey_rows={}\nhints={}\nshow_pads={}\npads={}\npads_track={}\nshow_channels={}\nroll_row_h={}\nvolume_lane={}\nshow_check={}\ndock_tab={}\ndock_open={}\nshow_ghosts={}\nshow_wheels={}\nbend_range={}\naudio_backend={}\ntutorials={}\n",
+            "output={}\nmidi_port={}\ndevice_delay={}\nmidi_in_port={}\nmidi_ch10_drums={}\nquant_div={}\nquant_triplet={}\nmetronome={}\nvelocity={}\noctave={}\nsoundfont={}\nlast_file={}\nui_scale={}\nrecent={}\nshow_keys={}\nshow_scope={}\nbig_keys={}\nkey_rows={}\nhints={}\nshow_pads={}\npads={}\npads_track={}\nshow_channels={}\nroll_row_h={}\nvolume_lane={}\nshow_check={}\ndock_tab={}\ndock_open={}\nshow_ghosts={}\nshow_wheels={}\nbend_range={}\naudio_backend={}\ntutorials={}\n",
             output_id(self.output),
             self.midi_port,
+            if self.device_delay_off { "0" } else { "auto" },
             self.midi_in_port,
             self.midi_ch10_drums as u8,
             self.quant_div,
@@ -312,5 +320,10 @@ mod tests {
         assert_eq!((s.output, s.midi_port.as_str()), (engine::Output::Local, "DOREMiDi-FFA4 MIDI 1"));
         s.parse("output=loud\n");
         assert_eq!(s.output, engine::Output::Local);
+        assert!(!s.device_delay_off, "old files: the device is delayed in Both");
+        s.device_delay_off = true;
+        let mut back = Settings::defaults();
+        back.parse(&s.to_text());
+        assert!(back.device_delay_off);
     }
 }

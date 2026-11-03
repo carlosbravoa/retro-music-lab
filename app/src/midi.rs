@@ -1,6 +1,7 @@
 //! External MIDI output: a thread drains the engine's ring and writes to a
-//! midir port. Latency is the audio buffer plus the synth's own; no
-//! compensation yet (see SCOPE.md).
+//! midir port, each message when it is due ([`engine::MidiEvent`]): with the
+//! device and the speakers both playing, the engine stamps messages one audio
+//! buffer late so the two line up; with the device alone they go at once.
 //!
 //! MIDI input: midir calls back on its own thread; the bytes go into an rtrb
 //! ring ([`MidiInSink`]) that the UI thread drains every frame, and a wake
@@ -15,6 +16,32 @@
 //! app can refresh its lists and reopen the saved ports.
 
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+/// The next message of the output ring once it is due, waiting at most a
+/// millisecond for it (None: nothing due yet; call again).
+pub fn take_due(rx: &mut rtrb::Consumer<engine::MidiEvent>) -> Option<engine::MidiMsg> {
+    let Ok(due) = rx.peek().map(|e| e.due) else {
+        std::thread::sleep(Duration::from_millis(1));
+        return None;
+    };
+    let now = Instant::now();
+    if due > now {
+        std::thread::sleep((due - now).min(Duration::from_millis(1)));
+        if due > Instant::now() {
+            return None;
+        }
+    }
+    rx.pop().ok().map(|e| e.msg)
+}
+
+/// The bytes of a message as sent: program change and channel pressure have one data byte.
+pub fn msg_bytes(m: &engine::MidiMsg) -> &[u8] {
+    match m[0] & 0xF0 {
+        0xC0 | 0xD0 => &m[..2],
+        _ => &m[..],
+    }
+}
 
 /// Up to three bytes of one MIDI message and the number that are valid
 /// (SysEx is ignored).
@@ -56,7 +83,7 @@ impl MidiInSink {
 #[cfg(not(target_os = "android"))]
 mod imp {
     use anyhow::{Context, Result};
-    use engine::MidiMsg;
+    use engine::MidiEvent;
     use super::MidiInSink;
     use midir::{Ignore, MidiInput, MidiInputConnection, MidiInputPort, MidiOutput, MidiOutputConnection};
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -153,7 +180,7 @@ mod imp {
 
     impl MidiOut {
         /// Open the port whose name contains `name` and start the sender thread.
-        pub fn open(name: &str, rx: rtrb::Consumer<MidiMsg>) -> Result<MidiOut> {
+        pub fn open(name: &str, rx: rtrb::Consumer<MidiEvent>) -> Result<MidiOut> {
             let out = MidiOutput::new("chipsmith").context("midi output")?;
             let port = out
                 .ports()
@@ -170,14 +197,8 @@ mod imp {
                     let mut conn = conn;
                     let mut rx = rx;
                     while !stop2.load(Ordering::Relaxed) {
-                        let mut sent = false;
-                        while let Ok(m) = rx.pop() {
-                            let status = m[0] & 0xF0;
-                            let _ = if status == 0xC0 || status == 0xD0 { conn.send(&m[..2]) } else { conn.send(&m) };
-                            sent = true;
-                        }
-                        if !sent {
-                            std::thread::sleep(std::time::Duration::from_millis(1));
+                        if let Some(m) = super::take_due(&mut rx) {
+                            let _ = conn.send(super::msg_bytes(&m));
                         }
                     }
                     for ch in 0..16u8 {
@@ -209,7 +230,7 @@ mod imp {
 mod imp {
     use super::MidiInSink;
     use anyhow::{Context, Result};
-    use engine::MidiMsg;
+    use engine::MidiEvent;
     use std::ffi::CString;
     use std::os::raw::{c_char, c_int};
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -378,7 +399,7 @@ mod imp {
     impl MidiOut {
         /// Open the port whose name contains `name` and start the sender
         /// thread (messages sent before Java has the port are dropped).
-        pub fn open(name: &str, rx: rtrb::Consumer<MidiMsg>) -> Result<MidiOut> {
+        pub fn open(name: &str, rx: rtrb::Consumer<MidiEvent>) -> Result<MidiOut> {
             let full = list_ports().into_iter().find(|p| p.contains(name)).with_context(|| format!("no MIDI output port matching '{name}'"))?;
             let c = CString::new(full.as_str()).context("port name")?;
             if unsafe { chipsmith_platform_midi_open_out(c.as_ptr()) } == 0 {
@@ -391,18 +412,8 @@ mod imp {
                 .spawn(move || {
                     let mut rx = rx;
                     while !stop2.load(Ordering::Relaxed) {
-                        let mut sent = false;
-                        while let Ok(m) = rx.pop() {
-                            let status = m[0] & 0xF0;
-                            if status == 0xC0 || status == 0xD0 {
-                                send(&m[..2]);
-                            } else {
-                                send(&m);
-                            }
-                            sent = true;
-                        }
-                        if !sent {
-                            std::thread::sleep(std::time::Duration::from_millis(1));
+                        if let Some(m) = super::take_due(&mut rx) {
+                            send(super::msg_bytes(&m));
                         }
                     }
                     for ch in 0..16u8 {

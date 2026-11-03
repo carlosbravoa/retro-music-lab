@@ -13,4 +13,4 @@ pub mod theory;
 
 pub use document::{Document, EditSpan};
 pub use playable::{effective_mutes, gm_for_sound, track_gain, track_pan, Playable, Route, RouteKind};
-pub use sequencer::{create, AudioEngine, Command, Control, EngineHandle, MidiMsg, Output, Status};
+pub use sequencer::{create, AudioEngine, Command, Control, EngineHandle, MidiEvent, MidiMsg, Output, Status};

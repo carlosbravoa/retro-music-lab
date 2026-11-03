@@ -33,7 +33,11 @@ use std::sync::Arc;
 
 pub enum Command {
     /// Attach (or detach with None) the ring to the MIDI output thread.
-    SetMidiOut(Option<rtrb::Producer<MidiMsg>>),
+    SetMidiOut(Option<rtrb::Producer<MidiEvent>>),
+    /// How late the MIDI device plays in [`Output::Both`], in frames, so it
+    /// lines up with the speakers (None: one audio buffer, the default).
+    /// In [`Output::Midi`] the device is never delayed.
+    SetDeviceDelay(Option<u32>),
     /// Where sound goes: the speakers, the MIDI output, or both (see [`Output`]).
     SetOutput(Output),
     Play,
@@ -151,7 +155,7 @@ pub struct EngineHandle {
 pub enum Trash {
     Song(Arc<Playable>),
     Defs(Arc<chips::rack::DefMap>),
-    MidiOut(rtrb::Producer<MidiMsg>),
+    MidiOut(rtrb::Producer<MidiEvent>),
     Gm(Box<GmSynth>),
 }
 
@@ -544,10 +548,21 @@ impl Sequencer {
     }
 }
 
-/// All synths living on the audio thread.
 /// A 3-byte MIDI message for the external output thread.
 pub type MidiMsg = [u8; 3];
 
+/// A MIDI message and when the output thread should send it. The audio
+/// thread stamps it with the time its sample position will be heard: the
+/// block's start plus the frames rendered before it, plus the device delay
+/// in [`Output::Both`] (the speakers hear a block about one buffer after it
+/// is rendered, so without the delay the device would play a buffer early).
+#[derive(Debug, Clone, Copy)]
+pub struct MidiEvent {
+    pub msg: MidiMsg,
+    pub due: std::time::Instant,
+}
+
+/// All synths living on the audio thread.
 pub struct Synths {
     /// Boxed so the synth can arrive later through a command (the SoundFont
     /// loads on a thread) as a pointer move.
@@ -555,7 +570,7 @@ pub struct Synths {
     pub rack: Rack,
     pub chips: Vec<Box<dyn chips::ChipSynth>>,
     /// Ring to the MIDI output thread (None = no port open).
-    pub midi: Option<rtrb::Producer<MidiMsg>>,
+    pub midi: Option<rtrb::Producer<MidiEvent>>,
     /// Where notes go (see [`Output`]).
     pub output: Output,
     /// What the MIDI device was last sent per channel, so a song swap only
@@ -565,6 +580,15 @@ pub struct Synths {
     dev_cc: [[u8; 4]; 16],
     /// Channels the device got a note-on on since their last CC 123.
     dev_used: u16,
+    sample_rate: f64,
+    /// The audio buffer in frames (the automatic device delay).
+    buffer_frames: u32,
+    /// The device delay chosen in Setup (None: `buffer_frames`).
+    delay_override: Option<u32>,
+    /// When the block being rendered started, and the frames of it rendered
+    /// so far: a message's due time is `block_start + block_offset` (+ the delay).
+    block_start: std::time::Instant,
+    block_offset: u32,
 }
 
 /// CC 10 for a pan of -1..1.
@@ -573,8 +597,17 @@ fn pan_cc(pan: f32) -> u8 {
 }
 
 impl Synths {
-    fn new(gm: Option<Box<GmSynth>>, rack: Rack) -> Synths {
-        Synths { gm, rack, chips: Vec::new(), midi: None, output: Output::Local, dev_prog: [255; 16], dev_cc: [[255; 4]; 16], dev_used: 0 }
+    fn new(gm: Option<Box<GmSynth>>, rack: Rack, sample_rate: u32, buffer_frames: u32) -> Synths {
+        Synths { gm, rack, chips: Vec::new(), midi: None, output: Output::Local, dev_prog: [255; 16], dev_cc: [[255; 4]; 16], dev_used: 0, sample_rate: sample_rate.max(1) as f64, buffer_frames, delay_override: None, block_start: std::time::Instant::now(), block_offset: 0 }
+    }
+
+    /// Frames the device waits for in [`Output::Both`] (0 otherwise).
+    pub fn device_delay(&self) -> u32 {
+        if self.output == Output::Both {
+            self.delay_override.unwrap_or(self.buffer_frames)
+        } else {
+            0
+        }
     }
 
     /// The local synths play: the output is the speakers (or both), or the
@@ -713,8 +746,13 @@ impl Synths {
         }
     }
     fn midi_send(&mut self, msg: MidiMsg) {
+        if self.midi.is_none() {
+            return;
+        }
+        let frames = self.block_offset as u64 + self.device_delay() as u64;
+        let due = self.block_start + std::time::Duration::from_nanos((frames as f64 * 1e9 / self.sample_rate) as u64);
         if let Some(tx) = self.midi.as_mut() {
-            let _ = tx.push(msg);
+            let _ = tx.push(MidiEvent { msg, due });
         }
     }
 
@@ -746,6 +784,7 @@ impl Synths {
         for c in &mut self.chips {
             c.render_add(out);
         }
+        self.block_offset += (out.len() / 2) as u32;
     }
 }
 
@@ -801,6 +840,7 @@ impl AudioEngine {
                     self.synths.device_setup(&pl, true);
                 }
             }
+            Command::SetDeviceDelay(frames) => self.synths.delay_override = frames,
             Command::Seek(t) => self.seq.seek(t, &mut self.synths),
             Command::SetLoop(l) => self.seq.looping = l,
             Command::FreeRun(on) => self.seq.free_run = on,
@@ -978,6 +1018,8 @@ impl AudioEngine {
     /// Fill `out` (interleaved stereo f32). Call from the audio callback.
     pub fn render(&mut self, out: &mut [f32]) {
         let t0 = std::time::Instant::now();
+        self.synths.block_start = t0;
+        self.synths.block_offset = 0;
         while let Ok(cmd) = self.rx.pop() {
             self.handle(cmd);
         }
@@ -1037,7 +1079,7 @@ pub fn create(sample_rate: u32, buffer_frames: u32, gm: Option<GmSynth>) -> (Aud
     let status = Arc::new(Status { voices: std::sync::Mutex::new(Vec::with_capacity(rack.max_channels())), scope: std::sync::Mutex::new(Vec::with_capacity(SCOPE_LEN)), ..Default::default() });
     status.sample_rate.store(sample_rate, Ordering::Relaxed);
     status.buffer_frames.store(buffer_frames, Ordering::Relaxed);
-    let engine = AudioEngine { seq: Sequencer::new(sample_rate), synths: Synths::new(gm.map(Box::new), rack), rx, trash: trash_tx, status: status.clone(), gain: 0.8 };
+    let engine = AudioEngine { seq: Sequencer::new(sample_rate), synths: Synths::new(gm.map(Box::new), rack, sample_rate, buffer_frames), rx, trash: trash_tx, status: status.clone(), gain: 0.8 };
     (engine, EngineHandle { tx, trash: trash_rx, status })
 }
 
@@ -1183,7 +1225,7 @@ mod tests {
 
     /// An engine with a MIDI ring attached (no port: the test reads the
     /// ring the port's thread would drain), the output set and `song` loaded.
-    fn device_engine(song: score::Song, output: Output) -> (AudioEngine, EngineHandle, rtrb::Consumer<MidiMsg>) {
+    fn device_engine(song: score::Song, output: Output) -> (AudioEngine, EngineHandle, rtrb::Consumer<MidiEvent>) {
         let (mut eng, mut h) = create(48000, 256, None);
         let (tx, rx) = rtrb::RingBuffer::new(8192);
         h.send(Command::SetMidiOut(Some(tx)));
@@ -1194,7 +1236,11 @@ mod tests {
         (eng, h, rx)
     }
 
-    fn drain(rx: &mut rtrb::Consumer<MidiMsg>) -> Vec<MidiMsg> {
+    fn drain(rx: &mut rtrb::Consumer<MidiEvent>) -> Vec<MidiMsg> {
+        drain_timed(rx).into_iter().map(|e| e.msg).collect()
+    }
+
+    fn drain_timed(rx: &mut rtrb::Consumer<MidiEvent>) -> Vec<MidiEvent> {
         let mut v = Vec::new();
         while let Ok(m) = rx.pop() {
             v.push(m);
@@ -1267,6 +1313,47 @@ mod tests {
         h.send(Command::SetSong(Arc::new(Playable::new(Arc::new(song)))));
         run(&mut eng, 0.01);
         assert_eq!(drain(&mut rx), vec![[0xC0, 81, 0]]);
+    }
+
+    /// Due time of the first note-on a live key sends, as an offset from
+    /// the render call: (earliest, latest) it can be.
+    fn live_key_due(output: Output, delay: Option<u32>) -> (std::time::Duration, std::time::Duration) {
+        let (mut eng, mut h, mut rx) = device_engine(crate::presets::demo_song("nes"), output);
+        h.send(Command::SetDeviceDelay(delay));
+        drain(&mut rx);
+        h.send(Command::NoteOn { track: 0, key: 60, vel: 100 });
+        let mut buf = vec![0f32; 512];
+        let before = std::time::Instant::now();
+        eng.render(&mut buf);
+        let after = std::time::Instant::now();
+        let on = drain_timed(&mut rx).into_iter().find(|e| e.msg[0] & 0xF0 == 0x90).unwrap();
+        (on.due.saturating_duration_since(after), on.due.saturating_duration_since(before))
+    }
+
+    #[test]
+    fn both_delays_the_device_by_one_buffer_and_midi_does_not() {
+        let buffer = std::time::Duration::from_secs_f64(256.0 / 48000.0);
+        let (lo, hi) = live_key_due(Output::Midi, None);
+        assert!(lo.is_zero() && hi < buffer / 2, "Midi: at once ({lo:?}..{hi:?})");
+        let (lo, hi) = live_key_due(Output::Both, None);
+        assert!(hi >= buffer && lo <= buffer, "Both: one buffer later ({lo:?}..{hi:?})");
+        let (_, hi) = live_key_due(Output::Both, Some(0));
+        assert!(hi < buffer / 2, "Both with the delay off: at once ({hi:?})");
+    }
+
+    #[test]
+    fn notes_inside_a_block_are_due_at_their_frame() {
+        // a note at beat 2 lands mid-block: its due time is that block's
+        // start plus the frames before it, not the block's start
+        let text = "# SCORE v2\ntempo: 120 bpm\n## INSTRUMENT 0 \"sq\" chip=nes voice=pulse\n## TRACK 0 \"L\" channel=0 program=80 instrument=0\n001:01.00 C4 1 v100\n001:02.00 D4 1 v100\n";
+        let (mut eng, mut h, mut rx) = device_engine(score::parse_score(text).unwrap(), Output::Midi);
+        h.send(Command::Play);
+        let mut buf = vec![0f32; 2 * 48000];
+        eng.render(&mut buf);
+        let ons: Vec<MidiEvent> = drain_timed(&mut rx).into_iter().filter(|e| e.msg[0] & 0xF0 == 0x90).collect();
+        assert_eq!(ons.len(), 2);
+        let gap = ons[1].due.duration_since(ons[0].due).as_secs_f64();
+        assert!((gap - 0.5).abs() < 0.001, "a beat at 120 bpm apart: {gap}");
     }
 
     #[test]

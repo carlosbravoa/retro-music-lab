@@ -1421,6 +1421,24 @@ impl App {
                         choose = Some((if both { Output::Both } else { Output::Midi }, p.clone()));
                     }
                 });
+                if both {
+                    let off = self.settings.device_delay_off;
+                    let mut set = None;
+                    ui.horizontal(|ui| {
+                        ui.add_space(16.0);
+                        ui.label("Device delay");
+                        let auto = format!("auto ({:.0} ms)", self.buffer_ms());
+                        if ui.add(egui::Button::selectable(!off, auto).min_size(Vec2::new(0.0, h))).on_hover_text("The device waits one audio buffer so it lines up with the speakers").clicked() {
+                            set = Some(false);
+                        }
+                        if ui.add(egui::Button::selectable(off, "0 ms").min_size(Vec2::new(0.0, h))).on_hover_text("The device plays at once, a buffer ahead of the speakers").clicked() {
+                            set = Some(true);
+                        }
+                    });
+                    if let Some(v) = set {
+                        self.set_device_delay_off(v);
+                    }
+                }
             }
         }
         ui.horizontal(|ui| {
