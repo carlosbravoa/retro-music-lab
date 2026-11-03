@@ -197,9 +197,9 @@ pub fn check(song: &Song) -> Report {
         seen_ids.push(inst.id);
         let label = format!("instrument {} \"{}\"", inst.id, inst.name);
         if inst.get("midi") == Some("out") {
-            // a MIDI-out sound has no synth here: it plays on the hardware
-            // behind Song tab > Output (silent when no port is open)
-            r.push(Level::Info, format!("{label}: plays through the MIDI output port, silent without one"));
+            // a MIDI-out sound names a channel and program on the MIDI
+            // device; with the speakers as the output the SoundFont plays it
+            r.push(Level::Info, format!("{label}: plays on its MIDI channel on the MIDI device when that is the sound output (Setup tab), on the SoundFont otherwise"));
             continue;
         }
         match (inst.chip(), inst.is_sf2()) {

@@ -208,9 +208,22 @@ pub struct App {
     pub rescale: bool,
     pub midi_out: Option<midi::MidiOut>,
     pub midi_ports: Vec<String>,
-    /// A chosen MIDI output that is not open (Android: unplugged, or not yet
-    /// plugged in at startup): reopened when it shows up, kept in the settings.
+    /// A chosen MIDI output that is not open (unplugged, or not yet plugged
+    /// in at startup): reopened when it shows up; sound plays here meanwhile.
     pub midi_out_wanted: Option<String>,
+    /// Where sound goes (Setup tab > Output): the speakers, the MIDI device
+    /// `midi_port_choice`, or both. See [`App::set_output`].
+    pub output: engine::Output,
+    /// The MIDI device last chosen as the output (kept while the output is
+    /// the speakers, saved as `midi_port`).
+    pub midi_port_choice: String,
+    /// `--midi-out` chose the output for this run only: not saved.
+    pub output_from_cli: bool,
+    /// The real app (not a test): rescan the MIDI outputs every couple of
+    /// seconds on the desktop while a device is the output, to notice it
+    /// being unplugged or plugged back in.
+    pub midi_hotplug: bool,
+    midi_rescan_at: Instant,
     /// The platform can do MIDI at all (false on an Android device without the feature).
     pub midi_available: bool,
     /// Open MIDI inputs: the virtual "Chipsmith in" port and the chosen device(s).
@@ -231,7 +244,6 @@ pub struct App {
     pub midi_ch10_drums: bool,
     /// CHIPSMITH_MIDI_LOG is set: print every MIDI message to stderr.
     pub midi_log: bool,
-    pub gm_to_midi: bool,
     /// Last event message; read it, but write it with [`App::set_status`].
     pub status_line: String,
     /// When `status_line` was last set; after a while the context hint shows instead.
@@ -312,6 +324,11 @@ impl App {
             midi_out: None,
             midi_ports: Vec::new(),
             midi_out_wanted: None,
+            output: engine::Output::Local,
+            midi_port_choice: String::new(),
+            output_from_cli: false,
+            midi_hotplug: false,
+            midi_rescan_at: Instant::now(),
             midi_available: true,
             midi_in: Vec::new(),
             midi_in_sink: None,
@@ -323,7 +340,6 @@ impl App {
             midi_in_activity: None,
             midi_ch10_drums: true,
             midi_log: std::env::var_os("CHIPSMITH_MIDI_LOG").is_some(),
-            gm_to_midi: false,
             status_line: if platform::touch_first() { "New or Demo to start, or open a .score/.mid. Tap the piano to play, ● records.".into() } else { "New or Demo to start, or open a .score/.mid. Space plays, Z-/ and Q-] play notes, Ctrl+R records.".into() },
             status_set_at: Instant::now(),
             sf2_name,
@@ -376,8 +392,9 @@ impl App {
         if s.roll_row_h > 0.0 {
             self.roll.row_h = s.roll_row_h.clamp(roll::ROW_H_MIN, roll::ROW_H_MAX);
         }
-        if !s.midi_port.is_empty() {
-            self.open_midi_port(&s.midi_port);
+        self.midi_port_choice = s.midi_port.clone();
+        if s.output != engine::Output::Local && !s.midi_port.is_empty() {
+            self.set_output(s.output, &s.midi_port);
         }
         if !s.midi_in_port.is_empty() && s.midi_in_port != "none" {
             self.open_midi_in(&s.midi_in_port);
@@ -400,7 +417,10 @@ impl App {
         self.settings.metronome = self.metronome;
         self.settings.velocity = self.keymap.velocity;
         self.settings.octave = self.keymap.octave;
-        self.settings.midi_port = self.midi_out.as_ref().map(|m| m.name.clone()).or_else(|| self.midi_out_wanted.clone()).unwrap_or_default();
+        if !self.output_from_cli {
+            self.settings.output = self.output;
+            self.settings.midi_port = self.midi_port_choice.clone();
+        }
         self.settings.midi_in_port = self.midi_in_choice.clone();
         self.settings.midi_ch10_drums = self.midi_ch10_drums;
         self.settings.show_pads = self.uist.show_pads;
@@ -428,21 +448,29 @@ impl App {
         self.settings.save();
     }
 
-    pub fn open_midi_port(&mut self, name: &str) {
+    /// Open the MIDI output whose name contains `name` (closing the open
+    /// one). When it is not there it becomes the wanted port, reopened when
+    /// it shows up. Only the output choice calls this ([`App::set_output`]).
+    fn open_midi_port(&mut self, name: &str) -> bool {
         self.close_midi_port();
+        // tests never open a real port (a hardware synth may be behind it):
+        // there the port is always "not found"
+        if cfg!(test) {
+            self.midi_out_wanted = Some(name.to_string());
+            return false;
+        }
         let (tx, rx) = rtrb::RingBuffer::new(4096);
         match midi::MidiOut::open(name, rx) {
             Ok(m) => {
-                self.set_status(format!("MIDI out: {}", m.name));
                 self.midi_out = Some(m);
                 self.handle.send(Command::SetMidiOut(Some(tx)));
+                true
             }
             Err(e) => {
-                self.set_status(format!("MIDI out: {e}"));
+                eprintln!("MIDI out: {e}");
                 // a USB device may be plugged in later: keep looking for it
-                if platform::ANDROID {
-                    self.midi_out_wanted = Some(name.to_string());
-                }
+                self.midi_out_wanted = Some(name.to_string());
+                false
             }
         }
     }
@@ -452,6 +480,71 @@ impl App {
         if self.midi_out.is_some() {
             self.handle.send(Command::SetMidiOut(None));
             self.midi_out = None;
+        }
+    }
+
+    /// Choose where sound goes: the speakers (`port` is then ignored and
+    /// the device closed), or the MIDI device `port` alone or with the
+    /// speakers. A device that is not there plays here until it shows up.
+    pub fn set_output(&mut self, output: engine::Output, port: &str) {
+        if output == engine::Output::Local || port.is_empty() {
+            self.close_midi_port();
+            self.output = engine::Output::Local;
+        } else {
+            self.midi_port_choice = port.to_string();
+            let open = self.midi_out.as_ref().is_some_and(|m| m.name == port || m.name.contains(port));
+            if !open {
+                self.open_midi_port(port);
+            }
+            self.output = output;
+        }
+        self.handle.send(Command::SetOutput(self.output));
+        self.set_status(self.output_text());
+    }
+
+    /// The device the output names, when the output includes one.
+    pub fn output_device(&self) -> Option<String> {
+        if self.output == engine::Output::Local {
+            return None;
+        }
+        self.midi_out.as_ref().map(|m| m.name.clone()).or_else(|| self.midi_out_wanted.clone()).or_else(|| Some(self.midi_port_choice.clone()))
+    }
+
+    /// Where sound goes, for the status line and the Setup tab.
+    pub fn output_text(&self) -> String {
+        match (self.output, &self.midi_out) {
+            (engine::Output::Local, _) => "Sound output: speakers".into(),
+            (engine::Output::Both, Some(m)) => format!("Sound output: {} and the speakers", m.name),
+            (_, Some(m)) => format!("Sound output: {}", m.name),
+            (_, None) => format!("Sound output: {} (not found), playing here", self.output_device().unwrap_or_default()),
+        }
+    }
+
+    /// Desktop hot-plug for the output device, every two seconds while one
+    /// is chosen (one port listing, cheap): an open port that left the list
+    /// was unplugged, so sound plays here; a wanted one that is back reopens.
+    fn rescan_midi_out(&mut self) {
+        if !self.midi_hotplug || platform::ANDROID || self.output == engine::Output::Local || self.midi_rescan_at.elapsed() < std::time::Duration::from_secs(2) {
+            return;
+        }
+        self.midi_rescan_at = Instant::now();
+        let ports = midi::list_ports();
+        if let Some(name) = self.midi_out.as_ref().map(|m| m.name.clone()) {
+            if !ports.contains(&name) {
+                self.handle.send(Command::SetMidiOut(None));
+                self.midi_out = None;
+                self.midi_out_wanted = Some(self.midi_port_choice.clone());
+                self.midi_ports = ports;
+                self.set_status(self.output_text());
+            }
+        } else if let Some(want) = self.midi_out_wanted.clone() {
+            if ports.iter().any(|p| p.contains(&want)) {
+                self.midi_ports = ports;
+                if self.open_midi_port(&want) {
+                    self.handle.send(Command::SetOutput(self.output));
+                    self.set_status(self.output_text());
+                }
+            }
         }
     }
 
@@ -508,6 +601,7 @@ impl App {
     /// came or went, refresh both port lists and reopen the chosen ports that
     /// are not open; apply the asynchronous open results and unplugs.
     pub fn poll_midi_devices(&mut self) {
+        self.rescan_midi_out();
         for (input, name, open) in midi::take_state_events() {
             self.midi_device_state(input, &name, open);
         }
@@ -523,7 +617,7 @@ impl App {
             // played, so listen to every input until the user picks one
             self.open_midi_in("all");
             if self.midi_in.iter().any(|m| !m.is_virtual) {
-                self.set_status("MIDI in connected automatically (Song > Input to change)");
+                self.set_status("MIDI in connected automatically (Setup > Input to change)");
             }
         } else if choice == "all" {
             // reopen so the new set of devices is the one listening
@@ -537,8 +631,8 @@ impl App {
         }
         if self.midi_out.is_none() {
             if let Some(want) = self.midi_out_wanted.clone() {
-                if self.midi_ports.iter().any(|p| p.contains(&want)) {
-                    self.open_midi_port(&want);
+                if self.midi_ports.iter().any(|p| p.contains(&want)) && self.open_midi_port(&want) {
+                    self.set_status(self.output_text());
                 }
             }
         }
@@ -562,6 +656,7 @@ impl App {
             self.handle.send(Command::SetMidiOut(None));
             self.midi_out = None;
             self.midi_out_wanted = Some(name.to_string());
+            self.set_status(self.output_text());
         }
     }
 
@@ -1339,9 +1434,6 @@ impl App {
         let pos = self.handle.status.position();
         let src = self.play_pos();
         let recording_live = self.recording && self.handle.status.is_playing() && self.handle.status.countin.load(Ordering::Relaxed) == 0;
-        if self.midi_out.is_none() && self.doc.song().tracks.get(ti).and_then(|t| self.doc.song().instrument_for_track(t)).is_some_and(|i| i.get("midi") == Some("out")) && !self.status_line.starts_with("Silent:") {
-            self.set_status("Silent: this track plays through MIDI out and no port is open (Song tab > Output)");
-        }
         for &p in &pitches {
             self.handle.send(Command::NoteOn { track, key: p, vel });
             if recording_live {
@@ -1974,19 +2066,18 @@ struct Cli {
     no_mcp: bool,
     midi_out: Option<String>,
     midi_in: Option<String>,
-    midi_all: bool,
     scale: Option<f32>,
     size: (u32, u32),
     check: bool,
     save: Option<PathBuf>,
     tutorial: Option<String>,
     /// `--picker CAT`: open the sound picker on the selected track at that
-    /// category (screenshots of it; song|gm|chips|samples|presets|advanced).
+    /// category (screenshots of it; song|gm|chips|samples|presets).
     picker: Option<String>,
 }
 
 fn parse_cli() -> Result<Cli> {
-    let mut cli = Cli { path: None, render: None, nsf: None, seconds: None, screenshot: None, frames: 30, frames_set: false, play: false, demo: None, grid: false, pads: false, no_mcp: false, midi_out: None, midi_in: None, midi_all: false, scale: None, size: (1280, 760), check: false, save: None, tutorial: None, picker: None };
+    let mut cli = Cli { path: None, render: None, nsf: None, seconds: None, screenshot: None, frames: 30, frames_set: false, play: false, demo: None, grid: false, pads: false, no_mcp: false, midi_out: None, midi_in: None, scale: None, size: (1280, 760), check: false, save: None, tutorial: None, picker: None };
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -2001,12 +2092,14 @@ fn parse_cli() -> Result<Cli> {
             "--play" => cli.play = true,
             "--check" => cli.check = true,
             "--tutorial" => cli.tutorial = Some(args.next().context("--tutorial needs an id: first-beat|melody|accompany|sound|arrange")?),
-            "--picker" => cli.picker = Some(args.next().context("--picker needs a category: song|gm|chips|samples|presets|advanced")?),
+            "--picker" => cli.picker = Some(args.next().context("--picker needs a category: song|gm|chips|samples|presets")?),
             "--save" => cli.save = Some(PathBuf::from(args.next().context("--save needs a .score path")?)),
             "--grid" => cli.grid = true,
             "--pads" => cli.pads = true,
             "--no-mcp" => cli.no_mcp = true,
-            "--midi-all" => cli.midi_all = true,
+            // before the Setup tab: also send General MIDI tracks to the
+            // port; every track goes there now, so it is a no-op kept for scripts
+            "--midi-all" => eprintln!("--midi-all is no longer needed: with --midi-out every track goes to the device"),
             "--scale" => cli.scale = Some(args.next().context("--scale needs a number")?.parse()?),
             "--size" => {
                 let v = args.next().context("--size needs WxH, e.g. 1920x1080")?;
@@ -2017,7 +2110,7 @@ fn parse_cli() -> Result<Cli> {
             "--midi-in" => cli.midi_in = Some(args.next().context("--midi-in needs a port name substring or all")?),
             "--demo" => cli.demo = Some(args.next().context("--demo needs a chip: nes|gameboy|c64|atari|gm")?),
             "-h" | "--help" => {
-                println!("chipsmith [song.score|song.mid] [--demo nes|gameboy|c64|atari|gm] [--play] [--check] [--save out.score] [--render out.wav [--seconds N]] [--nsf out.nsf] [--grid] [--pads] [--tutorial id] [--picker song|gm|chips|samples|presets|advanced] [--no-mcp] [--midi-out name] [--midi-in name|all] [--scale N] [--size WxH (UI points)] [--screenshot out.ppm [--frames N]]");
+                println!("chipsmith [song.score|song.mid] [--demo nes|gameboy|c64|atari|gm] [--play] [--check] [--save out.score] [--render out.wav [--seconds N]] [--nsf out.nsf] [--grid] [--pads] [--tutorial id] [--picker song|gm|chips|samples|presets] [--no-mcp] [--midi-out name (every track to that MIDI device, this run only)] [--midi-in name|all] [--scale N] [--size WxH (UI points)] [--screenshot out.ppm [--frames N]]");
                 std::process::exit(0);
             }
             other if !other.starts_with('-') => cli.path = Some(PathBuf::from(other)),
@@ -2218,8 +2311,10 @@ pub fn run() -> Result<()> {
     let midi_wake = UiWaker::new(&sdl);
     app.init_midi_in(Box::new(move || if let Some(w) = &midi_wake { w.wake() }), !platform::ANDROID);
     app.apply_settings();
+    app.midi_hotplug = true;
     if let Some(p) = &cli.midi_out {
-        app.open_midi_port(p);
+        app.set_output(engine::Output::Midi, p);
+        app.output_from_cli = true;
     }
     if let Some(p) = &cli.midi_in {
         app.open_midi_in(p);
@@ -2230,12 +2325,8 @@ pub fn run() -> Result<()> {
     if platform::ANDROID && app.midi_in_choice.is_empty() && !app.midi_in_ports.is_empty() {
         app.open_midi_in("all");
         if app.midi_in.iter().any(|m| !m.is_virtual) {
-            app.set_status("MIDI in connected automatically (Song > Input to change)");
+            app.set_status("MIDI in connected automatically (Setup > Input to change)");
         }
-    }
-    if cli.midi_all {
-        app.gm_to_midi = true;
-        app.handle.send(Command::SetGmToMidi(true));
     }
     app.push_song();
     if let Some(p) = arg_path {
@@ -2637,8 +2728,9 @@ mod tests {
     }
 
     /// An unplugged output keeps its name as the wanted port (saved in the
-    /// settings, shown as not found); choosing "none" forgets it. A state event
-    /// for a device that is not open only touches the status line.
+    /// settings, shown as not found); the speakers forget nothing but close
+    /// it. A state event for a device that is not open only touches the
+    /// status line. (Tests never open a port: here every port is missing.)
     #[test]
     fn unplugged_midi_out_stays_chosen() {
         let (_eng, handle) = engine::create(48000, 256, None);
@@ -2646,15 +2738,50 @@ mod tests {
         app.midi_device_state(false, "DOREMiDi MIDI-USB", false);
         assert!(app.midi_out_wanted.is_none());
         assert_eq!(app.status_line, "MIDI out closed: DOREMiDi MIDI-USB");
-        app.midi_out_wanted = Some("DOREMiDi MIDI-USB".into());
+        app.set_output(engine::Output::Midi, "DOREMiDi MIDI-USB");
+        assert_eq!(app.midi_out_wanted.as_deref(), Some("DOREMiDi MIDI-USB"));
+        assert_eq!(app.status_line, "Sound output: DOREMiDi MIDI-USB (not found), playing here");
+        assert_eq!(app.output_device().as_deref(), Some("DOREMiDi MIDI-USB"));
         app.snapshot_settings();
-        assert_eq!(app.settings.midi_port, "DOREMiDi MIDI-USB");
-        app.close_midi_port();
+        assert_eq!((app.settings.output, app.settings.midi_port.as_str()), (engine::Output::Midi, "DOREMiDi MIDI-USB"));
+        app.set_output(engine::Output::Local, "");
+        assert_eq!(app.status_line, "Sound output: speakers");
+        assert!(app.midi_out_wanted.is_none() && app.output_device().is_none());
         app.snapshot_settings();
-        assert!(app.settings.midi_port.is_empty());
-        // desktop: no hot-plug events, polling is a no-op
+        assert_eq!((app.settings.output, app.settings.midi_port.as_str()), (engine::Output::Local, "DOREMiDi MIDI-USB"), "the port is remembered");
+        // desktop: no hot-plug events and no rescans in tests, polling is a no-op
         app.poll_midi_devices();
-        assert_eq!(app.status_line, "MIDI out closed: DOREMiDi MIDI-USB");
+        assert_eq!(app.status_line, "Sound output: speakers");
+        // --midi-out is for the run: the saved choice stays
+        app.set_output(engine::Output::Midi, "Other synth");
+        app.output_from_cli = true;
+        app.snapshot_settings();
+        assert_eq!((app.settings.output, app.settings.midi_port.as_str()), (engine::Output::Local, "DOREMiDi MIDI-USB"));
+    }
+
+    /// With a MIDI device as the output, a key played on the on-screen
+    /// piano or the computer keyboard goes to the selected track's channel,
+    /// a chip track included. The device is the ring its port would drain.
+    #[test]
+    fn live_keys_go_to_the_selected_tracks_channel_on_the_device() {
+        let (mut eng, handle) = engine::create(48000, 256, None);
+        let mut app = App::new(handle, "none".into());
+        app.load_song(engine::presets::demo_song("nes"), None, String::new());
+        let (tx, mut rx) = rtrb::RingBuffer::new(4096);
+        app.handle.send(Command::SetMidiOut(Some(tx)));
+        app.handle.send(Command::SetOutput(engine::Output::Midi));
+        let mut buf = vec![0f32; 512];
+        eng.render(&mut buf);
+        while rx.pop().is_ok() {}
+        app.selected = Some(1);
+        app.press(HeldKey::Key(Scancode::Z), vec![48]);
+        app.release(HeldKey::Key(Scancode::Z));
+        eng.render(&mut buf);
+        let mut got = Vec::new();
+        while let Ok(m) = rx.pop() {
+            got.push(m);
+        }
+        assert_eq!(got, vec![[0x91, 48, 100], [0x81, 48, 0]], "the bass track's channel 2");
     }
 
     /// A note-on pushed into the MIDI input ring plays when the frame polls it.

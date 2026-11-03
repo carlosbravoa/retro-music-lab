@@ -123,6 +123,11 @@ fn the_audio_callback_never_allocates_or_frees() {
     // the swap: the same song a tone higher with an extra chord, so units are
     // re-used and others added
     let second = playable(&SONG.replace("001:01.00 C3 4 v100", "001:01.00 D3 4 v100\n001:01.00 F3 4 v100\n001:01.00 A3 4 v100\n001:01.00 C4 4 v100\n001:01.00 E4 4 v100"), &smp);
+    // a MIDI device as an output as well (the ring a port's thread would
+    // drain; no port is opened): every track is mirrored to it
+    let (midi_tx, mut midi_rx) = rtrb::RingBuffer::new(65536);
+    h.send(Command::SetMidiOut(Some(midi_tx)));
+    h.send(Command::SetOutput(engine::Output::Both));
     h.send(Command::SetSong(first.clone()));
     h.send(Command::SetMetronome(true));
     h.send(Command::SetLoop(Some((0, score::PPQ as score::Tick * 4))));
@@ -152,6 +157,8 @@ fn the_audio_callback_never_allocates_or_frees() {
                 h.send(Command::SetBendRange(7));
             }
             100 => h.send(Command::SetSong(second.clone())),
+            120 => h.send(Command::SetOutput(engine::Output::Midi)),
+            170 => h.send(Command::SetOutput(engine::Output::Both)),
             150 => {
                 h.send(Command::Seek(0));
                 h.send(Command::Panic);
@@ -164,6 +171,11 @@ fn the_audio_callback_never_allocates_or_frees() {
         ON.with(|c| c.set(false));
     }
     let (allocs, frees) = (ALLOCS.load(Ordering::Relaxed), FREES.load(Ordering::Relaxed));
+    let mut sent = 0;
+    while midi_rx.pop().is_ok() {
+        sent += 1;
+    }
+    assert!(sent > 50, "the device got the song ({sent} messages)");
     assert!(buf.iter().all(|s| s.is_finite()));
     assert!(h.status.chip_units[0].load(Ordering::Relaxed) >= 2, "the wide chord should have needed a second NES");
     // what the callback hands back is freed here, on the control thread

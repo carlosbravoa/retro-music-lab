@@ -562,5 +562,9 @@ fn midi_editor(ui: &mut egui::Ui, app: &mut App, inst: &Instrument) {
             app.set_inst_param(id, "bank", (bank != 0).then(|| bank.to_string()));
         }
     });
-    ui.label(egui::RichText::new(format!("Goes to the MIDI output port ({}).", app.midi_out.as_ref().map(|m| m.name.clone()).unwrap_or_else(|| "none open".into()))).small().color(TEXT_DIM));
+    let to = match app.output_device() {
+        Some(d) => format!("Plays on this channel and program on {d} (Setup tab > Output)."),
+        None => "Plays on the SoundFont while the sound output is the speakers; on a MIDI device (Setup tab > Output) it keeps this channel and program.".into(),
+    };
+    ui.label(egui::RichText::new(to).small().color(TEXT_DIM));
 }

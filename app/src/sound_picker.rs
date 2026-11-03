@@ -1,8 +1,10 @@
 //! The sound picker: one modal for choosing a track's sound, whatever its
 //! kind. A search box filters every list; categories on the left (this
 //! song's sounds, General MIDI by family, chip presets, samples, the user's
-//! presets, MIDI out); a bottom bar with the chosen sound, Audition, Use and
-//! Cancel.
+//! presets); a bottom bar with the chosen sound, Audition, Use and
+//! Cancel. A MIDI device is not a sound here: it is the app's output
+//! (Setup tab), and every track plays on it when chosen; songs that have a
+//! `midi=out` sound keep it (This song lists it).
 //!
 //! Audition plays a short phrase on the track with the chosen sound
 //! already in place: the picker sends the engine a preview of the song
@@ -13,7 +15,7 @@
 //! The pure parts ([`rows`], [`filter`], [`apply`], [`is_current`]) take
 //! a song and are tested without a window.
 
-use crate::theme::{ACCENT, TEXT, TEXT_DIM, WARN};
+use crate::theme::{ACCENT, TEXT, TEXT_DIM};
 use crate::App;
 use egui::{RichText, Vec2};
 use score::{Attrs, Instrument, Song};
@@ -27,11 +29,10 @@ pub enum Category {
     Chips,
     Samples,
     Presets,
-    Advanced,
 }
 
 impl Category {
-    pub const ALL: [Category; 6] = [Category::Song, Category::Gm, Category::Chips, Category::Samples, Category::Presets, Category::Advanced];
+    pub const ALL: [Category; 5] = [Category::Song, Category::Gm, Category::Chips, Category::Samples, Category::Presets];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -40,12 +41,11 @@ impl Category {
             Category::Chips => "Chips",
             Category::Samples => "Samples",
             Category::Presets => "My presets",
-            Category::Advanced => "Advanced",
         }
     }
 
     /// The category a `--picker` argument names (`song`, `gm`, `chips`,
-    /// `samples`, `presets`, `advanced`).
+    /// `samples`, `presets`).
     pub fn from_id(id: &str) -> Option<Category> {
         Some(match id {
             "song" => Category::Song,
@@ -53,7 +53,6 @@ impl Category {
             "chips" => Category::Chips,
             "samples" => Category::Samples,
             "presets" => Category::Presets,
-            "advanced" => Category::Advanced,
             _ => return None,
         })
     }
@@ -74,8 +73,6 @@ pub enum Choice {
     SampleFile,
     /// A new NES DMC instrument, then the file dialog for its sample.
     DmcSample,
-    /// A new MIDI-out instrument on the track's channel and program.
-    MidiOut,
 }
 
 impl Choice {
@@ -127,7 +124,7 @@ fn owned(params: &[(&str, &str)]) -> Attrs {
 }
 
 /// Every row the picker offers for track `ti`, in category order.
-pub fn rows(song: &Song, ti: usize, presets: &[(String, Attrs)], port_open: bool) -> Vec<Row> {
+pub fn rows(song: &Song, ti: usize, presets: &[(String, Attrs)]) -> Vec<Row> {
     let mut out = Vec::new();
     let row = |cat, group: &str, label: String, detail: String, choice| Row { cat, group: group.to_string(), label, detail, choice };
     for ins in &song.instruments {
@@ -155,8 +152,6 @@ pub fn rows(song: &Song, ti: usize, presets: &[(String, Attrs)], port_open: bool
     for (name, params) in presets {
         out.push(row(Category::Presets, "", name.clone(), tag_of_params(params).to_string(), Choice::New { name: name.clone(), params: params.clone() }));
     }
-    let port = if port_open { "port open".to_string() } else { "no port: silent".to_string() };
-    out.push(row(Category::Advanced, "", "MIDI out (hardware synth)".into(), port, Choice::MidiOut));
     out
 }
 
@@ -180,7 +175,6 @@ pub fn sound_name(song: &Song, choice: &Choice) -> String {
         Choice::New { name, .. } => name.clone(),
         Choice::SampleFile => "WAV file".into(),
         Choice::DmcSample => "NES DMC sample".into(),
-        Choice::MidiOut => "MIDI out".into(),
     }
 }
 
@@ -202,7 +196,6 @@ pub fn is_current(song: &Song, ti: usize, choice: &Choice) -> bool {
             _ => false,
         },
         Choice::New { params, .. } => ins.map(|i| &i.params == params).unwrap_or(false),
-        Choice::MidiOut => ins.map(|i| i.get("midi").is_some()).unwrap_or(false),
         Choice::SampleFile | Choice::DmcSample => false,
     }
 }
@@ -278,18 +271,8 @@ pub fn apply(song: &mut Song, ti: usize, choice: &Choice) {
         Choice::GmDrums => apply_gm(song, ti, None),
         Choice::New { name, params } => add_instrument(song, ti, name.clone(), params.clone()),
         Choice::DmcSample => add_instrument(song, ti, "DMC sample".into(), owned(&[("chip", "nes"), ("voice", "dpcm")])),
-        Choice::MidiOut => {
-            let tr = &song.tracks[ti];
-            let params = vec![("midi".into(), "out".into()), ("channel".into(), tr.channel.to_string()), ("program".into(), tr.program.to_string())];
-            add_instrument(song, ti, "MIDI out".into(), params);
-        }
         Choice::SampleFile => {}
     }
-}
-
-/// Use needs a yes first: MIDI out with no port open would be silent.
-pub fn needs_confirm(choice: &Choice, port_open: bool) -> bool {
-    matches!(choice, Choice::MidiOut) && !port_open
 }
 
 /// Four notes that show a sound off: a rising arpeggio from C4, or kick,
@@ -320,8 +303,6 @@ struct Phrase {
 pub enum UseOutcome {
     /// The sound is on the track (or the file dialog is open for it); the picker closed.
     Applied,
-    /// The choice needs a yes first (MIDI out without a port); the picker stays.
-    Confirm,
     /// Nothing chosen, or the track already plays it.
     Nothing,
 }
@@ -333,8 +314,6 @@ pub struct PickerState {
     pub cat: Category,
     pub search: String,
     pub chosen: Option<Choice>,
-    /// Use was pressed on a choice that needs a yes ([`needs_confirm`]).
-    pub confirm_silent: bool,
     presets: Vec<(String, Attrs)>,
     /// A preview song is in the engine; the document's goes back on close.
     previewing: bool,
@@ -356,15 +335,12 @@ impl App {
         self.selected = Some(ti);
         self.grid.col = ti;
         self.roll.selection.clear();
-        self.picker = Some(PickerState { track: ti, cat, search: String::new(), chosen: None, confirm_silent: false, presets: crate::library::list_presets(), previewing: false, phrase: None, first_frame: true });
+        self.picker = Some(PickerState { track: ti, cat, search: String::new(), chosen: None, presets: crate::library::list_presets(), previewing: false, phrase: None, first_frame: true });
     }
 
     /// Choose a row (tap or click); with `audition`, play it at once.
     pub fn picker_choose(&mut self, choice: Choice, audition: bool) {
         let Some(st) = self.picker.as_mut() else { return };
-        if st.chosen.as_ref() != Some(&choice) {
-            st.confirm_silent = false;
-        }
         st.chosen = Some(choice);
         if audition {
             self.picker_audition();
@@ -386,13 +362,8 @@ impl App {
 
     /// Use the chosen sound: one undo step, then the picker closes.
     pub fn picker_use(&mut self) -> UseOutcome {
-        let port_open = self.midi_out.is_some();
         let Some(st) = self.picker.as_mut() else { return UseOutcome::Nothing };
         let Some(choice) = st.chosen.clone() else { return UseOutcome::Nothing };
-        if needs_confirm(&choice, port_open) && !st.confirm_silent {
-            st.confirm_silent = true;
-            return UseOutcome::Confirm;
-        }
         let ti = st.track;
         self.picker_close();
         if ti >= self.doc.song().tracks.len() {
@@ -415,7 +386,6 @@ impl App {
                 let id = self.doc.song().tracks[ti].instrument;
                 self.sample_dialog(crate::samples_ui::SampleTarget { inst: id, key: None, track: None });
             }
-            Choice::MidiOut if !port_open => self.set_status("This track now plays through MIDI out: open a port in Song tab > Output, or it stays silent"),
             _ => self.set_status(format!("{track} now plays {name}")),
         }
         UseOutcome::Applied
@@ -469,7 +439,6 @@ impl App {
         let screen = ctx.content_rect().size();
         let size = if touch { screen * 0.8 } else { Vec2::new(520.0, 600.0).min(screen - Vec2::splat(32.0)) };
         let row_h = if touch { 36.0 } else { 24.0 };
-        let port_open = self.midi_out.is_some();
 
         enum Act {
             Cat(Category),
@@ -483,9 +452,9 @@ impl App {
         let mut acts: Vec<Act> = Vec::new();
         let st = self.picker.as_mut().expect("picker open");
         let song = self.doc.song();
-        let all = rows(song, ti, &st.presets, port_open);
+        let all = rows(song, ti, &st.presets);
         let mut search = st.search.clone();
-        let (cat, chosen, confirm, first) = (st.cat, st.chosen.clone(), st.confirm_silent, st.first_frame);
+        let (cat, chosen, first) = (st.cat, st.chosen.clone(), st.first_frame);
         st.first_frame = false;
 
         let frame = egui::Frame::window(&ctx.style()).fill(crate::theme::PANEL).inner_margin(egui::Margin::same(12));
@@ -510,8 +479,7 @@ impl App {
                 s.request_focus();
             }
             ui.add_space(4.0);
-            let confirm_h = if confirm { row_h * 1.6 } else { 0.0 };
-            let list_h = (ui.available_height() - row_h - 24.0 - confirm_h).max(row_h * 3.0);
+            let list_h = (ui.available_height() - row_h - 24.0).max(row_h * 3.0);
             let cat_w = if touch { 170.0 } else { 120.0 };
             let searching = !search.trim().is_empty();
             ui.horizontal(|ui| {
@@ -530,10 +498,6 @@ impl App {
                         let shown = filter(&all, cat, &search);
                         if shown.is_empty() {
                             ui.label(RichText::new(if searching { "Nothing matches" } else if cat == Category::Presets { "No presets yet: Save preset in the Sound tab's editor" } else { "Nothing here yet" }).color(TEXT_DIM));
-                        }
-                        if !searching && cat == Category::Advanced {
-                            let port = if port_open { "A MIDI port is open: the track plays on the synth behind it, not in the app." } else { "No MIDI port is open: a MIDI-out track is silent until you pick a port in Song tab > Output." };
-                            ui.label(RichText::new(port).small().color(TEXT_DIM));
                         }
                         let mut header: Option<(Category, &str)> = None;
                         for r in shown {
@@ -575,9 +539,6 @@ impl App {
                 });
             });
             ui.separator();
-            if confirm {
-                ui.label(RichText::new("No MIDI port is open: this track will be silent until you pick one in Song tab > Output. Use anyway?").color(WARN));
-            }
             ui.horizontal(|ui| {
                 let name = chosen.as_ref().map(|c| sound_name(song, c)).unwrap_or_else(|| if touch { "Tap a sound to hear it".into() } else { "Click a sound, then Audition or Use".into() });
                 ui.label(RichText::new(name).strong());
@@ -586,8 +547,7 @@ impl App {
                     if ui.add(egui::Button::new("Cancel").min_size(bw)).clicked() {
                         acts.push(Act::Cancel);
                     }
-                    let use_text = if confirm { "Use anyway" } else { "Use" };
-                    if ui.add_enabled(chosen.is_some(), egui::Button::new(RichText::new(use_text).strong()).min_size(bw)).clicked() {
+                    if ui.add_enabled(chosen.is_some(), egui::Button::new(RichText::new("Use").strong()).min_size(bw)).clicked() {
                         acts.push(Act::Use);
                     }
                     let can = chosen.as_ref().map(Choice::can_audition).unwrap_or(false);
@@ -647,7 +607,7 @@ mod tests {
     #[test]
     fn filter_shows_the_category_or_every_match() {
         let song = gm_song();
-        let all = rows(&song, 0, &[("My bass".into(), owned(&[("chip", "c64"), ("wave", "saw")]))], false);
+        let all = rows(&song, 0, &[("My bass".into(), owned(&[("chip", "c64"), ("wave", "saw")]))]);
         let gm = filter(&all, Category::Gm, "");
         assert_eq!(gm.len(), 128, "no drum kit on a melodic track");
         assert!(filter(&all, Category::Gm, "").iter().all(|r| r.cat == Category::Gm));
@@ -658,7 +618,7 @@ mod tests {
         assert!(bass.iter().any(|r| r.cat == Category::Presets && r.label == "My bass"));
         assert!(filter(&all, Category::Gm, "zzzz").is_empty());
         // the drum kit comes first on a drum track
-        let drums = rows(&song, 3, &[], false);
+        let drums = rows(&song, 3, &[]);
         assert_eq!(filter(&drums, Category::Gm, "")[0].choice, Choice::GmDrums);
         // this song's sounds say who uses them
         let pno = all.iter().find(|r| r.choice == Choice::Existing(0)).unwrap();
@@ -698,15 +658,15 @@ mod tests {
     }
 
     #[test]
-    fn midi_out_without_a_port_asks_first() {
-        assert!(needs_confirm(&Choice::MidiOut, false));
-        assert!(!needs_confirm(&Choice::MidiOut, true));
-        assert!(!needs_confirm(&Choice::Gm(0), false));
+    fn midi_out_is_not_offered_as_a_sound_but_an_old_one_is_listed() {
         let mut s = gm_song();
-        apply(&mut s, 0, &Choice::MidiOut);
-        let ins = s.instrument_for_track(&s.tracks[0]).unwrap();
-        assert_eq!((ins.get("midi"), ins.get("channel"), ins.get("program")), (Some("out"), Some("0"), Some("80")));
-        assert_eq!(kind_tag(Some(ins)), "MIDI");
+        assert!(rows(&s, 0, &[]).iter().all(|r| !r.label.contains("MIDI out")), "the device is the output now, not a sound");
+        let id = s.next_instrument_id();
+        s.instruments.push(Instrument { id, name: "synth".into(), params: owned(&[("midi", "out"), ("channel", "0"), ("program", "80")]) });
+        s.tracks[0].instrument = Some(id);
+        let r = rows(&s, 0, &[]).into_iter().find(|r| r.choice == Choice::Existing(id)).unwrap();
+        assert!(r.detail.starts_with("MIDI"), "{}", r.detail);
+        assert!(is_current(&s, 0, &r.choice));
     }
 
     fn app() -> (engine::AudioEngine, App) {
@@ -723,7 +683,7 @@ mod tests {
         assert_eq!(app.selected, Some(1), "the edited track becomes the selected one");
         assert_eq!(app.picker.as_ref().unwrap().cat, Category::Song);
         assert_eq!(app.picker_use(), UseOutcome::Nothing, "nothing chosen yet");
-        let lead = rows(app.doc.song(), 1, &[], false).into_iter().find(|r| r.cat == Category::Chips && r.label == "Lead 50%").unwrap();
+        let lead = rows(app.doc.song(), 1, &[]).into_iter().find(|r| r.cat == Category::Chips && r.label == "Lead 50%").unwrap();
         app.picker_choose(lead.choice, false);
         app.picker_audition(); // a preview, not an edit
         assert!(!app.doc.can_undo());
@@ -772,22 +732,5 @@ mod tests {
         assert_eq!((st.track, st.cat), (3, Category::Gm), "a GM drum track opens on General MIDI");
         app.key_down(Scancode::Escape, Some(Keycode::Escape), Mod::NOMOD, false);
         assert!(app.picker.is_none());
-    }
-
-    #[test]
-    fn midi_out_use_waits_for_the_confirmation() {
-        let (_eng, mut app) = app();
-        app.open_picker(0);
-        app.picker_choose(Choice::MidiOut, false);
-        assert_eq!(app.picker_use(), UseOutcome::Confirm);
-        assert!(app.picker.as_ref().unwrap().confirm_silent);
-        assert!(!app.doc.can_undo());
-        // choosing something else drops the yes
-        app.picker_choose(Choice::Gm(1), false);
-        assert!(!app.picker.as_ref().unwrap().confirm_silent);
-        app.picker_choose(Choice::MidiOut, false);
-        assert_eq!(app.picker_use(), UseOutcome::Confirm);
-        assert_eq!(app.picker_use(), UseOutcome::Applied);
-        assert_eq!(app.doc.undo_labels().next(), Some("sound of Lead: MIDI out"));
     }
 }

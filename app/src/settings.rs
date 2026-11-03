@@ -5,6 +5,12 @@ use std::path::PathBuf;
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Settings {
+    /// Where sound goes (Setup tab > Output): `output=speakers` (the
+    /// default, also for files written before the key existed), `midi` (the
+    /// MIDI device `midi_port` gets every track and the live keys) or `both`.
+    pub output: engine::Output,
+    /// The MIDI device chosen as the output, remembered while the output is
+    /// the speakers so choosing it again is one tap.
     pub midi_port: String,
     /// MIDI input: "" none, "all" every input, otherwise a port name.
     pub midi_in_port: String,
@@ -54,12 +60,30 @@ pub struct Settings {
     /// Pitch bend ribbon and mod wheel beside the on-screen piano (View >
     /// Wheels); defaults to on for touch screens.
     pub show_wheels: bool,
-    /// Semitones a full pitch bend moves, 1..=12 (Song tab > Input).
+    /// Semitones a full pitch bend moves, 1..=12 (Setup tab > Input).
     pub bend_range: u8,
     /// Android audio backend: AAudio by default, `opensles` to ask for the
-    /// deprecated OpenSL ES path (Song tab > Output; applies at the next
+    /// deprecated OpenSL ES path (Setup tab > Output; applies at the next
     /// start). AAudio falls back to OpenSL ES by itself when it cannot open.
     pub audio_opensles: bool,
+}
+
+/// `output=` in the settings file.
+pub fn output_id(o: engine::Output) -> &'static str {
+    match o {
+        engine::Output::Local => "speakers",
+        engine::Output::Midi => "midi",
+        engine::Output::Both => "both",
+    }
+}
+
+/// Parse `output=`; anything unknown is the speakers.
+pub fn output_from_id(v: &str) -> engine::Output {
+    match v {
+        "midi" => engine::Output::Midi,
+        "both" => engine::Output::Both,
+        _ => engine::Output::Local,
+    }
 }
 
 fn path() -> Option<PathBuf> {
@@ -89,6 +113,9 @@ impl Settings {
         let get = |k: &str| map.get(k).copied();
         if let Some(v) = get("midi_port") {
             s.midi_port = v.to_string();
+        }
+        if let Some(v) = get("output") {
+            s.output = output_from_id(v);
         }
         if let Some(v) = get("midi_in_port") {
             s.midi_in_port = v.to_string();
@@ -195,7 +222,8 @@ impl Settings {
     /// The settings file's text.
     pub fn to_text(&self) -> String {
         format!(
-            "midi_port={}\nmidi_in_port={}\nmidi_ch10_drums={}\nquant_div={}\nquant_triplet={}\nmetronome={}\nvelocity={}\noctave={}\nsoundfont={}\nlast_file={}\nui_scale={}\nrecent={}\nshow_keys={}\nshow_scope={}\nbig_keys={}\nkey_rows={}\nhints={}\nshow_pads={}\npads={}\npads_track={}\nshow_channels={}\nroll_row_h={}\nvolume_lane={}\nshow_check={}\ndock_tab={}\ndock_open={}\nshow_ghosts={}\nshow_wheels={}\nbend_range={}\naudio_backend={}\ntutorials={}\n",
+            "output={}\nmidi_port={}\nmidi_in_port={}\nmidi_ch10_drums={}\nquant_div={}\nquant_triplet={}\nmetronome={}\nvelocity={}\noctave={}\nsoundfont={}\nlast_file={}\nui_scale={}\nrecent={}\nshow_keys={}\nshow_scope={}\nbig_keys={}\nkey_rows={}\nhints={}\nshow_pads={}\npads={}\npads_track={}\nshow_channels={}\nroll_row_h={}\nvolume_lane={}\nshow_check={}\ndock_tab={}\ndock_open={}\nshow_ghosts={}\nshow_wheels={}\nbend_range={}\naudio_backend={}\ntutorials={}\n",
+            output_id(self.output),
             self.midi_port,
             self.midi_in_port,
             self.midi_ch10_drums as u8,
@@ -265,5 +293,24 @@ mod tests {
         // an unknown tab name keeps the default
         s.parse("dock_tab=piano\ndock_open=0\n");
         assert_eq!((s.dock_tab, s.dock_open), (Tab::Pads, false));
+    }
+
+    #[test]
+    fn the_sound_output_round_trips_and_old_files_play_on_the_speakers() {
+        for o in [engine::Output::Local, engine::Output::Midi, engine::Output::Both] {
+            let mut s = Settings::defaults();
+            s.output = o;
+            s.midi_port = "DOREMiDi-FFA4 MIDI 1".into();
+            s.pads_track = "auto".into();
+            let mut back = Settings::defaults();
+            back.parse(&s.to_text());
+            assert_eq!(back, s);
+        }
+        // a file from before the Setup tab: a port but no output key
+        let mut s = Settings::defaults();
+        s.parse("midi_port=DOREMiDi-FFA4 MIDI 1\nvelocity=90\n");
+        assert_eq!((s.output, s.midi_port.as_str()), (engine::Output::Local, "DOREMiDi-FFA4 MIDI 1"));
+        s.parse("output=loud\n");
+        assert_eq!(s.output, engine::Output::Local);
     }
 }

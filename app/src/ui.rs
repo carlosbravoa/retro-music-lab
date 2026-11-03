@@ -16,6 +16,9 @@ pub enum RightTab {
     Sound,
     Assist,
     Song,
+    /// App-wide things, not saved in the song: sound output, MIDI input,
+    /// SoundFont, the agent server.
+    Setup,
 }
 
 #[derive(Default)]
@@ -768,6 +771,15 @@ impl App {
                     }
                     // keyboard / on-screen piano velocity and octave (right-to-left: vel sits right of oct)
                     let h = if crate::platform::touch_first() { 26.0 } else { 0.0 };
+                    // where sound goes, when it is not only the speakers
+                    if self.output_device().is_some() {
+                        let missing = self.midi_out.is_none();
+                        let text = if missing { "→ MIDI ?" } else { "→ MIDI" };
+                        let b = egui::Button::new(RichText::new(text).small().color(if missing { theme::WARN } else { TEXT_DIM })).frame(false).min_size(Vec2::new(0.0, h));
+                        if ui.add(b).on_hover_text(format!("{} (Setup tab)", self.output_text().replace("Sound output: ", "Sound goes to "))).clicked() {
+                            self.uist.tab = Some(RightTab::Setup);
+                        }
+                    }
                     if !self.midi_in.is_empty() {
                         // MIDI activity: lit for a moment after each message
                         let lit = self.midi_in_activity.map(|t| t.elapsed().as_millis() < 120).unwrap_or(false);
@@ -821,9 +833,10 @@ impl App {
         });
 
         egui::SidePanel::right("side").default_width(340.0).min_width(280.0).show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                for (t, l) in [(RightTab::Sound, "Sound"), (RightTab::Assist, "Assist"), (RightTab::Song, "Song")] {
-                    if ui.add(egui::Button::selectable(self.tab() == t, l).min_size(Vec2::new(70.0, 24.0))).clicked() {
+            // four tabs fit the narrowest panel; wrapped if the text is bigger
+            ui.horizontal_wrapped(|ui| {
+                for (t, l) in [(RightTab::Sound, "Sound"), (RightTab::Assist, "Assist"), (RightTab::Song, "Song"), (RightTab::Setup, "Setup")] {
+                    if ui.add(egui::Button::selectable(self.tab() == t, l).min_size(Vec2::new(60.0, 24.0))).clicked() {
                         self.uist.tab = Some(t);
                     }
                 }
@@ -833,6 +846,7 @@ impl App {
                 RightTab::Sound => self.sound_tab(ui),
                 RightTab::Assist => crate::assist_ui::assist_panel(ui, self),
                 RightTab::Song => self.song_tab(ui),
+                RightTab::Setup => self.setup_tab(ui),
             });
         });
 
@@ -1116,7 +1130,6 @@ impl App {
         };
         let tag = crate::sound_picker::kind_tag(ins);
         let mut add: Option<(String, Vec<(String, String)>)> = None;
-        let mut warn_silent = false;
         let mut sample_pick: Option<crate::samples_ui::SampleTarget> = None;
         let mut dmc_pick = false;
         let mut open_picker = false;
@@ -1124,7 +1137,7 @@ impl App {
             let h = if crate::platform::touch_first() { 36.0 } else { 26.0 };
             ui.label(RichText::new(tag).small().strong().color(theme::ACCENT_2));
             ui.label(RichText::new(label).strong().size(15.0));
-            if ui.add(egui::Button::new(RichText::new("Change sound…").strong().color(Color32::BLACK)).fill(ACCENT).min_size(Vec2::new(0.0, h))).on_hover_text("Every sound in one list: this song's, General MIDI, chips, samples, your presets, MIDI out (Ctrl+I)").clicked() {
+            if ui.add(egui::Button::new(RichText::new("Change sound…").strong().color(Color32::BLACK)).fill(ACCENT).min_size(Vec2::new(0.0, h))).on_hover_text("Every sound in one list: this song's, General MIDI, chips, samples, your presets (Ctrl+I); a MIDI device is chosen in the Setup tab").clicked() {
                 open_picker = true;
             }
             ui.menu_button(RichText::new("+ New sound").small().color(TEXT_DIM), |ui| {
@@ -1166,13 +1179,6 @@ impl App {
                         }
                     }
                 });
-                let port_open = self.midi_out.is_some();
-                let label = if port_open { "MIDI out (hardware synth)".to_string() } else { "MIDI out (hardware synth) — no port open, silent".to_string() };
-                if ui.button(label).on_hover_text("The track plays on the synth behind Song tab > Output > MIDI out, not in the app").clicked() {
-                    add = Some(("midi out".into(), vec![("midi".into(), "out".into()), ("channel".into(), tr.channel.to_string()), ("program".into(), tr.program.to_string())]));
-                    warn_silent = !port_open;
-                    ui.close();
-                }
                 ui.separator();
                 ui.menu_button("My presets", |ui| {
                     if !self.editor.presets_loaded {
@@ -1217,9 +1223,6 @@ impl App {
         }
         if open_picker {
             self.open_picker(ti);
-        }
-        if warn_silent {
-            self.set_status("This track now plays through MIDI out: open a port in Song tab > Output, or it stays silent");
         }
         if let Some((name, params)) = add {
             let id = self.doc.song().next_instrument_id();
@@ -1288,46 +1291,35 @@ impl App {
         }
     }
 
-    fn song_tab(&mut self, ui: &mut egui::Ui) {
-        theme::section(ui, "Song");
-        let mut title = self.doc.song().title.clone();
-        ui.horizontal(|ui| {
-            ui.label("Title");
-            if ui.add(egui::TextEdit::singleline(&mut title).desired_width(200.0)).changed() {
-                self.doc.edit_coalesced("title", |s| s.title = title.clone());
-            }
-        });
-        let mut swing = self.doc.song().swing;
-        let unit = match self.doc.song().grid { 1 => "quarter", 2 => "eighth", 3 => "triplet eighth", 4 => "sixteenth", 8 => "32nd", _ => "grid" };
-        if ui.add(egui::Slider::new(&mut swing, 0.0..=60.0).text("swing %").integer()).on_hover_text(format!("Plays every second {unit} note late by this share of half a {unit} (the song's grid); recording takes it out again before quantizing. The Vary menu swings a selection instead.")).changed() {
-            self.doc.edit_coalesced("swing", |s| s.swing = swing);
-        }
-        self.tempo_list(ui);
-        let preset = self.doc.song().preset.clone();
-        ui.horizontal(|ui| {
-            ui.label("Default chip for new sounds");
-            let mut p = preset.clone();
-            egui::ComboBox::from_id_salt("preset").selected_text(chips::presets::chip_display_name(&p)).show_ui(ui, |ui| {
-                for c in ["gm", "nes", "gameboy", "c64", "atari"] {
-                    ui.selectable_value(&mut p, c.to_string(), chips::presets::chip_display_name(c));
+    /// The Setup tab: what belongs to the app rather than the song (sound
+    /// output, MIDI input, SoundFont, agent server).
+    fn setup_tab(&mut self, ui: &mut egui::Ui) {
+        theme::section(ui, "Output");
+        self.output_chooser(ui);
+        let (sr, frames, load) = {
+            let st = &self.handle.status;
+            (st.sample_rate.load(Ordering::Relaxed), st.buffer_frames.load(Ordering::Relaxed), st.load_pct.load(Ordering::Relaxed))
+        };
+        ui.label(RichText::new(format!("Audio: {sr} Hz, {frames} frames, load {load}%, {}", self.audio_driver)).small().color(TEXT_DIM));
+        if crate::platform::ANDROID {
+            // AAudio is the default; OpenSL ES (deprecated) stays as a choice and
+            // as the automatic failover. SDL picks the driver once, at start.
+            ui.horizontal(|ui| {
+                ui.label("Audio engine");
+                let opensles = self.settings.audio_opensles;
+                let a = ui.selectable_label(!opensles, "AAudio").on_hover_text("Android's current audio API (default)");
+                let b = ui.selectable_label(opensles, "OpenSL ES").on_hover_text("The older API, deprecated by Android; also used when AAudio cannot open");
+                let want = if a.clicked() { Some(false) } else if b.clicked() { Some(true) } else { None };
+                if let Some(v) = want.filter(|v| *v != opensles) {
+                    self.settings.audio_opensles = v;
+                    self.settings.save();
+                    self.set_status("Audio engine changes when Chipsmith starts next");
                 }
             });
-            if p != preset {
-                self.doc.edit("preset", |s| s.preset = p);
+            let chosen = if self.settings.audio_opensles { "openslES" } else { "AAudio" };
+            if chosen != self.audio_driver {
+                ui.label(RichText::new(format!("Running on {} until the next start", self.audio_driver)).small().color(TEXT_DIM));
             }
-        });
-        let mut strict = score::is_strict(self.doc.song());
-        if ui.checkbox(&mut strict, "Hardware accurate").on_hover_text("One real chip per type: its voice limits apply (extra notes steal voices instead of adding a chip), a chip sound plays one note at a time unless its poly= says otherwise, and drum hits cut each other on the shared channel, as on the console. Off by default: chips are added as needed, chords work on any sound and drums ring together.").changed() {
-            self.doc.edit("strict", |s| {
-                if strict {
-                    score::set_attr(&mut s.extra_header, "strict", "1");
-                } else {
-                    s.extra_header.retain(|(k, _)| k != "strict");
-                }
-            });
-        }
-        if let Some(p) = &self.doc.path {
-            ui.label(RichText::new(p.display().to_string()).small().color(TEXT_DIM));
         }
 
         theme::section(ui, "Input");
@@ -1380,69 +1372,112 @@ impl App {
         }
         self.usb_midi_hint(ui, self.midi_in_ports.is_empty());
 
-        theme::section(ui, "Output");
+        theme::section(ui, "SoundFont");
         ui.horizontal(|ui| {
-            ui.label("MIDI out");
-            let open = self.midi_out.as_ref().map(|m| m.name.clone());
-            let ports = self.midi_ports.clone();
-            let mut action: Option<Option<String>> = None;
-            let shown = match (&open, &self.midi_out_wanted) {
-                (Some(n), _) => n.clone(),
-                (None, Some(w)) => format!("{w} (not found)"),
-                (None, None) => "none".to_string(),
-            };
-            egui::ComboBox::from_id_salt("midi_port").selected_text(shown).width(200.0).show_ui(ui, |ui| {
-                if ui.selectable_label(open.is_none(), "none").clicked() {
-                    action = Some(None);
-                }
-                for p in &ports {
-                    if ui.selectable_label(open.as_deref() == Some(p.as_str()), p).clicked() {
-                        action = Some(Some(p.clone()));
-                    }
-                }
-            });
-            if ui.small_button("⟳").on_hover_text("Rescan ports").clicked() {
-                self.midi_ports = crate::midi::list_ports();
+            ui.label(RichText::new(self.sf2_name.clone()).small());
+            let h = if crate::platform::touch_first() { 30.0 } else { 0.0 };
+            if ui.add(egui::Button::new("Load…").min_size(Vec2::new(0.0, h))).on_hover_text("The SoundFont General MIDI sounds play with (also File > Load SoundFont…)").clicked() {
+                self.load_soundfont_dialog();
             }
-            match action {
-                Some(Some(p)) => self.open_midi_port(&p),
-                Some(None) => self.close_midi_port(),
-                None => {}
+        });
+
+        theme::section(ui, "Agent (MCP)");
+        if self.uist.mcp_url.is_empty() {
+            ui.label(RichText::new("server not running (started without --no-mcp)").small().color(TEXT_DIM));
+        } else {
+            ui.label(RichText::new(&self.uist.mcp_url).monospace().small());
+            ui.label(RichText::new("claude mcp add --transport http chipsmith <url>").small().color(TEXT_DIM));
+        }
+    }
+
+    /// Setup > Output: the speakers or a MIDI device, one row each (finger
+    /// sized on touch), and under a chosen device "also the speakers".
+    fn output_chooser(&mut self, ui: &mut egui::Ui) {
+        use engine::Output;
+        let h = if crate::platform::touch_first() { 32.0 } else { 22.0 };
+        let device = self.output_device();
+        let mut ports = self.midi_ports.clone();
+        if let Some(d) = device.as_ref().filter(|d| !d.is_empty() && !ports.iter().any(|p| p == *d || p.contains(d.as_str()))) {
+            ports.push(d.clone());
+        }
+        let mut choose: Option<(Output, String)> = None;
+        let w = ui.available_width();
+        if ui.add(egui::Button::selectable(self.output == Output::Local, "Speakers (this device)").min_size(Vec2::new(w, h))).on_hover_text("Chips, samples and the SoundFont play here").clicked() {
+            choose = Some((Output::Local, String::new()));
+        }
+        for p in &ports {
+            let chosen = device.as_deref().is_some_and(|d| d == p || p.contains(d));
+            let missing = chosen && self.midi_out.is_none();
+            let label = if missing { format!("{p} (not found), playing here") } else { p.clone() };
+            if ui.add(egui::Button::selectable(chosen, label).min_size(Vec2::new(w, h))).on_hover_text("Every track, the keys and the pads play on this MIDI device, each track on its own channel with a General MIDI program").clicked() && !chosen {
+                let keep_both = self.output == Output::Both;
+                choose = Some((if keep_both { Output::Both } else { Output::Midi }, p.clone()));
+            }
+            if chosen {
+                let mut both = self.output == Output::Both;
+                ui.horizontal(|ui| {
+                    ui.add_space(16.0);
+                    if ui.checkbox(&mut both, "Also play on the speakers").on_hover_text("The app's own sound as well as the device").changed() {
+                        choose = Some((if both { Output::Both } else { Output::Midi }, p.clone()));
+                    }
+                });
+            }
+        }
+        ui.horizontal(|ui| {
+            if ports.is_empty() {
+                ui.label(RichText::new("No MIDI output devices").small().color(TEXT_DIM));
+            }
+            if ui.add(egui::Button::new("⟳ Rescan").small().min_size(Vec2::new(0.0, if crate::platform::touch_first() { 28.0 } else { 0.0 }))).on_hover_text("Look for MIDI devices again").clicked() {
+                self.midi_ports = crate::midi::list_ports();
             }
         });
         self.usb_midi_hint(ui, self.midi_ports.is_empty());
-        if self.midi_out.is_some() {
-            let mut all = self.gm_to_midi;
-            if ui.checkbox(&mut all, "Play General MIDI tracks on the MIDI output").changed() {
-                self.gm_to_midi = all;
-                self.handle.send(Command::SetGmToMidi(all));
-            }
+        if let Some((o, p)) = choose {
+            self.set_output(o, &p);
         }
-        ui.label(RichText::new(format!("SoundFont: {}", self.sf2_name)).small().color(TEXT_DIM));
-        let (sr, frames, load) = {
-            let st = &self.handle.status;
-            (st.sample_rate.load(Ordering::Relaxed), st.buffer_frames.load(Ordering::Relaxed), st.load_pct.load(Ordering::Relaxed))
-        };
-        ui.label(RichText::new(format!("Audio: {sr} Hz, {frames} frames, load {load}%, {}", self.audio_driver)).small().color(TEXT_DIM));
-        if crate::platform::ANDROID {
-            // AAudio is the default; OpenSL ES (deprecated) stays as a choice and
-            // as the automatic failover. SDL picks the driver once, at start.
-            ui.horizontal(|ui| {
-                ui.label("Audio engine");
-                let opensles = self.settings.audio_opensles;
-                let a = ui.selectable_label(!opensles, "AAudio").on_hover_text("Android's current audio API (default)");
-                let b = ui.selectable_label(opensles, "OpenSL ES").on_hover_text("The older API, deprecated by Android; also used when AAudio cannot open");
-                let want = if a.clicked() { Some(false) } else if b.clicked() { Some(true) } else { None };
-                if let Some(v) = want.filter(|v| *v != opensles) {
-                    self.settings.audio_opensles = v;
-                    self.settings.save();
-                    self.set_status("Audio engine changes when Chipsmith starts next");
+        ui.label(RichText::new(self.output_text()).small().color(TEXT_DIM));
+    }
+
+    fn song_tab(&mut self, ui: &mut egui::Ui) {
+        theme::section(ui, "Song");
+        let mut title = self.doc.song().title.clone();
+        ui.horizontal(|ui| {
+            ui.label("Title");
+            if ui.add(egui::TextEdit::singleline(&mut title).desired_width(200.0)).changed() {
+                self.doc.edit_coalesced("title", |s| s.title = title.clone());
+            }
+        });
+        let mut swing = self.doc.song().swing;
+        let unit = match self.doc.song().grid { 1 => "quarter", 2 => "eighth", 3 => "triplet eighth", 4 => "sixteenth", 8 => "32nd", _ => "grid" };
+        if ui.add(egui::Slider::new(&mut swing, 0.0..=60.0).text("swing %").integer()).on_hover_text(format!("Plays every second {unit} note late by this share of half a {unit} (the song's grid); recording takes it out again before quantizing. The Vary menu swings a selection instead.")).changed() {
+            self.doc.edit_coalesced("swing", |s| s.swing = swing);
+        }
+        self.tempo_list(ui);
+        let preset = self.doc.song().preset.clone();
+        ui.horizontal(|ui| {
+            ui.label("Default chip for new sounds");
+            let mut p = preset.clone();
+            egui::ComboBox::from_id_salt("preset").selected_text(chips::presets::chip_display_name(&p)).show_ui(ui, |ui| {
+                for c in ["gm", "nes", "gameboy", "c64", "atari"] {
+                    ui.selectable_value(&mut p, c.to_string(), chips::presets::chip_display_name(c));
                 }
             });
-            let chosen = if self.settings.audio_opensles { "openslES" } else { "AAudio" };
-            if chosen != self.audio_driver {
-                ui.label(RichText::new(format!("Running on {} until the next start", self.audio_driver)).small().color(TEXT_DIM));
+            if p != preset {
+                self.doc.edit("preset", |s| s.preset = p);
             }
+        });
+        let mut strict = score::is_strict(self.doc.song());
+        if ui.checkbox(&mut strict, "Hardware accurate").on_hover_text("One real chip per type: its voice limits apply (extra notes steal voices instead of adding a chip), a chip sound plays one note at a time unless its poly= says otherwise, and drum hits cut each other on the shared channel, as on the console. Off by default: chips are added as needed, chords work on any sound and drums ring together.").changed() {
+            self.doc.edit("strict", |s| {
+                if strict {
+                    score::set_attr(&mut s.extra_header, "strict", "1");
+                } else {
+                    s.extra_header.retain(|(k, _)| k != "strict");
+                }
+            });
+        }
+        if let Some(p) = &self.doc.path {
+            ui.label(RichText::new(p.display().to_string()).small().color(TEXT_DIM));
         }
 
         theme::section(ui, "Chips in use");
@@ -1464,14 +1499,6 @@ impl App {
         }
         if !any {
             ui.label(RichText::new("no chip voices in use").small().color(TEXT_DIM));
-        }
-
-        theme::section(ui, "Agent (MCP)");
-        if self.uist.mcp_url.is_empty() {
-            ui.label(RichText::new("server not running (started without --no-mcp)").small().color(TEXT_DIM));
-        } else {
-            ui.label(RichText::new(&self.uist.mcp_url).monospace().small());
-            ui.label(RichText::new("claude mcp add --transport http chipsmith <url>").small().color(TEXT_DIM));
         }
 
         theme::section(ui, "History");

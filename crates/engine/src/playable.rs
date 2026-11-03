@@ -24,10 +24,18 @@ pub enum RouteKind {
 #[derive(Debug, Clone)]
 pub struct Route {
     pub kind: RouteKind,
+    /// The track's MIDI channel 0..15: the SoundFont's channel for a GM
+    /// track, and for every kind the channel a MIDI device gets the track on
+    /// (see [`allocate_routes`]).
     pub channel: u8,
+    /// The General MIDI program on `channel` (a chip sound's nearest GM
+    /// program, see [`gm_for_sound`]).
     pub program: u8,
     /// 128 marks a percussion bank.
     pub bank: u8,
+    /// CC 1 (mod wheel) a MIDI device gets for the track's sound: its
+    /// vibrato (`vib=`) as a depth, 0 without.
+    pub modulation: u8,
     pub muted: bool,
     /// Track volume 0..1 (from `vol=0..100`), applied to velocity.
     pub gain: f32,
@@ -51,8 +59,9 @@ pub struct Event {
     /// A section's sound swap: route to this chip instrument instead of the
     /// track's route (None: the track's route).
     pub route: Option<RouteKind>,
-    /// A section's sound swap to a SoundFont sound on a GM track: play the
-    /// track's channel with this program.
+    /// A section's sound swap: play the track's channel with this program
+    /// (the SoundFont sound's on a GM track; on a MIDI device also the GM
+    /// program nearest to a swapped-in chip sound).
     pub program: Option<u8>,
 }
 
@@ -93,14 +102,14 @@ impl Playable {
                 Some(d)
             })
             .collect();
-        let routes = allocate_routes(&song);
+        let routes = allocate_routes(&song, &defs);
         let mut events = Vec::new();
         for (ti, route) in routes.iter().enumerate() {
             // written notes plus echoes (score::expand); `note` stays the
             // written note's index so its effects apply to the copies too
             for snd in score::expand::sounding_notes(&song, ti) {
                 let (n, ni) = (&snd.note, snd.src);
-                let (route, program) = swap_route(&song, route, snd.inst);
+                let (route, program) = swap_route(&song, &defs, route, snd.inst);
                 events.push(Event { tick: n.start, track: ti as u16, note: ni as u32, kind: EventKind::NoteOn { key: n.pitch, vel: n.vel }, route, program });
                 // `cut=<beats>` shortens the sounding length (staccato) without changing the written one
                 let cut = score::attr(&n.effects, "cut").and_then(|v| v.parse::<f64>().ok()).filter(|b| *b > 0.0).map(|b| (b * score::PPQ as f64).round() as score::Tick);
@@ -129,13 +138,15 @@ impl Playable {
 }
 
 /// Where a section's sound swap sends a note: a chip instrument goes to the
-/// rack; a SoundFont sound on a GM track changes the channel's program; any
-/// other swap (a SoundFont sound on a chip or MIDI track) keeps the track's
-/// sound, which the checker reports.
-fn swap_route(song: &Song, route: &Route, inst: Option<u32>) -> (Option<RouteKind>, Option<u8>) {
+/// rack (and a MIDI device plays its nearest GM program on the track's
+/// channel); a SoundFont sound on a GM track changes the channel's program;
+/// any other swap (a SoundFont sound on a chip or MIDI track) keeps the
+/// track's sound, which the checker reports.
+fn swap_route(song: &Song, defs: &[InstrumentDef], route: &Route, inst: Option<u32>) -> (Option<RouteKind>, Option<u8>) {
     let Some(i) = inst.and_then(|id| song.instrument(id)) else { return (None, None) };
     if i.chip().is_some() {
-        return (Some(RouteKind::Inst(i.id)), None);
+        let program = defs.iter().find(|d| d.id == i.id).map(|d| gm_for_sound(d).0).filter(|_| route.bank != 128);
+        return (Some(RouteKind::Inst(i.id)), program);
     }
     if i.is_sf2() && route.kind == RouteKind::Gm && route.bank != 128 {
         let program = i.get("program").and_then(|p| p.parse::<u8>().ok()).unwrap_or(0) & 127;
@@ -168,26 +179,80 @@ pub fn effective_mutes(song: &Song) -> Vec<bool> {
         .collect()
 }
 
-/// GM tracks get distinct MIDI channels so their programs do not clash; all
-/// percussion tracks share channel 9. More than 15 melodic tracks wrap around.
-fn allocate_routes(song: &Song) -> Vec<Route> {
+/// The General MIDI program a MIDI device plays for a chip or sample sound,
+/// and whether it is percussion (then it goes to channel 10, where the key
+/// picks the drum). The one table for "what does this chip voice sound like
+/// on a GM synth":
+///
+/// | sound                                   | GM program            |
+/// |-----------------------------------------|-----------------------|
+/// | pulse / square (NES, Game Boy)          | 80 Lead 1 (square)    |
+/// | NES triangle                            | 38 Synth Bass 1       |
+/// | Game Boy wave                           | 81 Lead 2 (sawtooth)  |
+/// | SID: saw / pulse / triangle waveform    | 81 / 80 / 38          |
+/// | POKEY pure tone and buzzes              | 80 Lead 1 (square)    |
+/// | sample (`sample=`)                      | 0 Acoustic Grand      |
+/// | noise, POKEY white noise, NES DMC, SID noise, any kit | percussion |
+pub fn gm_for_sound(def: &InstrumentDef) -> (u8, bool) {
+    use chips::VoiceKind as V;
+    if def.kit.is_some() {
+        return (0, true);
+    }
+    match def.kind {
+        V::Pulse => (80, false),
+        V::Triangle => (38, false),
+        V::Wave => (81, false),
+        V::Noise | V::Dpcm => (0, true),
+        // SID waveform bits: 1 tri, 2 saw, 4 pulse, 8 noise
+        V::Sid if def.timbre & 8 != 0 => (0, true),
+        V::Sid if def.timbre & 2 != 0 => (81, false),
+        V::Sid if def.timbre & 4 != 0 => (80, false),
+        V::Sid => (38, false),
+        // POKEY distortion 4 is poly17 (white noise)
+        V::Pokey if def.timbre == 4 => (0, true),
+        V::Pokey => (80, false),
+        V::Sample => (0, false),
+    }
+}
+
+/// CC 1 for a sound's vibrato: its depth (a quarter semitone and more is
+/// the full wheel), 0 without vibrato.
+fn modulation_for(def: Option<&InstrumentDef>) -> u8 {
+    match def.and_then(|d| d.vib) {
+        Some(v) if v.depth_semis > 0.0 => (v.depth_semis / 0.25 * 127.0).round().clamp(16.0, 127.0) as u8,
+        _ => 0,
+    }
+}
+
+/// MIDI channels, programs and banks for every track, so the SoundFont and
+/// a MIDI device can play them. Percussion (a GM drum track on channel 10,
+/// a drum kit, a noise or DMC voice) shares channel 10 (index 9). A
+/// `midi=out` sound keeps the channel it names. Every other track keeps its
+/// own `channel` when no earlier track took it, else gets the next free one
+/// of 1–9, 11–16; past 15 melodic tracks they wrap around and share.
+fn allocate_routes(song: &Song, defs: &[InstrumentDef]) -> Vec<Route> {
     let melodic: [u8; 15] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12, 13, 14, 15];
-    let mut next = 0usize;
     let mutes = effective_mutes(song);
-    song.tracks
+    let mut routes: Vec<Route> = song
+        .tracks
         .iter()
         .zip(mutes)
         .map(|(tr, muted)| {
             let inst = song.instrument_for_track(tr);
             let (gain, pan) = (track_gain(tr), track_pan(tr));
             if let Some(i) = inst.filter(|i| i.chip().is_some()) {
-                return Route { kind: RouteKind::Inst(i.id), channel: 0, program: 0, bank: 0, muted, gain, pan };
+                let def = defs.iter().find(|d| d.id == i.id);
+                let (table, sound_perc) = def.map(gm_for_sound).unwrap_or((0, false));
+                let perc = sound_perc || tr.is_percussion();
+                // a chip track's own program when it names one (0 is the default)
+                let program = if tr.program != 0 { tr.program } else { table };
+                return Route { kind: RouteKind::Inst(i.id), channel: if perc { 9 } else { 255 }, program: program & 127, bank: if perc { 128 } else { 0 }, modulation: modulation_for(def), muted, gain, pan };
             }
             if let Some(i) = inst.filter(|i| i.get("midi").is_some()) {
                 let ch = i.get("channel").and_then(|c| c.parse::<u8>().ok()).unwrap_or(tr.channel) & 15;
                 let program = i.get("program").and_then(|p| p.parse::<u8>().ok()).unwrap_or(tr.program) & 127;
                 let bank = i.get("bank").and_then(|b| b.parse::<u8>().ok()).unwrap_or(0);
-                return Route { kind: RouteKind::Midi, channel: ch, program, bank, muted, gain, pan };
+                return Route { kind: RouteKind::Midi, channel: ch, program, bank, modulation: 0, muted, gain, pan };
             }
             let is_perc = tr.is_percussion()
                 || inst.map(|i| i.get("bank") == Some("128") || i.get("kit").is_some()).unwrap_or(false);
@@ -195,16 +260,80 @@ fn allocate_routes(song: &Song) -> Vec<Route> {
                 .and_then(|i| i.get("program"))
                 .and_then(|p| p.parse::<u8>().ok())
                 .unwrap_or(tr.program);
-            let channel = if is_perc {
-                9
-            } else {
-                let c = melodic[next % melodic.len()];
-                next += 1;
-                c
-            };
-            Route { kind: RouteKind::Gm, channel, program: program & 127, bank: if is_perc { 128 } else { 0 }, muted, gain, pan }
+            Route { kind: RouteKind::Gm, channel: if is_perc { 9 } else { 255 }, program: program & 127, bank: if is_perc { 128 } else { 0 }, modulation: 0, muted, gain, pan }
         })
-        .collect()
+        .collect();
+    // channels: midi=out sounds first (they name theirs), then each melodic
+    // track's own when free, then the next free one for the rest
+    let mut taken = [false; 16];
+    taken[9] = true;
+    for r in routes.iter().filter(|r| r.kind == RouteKind::Midi) {
+        taken[r.channel as usize] = true;
+    }
+    for (tr, r) in song.tracks.iter().zip(routes.iter_mut()) {
+        if r.channel == 255 && !taken[tr.channel as usize & 15] {
+            r.channel = tr.channel & 15;
+            taken[r.channel as usize] = true;
+        }
+    }
+    let mut next = 0usize;
+    for r in routes.iter_mut().filter(|r| r.channel == 255) {
+        let free = melodic.iter().copied().find(|c| !taken[*c as usize]);
+        r.channel = match free {
+            Some(c) => {
+                taken[c as usize] = true;
+                c
+            }
+            None => {
+                next += 1;
+                melodic[(next - 1) % melodic.len()]
+            }
+        };
+    }
+    routes
+}
+
+#[cfg(test)]
+mod route_tests {
+    use super::*;
+
+    fn routes(text: &str) -> Vec<Route> {
+        Playable::new(Arc::new(score::parse_score(text).unwrap())).routes
+    }
+
+    #[test]
+    fn a_chip_demo_gets_distinct_channels_and_drums_on_ten() {
+        let p = Playable::new(Arc::new(crate::presets::demo_song("nes")));
+        let r: Vec<(u8, u8)> = p.routes.iter().map(|r| (r.channel, r.program)).collect();
+        assert_eq!(r, vec![(0, 80), (1, 38), (9, 0)], "lead, bass (the track's programs) and the kit on 10");
+    }
+
+    #[test]
+    fn chip_voices_pick_gm_programs() {
+        let r = routes("## INSTRUMENT 0 \"p\" chip=nes voice=pulse\n## INSTRUMENT 1 \"t\" chip=nes voice=tri\n## INSTRUMENT 2 \"w\" chip=gameboy voice=wave\n## INSTRUMENT 3 \"n\" chip=nes voice=noise\n## INSTRUMENT 4 \"s\" chip=c64 wave=saw\n## INSTRUMENT 5 \"k\" sample=\"x.wav\"\n## INSTRUMENT 6 \"v\" chip=nes voice=pulse vib=5/0.25\n## TRACK \"a\" channel=0 instrument=0\n## TRACK \"b\" channel=0 instrument=1\n## TRACK \"c\" channel=2 instrument=2\n## TRACK \"d\" channel=3 instrument=3\n## TRACK \"e\" channel=4 instrument=4\n## TRACK \"f\" channel=5 instrument=5\n## TRACK \"g\" channel=6 instrument=6\n");
+        let got: Vec<(u8, u8, u8)> = r.iter().map(|r| (r.channel, r.program, r.bank)).collect();
+        assert_eq!(got, vec![(0, 80, 0), (1, 38, 0), (2, 81, 0), (9, 0, 128), (4, 81, 0), (5, 0, 0), (6, 80, 0)], "the second track on channel 0 moves to the next free one; noise goes to 10");
+        assert_eq!(r[6].modulation, 127, "vibrato becomes CC 1");
+        assert_eq!(r[0].modulation, 0);
+    }
+
+    #[test]
+    fn a_midi_out_sound_keeps_its_channel_and_others_avoid_it() {
+        let r = routes("## INSTRUMENT 0 \"m\" midi=out channel=0 program=5\n## TRACK \"a\" channel=0 program=1\n## TRACK \"b\" channel=1 instrument=0\n");
+        assert_eq!((r[1].kind, r[1].channel, r[1].program), (RouteKind::Midi, 0, 5));
+        assert_eq!((r[0].kind, r[0].channel), (RouteKind::Gm, 1), "channel 0 is the MIDI-out sound's");
+    }
+
+    #[test]
+    fn many_melodic_tracks_wrap_around() {
+        let mut text = String::new();
+        for i in 0..17 {
+            text.push_str(&format!("## TRACK \"t{i}\" channel=0\n"));
+        }
+        let r = routes(&text);
+        assert!(r.iter().all(|r| r.channel != 9));
+        assert_eq!((r[15].channel, r[16].channel), (0, 1));
+    }
 }
 
 #[cfg(test)]

@@ -4,7 +4,8 @@
 //!
 //! Proven by `tests/audio_thread.rs` (a counting allocator over 200 blocks
 //! of all four chips, a sampler, GM, live notes, controllers, extra chip
-//! units and a song swap; and a source check for blocking calls):
+//! units, a song swap and a MIDI device as an output; and a source check
+//! for blocking calls):
 //!
 //! - **It never allocates.** Everything it needs is built on the control
 //!   thread: the song's events, routes and instrument map in
@@ -33,8 +34,8 @@ use std::sync::Arc;
 pub enum Command {
     /// Attach (or detach with None) the ring to the MIDI output thread.
     SetMidiOut(Option<rtrb::Producer<MidiMsg>>),
-    /// Send General MIDI tracks to the MIDI output instead of the SoundFont.
-    SetGmToMidi(bool),
+    /// Where sound goes: the speakers, the MIDI output, or both (see [`Output`]).
+    SetOutput(Output),
     Play,
     /// Click for this many ticks at the current tempo, then play from the current position.
     PlayCountIn(Tick),
@@ -59,6 +60,24 @@ pub enum Command {
     /// Semitones a full pitch bend moves (1..=12; default 2).
     SetBendRange(u8),
     Panic,
+}
+
+/// Where the app's sound goes. With a MIDI device in it, every track (chip,
+/// sample, SoundFont, `midi=out`), the live keys and the controllers go to
+/// the port, each track on its route's channel and program
+/// ([`crate::Route`]). Without a port attached it is the speakers whatever
+/// the setting, so an unplugged device falls back to local sound.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Output {
+    /// The app's own synths (chips, sampler, SoundFont); `midi=out` tracks
+    /// play on the SoundFont.
+    #[default]
+    Local,
+    /// The MIDI device only: the local synths stay silent (the metronome
+    /// click still plays here: it is not a note).
+    Midi,
+    /// The MIDI device and the local synths together.
+    Both,
 }
 
 /// A live controller value (see [`Command::Control`]).
@@ -165,6 +184,9 @@ pub struct Sequencer {
     /// Program last sent on each GM channel (255: unknown), so a section's
     /// sound swap changes it only when needed.
     chan_prog: [u8; 16],
+    /// A `slide=` note's pitch glide sent to the MIDI device as pitch bend,
+    /// per channel.
+    glides: [Glide; 16],
     sample_rate: f64,
     metronome: bool,
     /// Count-in ticks remaining; while > 0 the transport clicks but does not move.
@@ -183,6 +205,22 @@ pub const MAX_TRACKS: usize = 1024;
 
 /// Mono samples the oscilloscope buffer in [`Status::scope`] keeps.
 pub const SCOPE_LEN: usize = 2048;
+
+/// A note's `slide=` on a MIDI device: pitch bend from the centre to
+/// `semis` over the chip's glide time, then back to the centre at its note-off.
+#[derive(Default, Clone, Copy)]
+struct Glide {
+    on: bool,
+    key: u8,
+    semis: f32,
+    /// Seconds since the note started.
+    t: f32,
+    /// Last bend sent (-8192..=8191).
+    sent: i16,
+}
+
+/// Seconds a chip `slide=` takes to reach its interval (as the rack's voices).
+const GLIDE_S: f32 = 0.12;
 
 /// A tiny synthesized metronome click (decaying sine).
 #[derive(Default)]
@@ -220,7 +258,7 @@ impl Click {
 
 impl Sequencer {
     fn new(sample_rate: u32) -> Self {
-        Sequencer { playable: None, playing: false, pos: 0.0, next_event: 0, looping: None, mutes: Vec::with_capacity(MAX_TRACKS), active: Vec::with_capacity(256), chan_prog: [255; 16], sample_rate: sample_rate as f64, metronome: false, countin: 0.0, countin_total: 0.0, last_click_beat: i64::MIN, click: Click::default(), loop_wraps: 0, free_run: false }
+        Sequencer { playable: None, playing: false, pos: 0.0, next_event: 0, looping: None, mutes: Vec::with_capacity(MAX_TRACKS), active: Vec::with_capacity(256), chan_prog: [255; 16], glides: [Glide::default(); 16], sample_rate: sample_rate as f64, metronome: false, countin: 0.0, countin_total: 0.0, last_click_beat: i64::MIN, click: Click::default(), loop_wraps: 0, free_run: false }
     }
 
     /// Swap in a song. Returns what must be freed elsewhere: the previous
@@ -236,38 +274,34 @@ impl Sequencer {
         self.mutes.clear();
         let room = self.mutes.capacity();
         self.mutes.extend(p.routes.iter().map(|r| r.muted).take(room));
-        self.setup_channels(&p, synths, true);
+        self.setup_channels(&p, synths);
+        synths.device_setup(&p, false);
         self.next_event = p.event_index_at(self.pos as Tick);
         (self.playable.replace(p), old_defs)
     }
 
-    /// Bank, program and pan of every GM channel the song uses (and of the
-    /// MIDI-out channels when `midi` is set).
-    fn setup_channels(&mut self, p: &Playable, synths: &mut Synths, midi: bool) {
+    /// Bank, program and pan of every SoundFont channel the song uses (GM
+    /// tracks, and `midi=out` tracks, which play there when the output is
+    /// the speakers).
+    fn setup_channels(&mut self, p: &Playable, synths: &mut Synths) {
         for r in &p.routes {
-            match r.kind {
-                RouteKind::Gm => {
-                    self.chan_prog[r.channel as usize & 15] = r.program;
-                    if let Some(gm) = synths.gm.as_mut() {
-                        gm.bank_select(r.channel, r.bank);
-                        gm.program_change(r.channel, r.program);
-                        gm.control_change(r.channel, 10, ((r.pan + 1.0) * 63.5).round().clamp(0.0, 127.0) as u8);
-                    }
-                    if synths.gm_to_midi && midi {
-                        synths.midi_send([0xB0 | r.channel, 0, r.bank]);
-                        synths.midi_send([0xC0 | r.channel, r.program, 0]);
-                    }
+            if matches!(r.kind, RouteKind::Gm | RouteKind::Midi) {
+                self.chan_prog[r.channel as usize & 15] = r.program;
+                if let Some(gm) = synths.gm.as_mut() {
+                    gm.bank_select(r.channel, r.bank);
+                    gm.program_change(r.channel, r.program);
+                    gm.control_change(r.channel, 10, pan_cc(r.pan));
                 }
-                RouteKind::Midi if midi => {
-                    synths.midi_send([0xB0 | r.channel, 0, r.bank]);
-                    synths.midi_send([0xC0 | r.channel, r.program, 0]);
-                }
-                _ => {}
             }
         }
     }
 
     fn all_notes_off(&mut self, synths: &mut Synths) {
+        self.all_notes_off_and(synths, 0);
+    }
+
+    /// All notes off; the MIDI device also gets CC 123 on the channels in `mask`.
+    fn all_notes_off_and(&mut self, synths: &mut Synths, mask: u16) {
         if let Some(p) = &self.playable {
             for (track, key, kind) in self.active.drain(..) {
                 if let Some(r) = p.routes.get(track as usize) {
@@ -276,7 +310,45 @@ impl Sequencer {
             }
         }
         self.active.clear();
-        synths.all_notes_off();
+        self.end_glides(synths);
+        synths.all_notes_off(mask);
+    }
+
+    /// All notes off everywhere, the MIDI device getting CC 123 on every
+    /// channel the song uses as well as those that sounded (stop, output
+    /// change, panic).
+    fn all_notes_off_everywhere(&mut self, synths: &mut Synths) {
+        let mask = self.playable.as_ref().map(|p| p.routes.iter().fold(0u16, |m, r| m | 1 << (r.channel & 15))).unwrap_or(0);
+        self.all_notes_off_and(synths, mask);
+    }
+
+    /// Centre the pitch bend of every channel a glide moved.
+    fn end_glides(&mut self, synths: &mut Synths) {
+        for (ch, g) in self.glides.iter_mut().enumerate() {
+            if g.on {
+                if g.sent != 0 {
+                    synths.dev_bend(ch as u8, 0);
+                }
+                *g = Glide::default();
+            }
+        }
+    }
+
+    /// Move the device's glides on by `secs` of audio.
+    fn advance_glides(&mut self, secs: f32, synths: &mut Synths) {
+        let range = synths.rack.bend_range.max(1.0);
+        for (ch, g) in self.glides.iter_mut().enumerate() {
+            if !g.on {
+                continue;
+            }
+            g.t += secs;
+            let bend = ((g.semis / range) * (g.t / GLIDE_S).min(1.0) * 8192.0).round().clamp(-8192.0, 8191.0) as i16;
+            // a step of 64 is a 64th of the range: smooth enough, few messages
+            if (bend - g.sent).abs() >= 64 || (g.t >= GLIDE_S && bend != g.sent) {
+                g.sent = bend;
+                synths.dev_bend(ch as u8, bend);
+            }
+        }
     }
 
     fn seek(&mut self, tick: Tick, synths: &mut Synths) {
@@ -301,13 +373,34 @@ impl Sequencer {
                 // volume automation is read at the note's start (a held note keeps its level)
                 let gain = r.gain * p.volume_at(e.track as usize, e.tick);
                 let vel = ((vel as f32 * gain).round() as i32).clamp(1, 127) as u8;
-                if kind == RouteKind::Gm {
-                    // a section's swap (or the end of one) changes the channel's program
-                    let ch = r.channel as usize & 15;
-                    let want = e.program.unwrap_or(r.program);
-                    if self.chan_prog[ch] != want {
-                        self.chan_prog[ch] = want;
-                        synths.program_change(r.channel, want);
+                let ch = r.channel as usize & 15;
+                // a section's swap (or the end of one) changes the channel's program
+                let want = e.program.unwrap_or(r.program);
+                if kind == RouteKind::Gm && self.chan_prog[ch] != want {
+                    self.chan_prog[ch] = want;
+                    synths.gm_program(r.channel, want);
+                }
+                if synths.device() {
+                    if r.bank != 128 {
+                        synths.dev_program(r.channel, want);
+                    }
+                    // vibrato as the mod wheel: the note's own, else the sound's
+                    let note_vib = score::attr(effects, "vib").and_then(|v| v.split('/').nth(1)).and_then(|d| d.trim().parse::<f32>().ok());
+                    let modulation = note_vib.map(|d| (d / 0.25 * 127.0).round().clamp(16.0, 127.0) as u8).unwrap_or(r.modulation);
+                    synths.dev_cc(r.channel, 1, modulation);
+                    let slide = score::attr(effects, "slide").and_then(|v| v.trim_start_matches('+').parse::<f32>().ok()).filter(|s| *s != 0.0);
+                    let g = &mut self.glides[ch];
+                    if let Some(semis) = slide {
+                        if g.sent != 0 {
+                            synths.dev_bend(r.channel, 0);
+                        }
+                        *g = Glide { on: true, key, semis, t: 0.0, sent: 0 };
+                    } else if g.on {
+                        // a plain note on the channel ends the glide
+                        if g.sent != 0 {
+                            synths.dev_bend(r.channel, 0);
+                        }
+                        *g = Glide::default();
                     }
                 }
                 synths.note_on(e.track, kind, r.channel, key, vel, effects);
@@ -317,6 +410,13 @@ impl Sequencer {
             }
             EventKind::NoteOff { key } => {
                 synths.note_off(kind, r.channel, key);
+                let g = &mut self.glides[r.channel as usize & 15];
+                if g.on && g.key == key {
+                    if g.sent != 0 {
+                        synths.dev_bend(r.channel, 0);
+                    }
+                    *g = Glide::default();
+                }
                 if let Some(i) = self.active.iter().position(|a| (a.0, a.1) == (e.track, key)) {
                     self.active.swap_remove(i);
                 }
@@ -418,6 +518,7 @@ impl Sequencer {
                 self.click.render_add(&mut out[done * 2..(done + frames) * 2]);
                 done += frames;
                 self.pos += frames as f64 * tpf;
+                self.advance_glides((frames as f64 / self.sample_rate) as f32, synths);
             }
             if hit_loop && self.pos >= boundary - 1e-6 {
                 let start = self.looping.unwrap().0;
@@ -455,21 +556,53 @@ pub struct Synths {
     pub chips: Vec<Box<dyn chips::ChipSynth>>,
     /// Ring to the MIDI output thread (None = no port open).
     pub midi: Option<rtrb::Producer<MidiMsg>>,
-    /// Route General MIDI tracks to the MIDI output instead of the SoundFont.
-    pub gm_to_midi: bool,
+    /// Where notes go (see [`Output`]).
+    pub output: Output,
+    /// What the MIDI device was last sent per channel, so a song swap only
+    /// sends what changed (255: unknown): program, bank (CC 0), mod (CC 1),
+    /// volume (CC 7), pan (CC 10).
+    dev_prog: [u8; 16],
+    dev_cc: [[u8; 4]; 16],
+    /// Channels the device got a note-on on since their last CC 123.
+    dev_used: u16,
+}
+
+/// CC 10 for a pan of -1..1.
+fn pan_cc(pan: f32) -> u8 {
+    ((pan + 1.0) * 63.5).round().clamp(0.0, 127.0) as u8
 }
 
 impl Synths {
+    fn new(gm: Option<Box<GmSynth>>, rack: Rack) -> Synths {
+        Synths { gm, rack, chips: Vec::new(), midi: None, output: Output::Local, dev_prog: [255; 16], dev_cc: [[255; 4]; 16], dev_used: 0 }
+    }
+
+    /// The local synths play: the output is the speakers (or both), or the
+    /// MIDI device is not attached.
+    fn local(&self) -> bool {
+        self.output != Output::Midi || self.midi.is_none()
+    }
+
+    /// The MIDI device plays: the output includes it and a port is attached.
+    pub fn device(&self) -> bool {
+        self.output != Output::Local && self.midi.is_some()
+    }
+
     fn note_on(&mut self, track: u16, kind: RouteKind, channel: u8, key: u8, vel: u8, effects: &[(String, String)]) {
+        if self.device() {
+            self.dev_used |= 1 << (channel & 15);
+            self.midi_send([0x90 | (channel & 15), key & 127, vel.clamp(1, 127)]);
+        }
+        if !self.local() {
+            return;
+        }
         match kind {
-            RouteKind::Gm if self.gm_to_midi && self.midi.is_some() => self.midi_send([0x90 | (channel & 15), key & 127, vel.clamp(1, 127)]),
-            RouteKind::Gm => {
+            RouteKind::Gm | RouteKind::Midi => {
                 if let Some(g) = self.gm.as_mut() {
                     g.note_on(channel, key, vel)
                 }
             }
             RouteKind::Inst(id) => self.rack.note_on_track(track, id, key, vel, effects),
-            RouteKind::Midi => self.midi_send([0x90 | (channel & 15), key & 127, vel.clamp(1, 127)]),
             RouteKind::Chip(i) => {
                 if let Some(c) = self.chips.get_mut(i as usize) {
                     c.note_on(channel, key, vel)
@@ -478,15 +611,18 @@ impl Synths {
         }
     }
     fn note_off(&mut self, kind: RouteKind, channel: u8, key: u8) {
+        if self.device() {
+            self.midi_send([0x80 | (channel & 15), key & 127, 0]);
+        }
+        // local voices get their note-off whatever the output: one may have
+        // started before the output changed
         match kind {
-            RouteKind::Gm if self.gm_to_midi && self.midi.is_some() => self.midi_send([0x80 | (channel & 15), key & 127, 0]),
-            RouteKind::Gm => {
+            RouteKind::Gm | RouteKind::Midi => {
                 if let Some(g) = self.gm.as_mut() {
                     g.note_off(channel, key)
                 }
             }
             RouteKind::Inst(id) => self.rack.note_off(id, key),
-            RouteKind::Midi => self.midi_send([0x80 | (channel & 15), key & 127, 0]),
             RouteKind::Chip(i) => {
                 if let Some(c) = self.chips.get_mut(i as usize) {
                     c.note_off(channel, key)
@@ -494,22 +630,86 @@ impl Synths {
             }
         }
     }
-    /// Program change on a GM channel (SoundFont, or the MIDI output when GM
-    /// tracks go there).
-    fn program_change(&mut self, channel: u8, program: u8) {
-        if self.gm_to_midi && self.midi.is_some() {
-            self.midi_send([0xC0 | (channel & 15), program & 127, 0]);
-        } else if let Some(g) = self.gm.as_mut() {
+    /// Program change on a SoundFont channel.
+    fn gm_program(&mut self, channel: u8, program: u8) {
+        if let Some(g) = self.gm.as_mut() {
             g.program_change(channel, program);
         }
     }
-    /// A control change to the GM synth's channel (and the MIDI output when
-    /// GM tracks go there).
+    /// A control change to the SoundFont's channel.
     fn gm_cc(&mut self, channel: u8, cc: u8, value: u8) {
-        if self.gm_to_midi && self.midi.is_some() {
-            self.midi_send([0xB0 | (channel & 15), cc, value]);
-        } else if let Some(g) = self.gm.as_mut() {
+        if let Some(g) = self.gm.as_mut() {
             g.control_change(channel, cc, value);
+        }
+    }
+    /// Program change on the device's channel, when it differs from the last one sent.
+    fn dev_program(&mut self, channel: u8, program: u8) {
+        let ch = channel as usize & 15;
+        if self.device() && self.dev_prog[ch] != program & 127 {
+            self.dev_prog[ch] = program & 127;
+            self.midi_send([0xC0 | ch as u8, program & 127, 0]);
+        }
+    }
+    /// A control change on the device's channel; bank, mod, volume and pan
+    /// only when they differ from the last value sent.
+    fn dev_cc(&mut self, channel: u8, cc: u8, value: u8) {
+        if !self.device() {
+            return;
+        }
+        let ch = channel as usize & 15;
+        let slot = match cc {
+            0 => Some(0),
+            1 => Some(1),
+            7 => Some(2),
+            10 => Some(3),
+            _ => None,
+        };
+        if let Some(i) = slot {
+            if self.dev_cc[ch][i] == value & 127 {
+                return;
+            }
+            self.dev_cc[ch][i] = value & 127;
+            if cc == 0 {
+                // a new bank takes effect with the next program change
+                self.dev_prog[ch] = 255;
+            }
+        }
+        self.midi_send([0xB0 | ch as u8, cc, value & 127]);
+    }
+    /// Pitch bend on the device's channel, -8192..=8191.
+    fn dev_bend(&mut self, channel: u8, value: i16) {
+        if self.device() {
+            let b = (value.clamp(-8192, 8191) as i32 + 8192) as u16;
+            self.midi_send([0xE0 | (channel & 15), (b & 0x7f) as u8, (b >> 7) as u8]);
+        }
+    }
+    /// Bank, program, volume, pan, mod and bend range of every channel the
+    /// song uses, on the MIDI device. `force` sends them all (playback starts,
+    /// the device became the output); otherwise only what changed (a song
+    /// edit, a track's new sound).
+    fn device_setup(&mut self, p: &Playable, force: bool) {
+        if !self.device() {
+            return;
+        }
+        if force {
+            self.dev_prog = [255; 16];
+            self.dev_cc = [[255; 4]; 16];
+        }
+        let semis = self.rack.bend_range.round().clamp(1.0, 12.0) as u8;
+        for r in &p.routes {
+            let ch = r.channel & 15;
+            let fresh = self.dev_prog[ch as usize] == 255 && self.dev_cc[ch as usize][2] == 255;
+            self.dev_cc(ch, 0, if r.bank < 128 { r.bank } else { 0 });
+            self.dev_program(ch, r.program);
+            self.dev_cc(ch, 7, 100);
+            self.dev_cc(ch, 10, pan_cc(r.pan));
+            self.dev_cc(ch, 1, r.modulation);
+            if fresh {
+                // RPN 0 (pitch bend sensitivity), then the null RPN
+                for (cc, v) in [(101, 0), (100, 0), (6, semis), (38, 0), (101, 127), (100, 127)] {
+                    self.midi_send([0xB0 | ch, cc, v]);
+                }
+            }
         }
     }
     fn midi_send(&mut self, msg: MidiMsg) {
@@ -518,15 +718,21 @@ impl Synths {
         }
     }
 
-    fn all_notes_off(&mut self) {
+    /// Silence the local synths, and on the MIDI device send CC 123 on the
+    /// channels that sounded and those in `mask`.
+    fn all_notes_off(&mut self, mask: u16) {
         if let Some(g) = self.gm.as_mut() {
             g.all_notes_off();
         }
         self.rack.all_notes_off();
-        if self.midi.is_some() {
+        if self.device() {
+            let chans = self.dev_used | mask;
             for ch in 0..16u8 {
-                self.midi_send([0xB0 | ch, 123, 0]);
+                if chans & (1 << ch) != 0 {
+                    self.midi_send([0xB0 | ch, 123, 0]);
+                }
             }
+            self.dev_used = 0;
         }
         for c in &mut self.chips {
             c.all_notes_off();
@@ -557,8 +763,9 @@ impl AudioEngine {
         match cmd {
             Command::Play => {
                 self.seq.playing = true;
-                if let Some(p) = &self.seq.playable {
+                if let Some(p) = self.seq.playable.clone() {
                     self.seq.next_event = p.event_index_at(self.seq.pos as Tick);
+                    self.synths.device_setup(&p, true);
                 }
             }
             Command::PlayCountIn(ticks) => {
@@ -566,40 +773,32 @@ impl AudioEngine {
                 self.seq.countin_total = ticks as f64;
                 self.seq.last_click_beat = i64::MIN;
                 self.seq.playing = true;
-                if let Some(p) = &self.seq.playable {
+                if let Some(p) = self.seq.playable.clone() {
                     self.seq.next_event = p.event_index_at(self.seq.pos as Tick);
+                    self.synths.device_setup(&p, true);
                 }
             }
             Command::Stop => {
                 self.seq.playing = false;
                 self.seq.countin = 0.0;
-                self.seq.all_notes_off(&mut self.synths);
+                self.seq.all_notes_off_everywhere(&mut self.synths);
             }
             Command::SetMetronome(on) => self.seq.metronome = on,
-            Command::SetGmToMidi(on) => {
-                self.seq.all_notes_off(&mut self.synths);
-                self.synths.gm_to_midi = on;
-                if let Some(pl) = self.seq.playable.clone() {
-                    for r in &pl.routes {
-                        if matches!(r.kind, RouteKind::Gm | RouteKind::Midi) {
-                            self.synths.midi_send([0xB0 | r.channel, 0, r.bank]);
-                            self.synths.midi_send([0xC0 | r.channel, r.program, 0]);
-                        }
-                    }
+            Command::SetOutput(o) => {
+                // notes sounding where sound went until now stop there
+                self.seq.all_notes_off_everywhere(&mut self.synths);
+                self.synths.output = o;
+                if let Some(p) = self.seq.playable.clone() {
+                    self.synths.device_setup(&p, true);
                 }
             }
             Command::SetMidiOut(p) => {
+                self.seq.all_notes_off_everywhere(&mut self.synths);
                 if let Some(old) = std::mem::replace(&mut self.synths.midi, p) {
                     self.discard(Trash::MidiOut(old));
                 }
-                // re-send programs for MIDI routes
                 if let Some(pl) = self.seq.playable.clone() {
-                    for r in &pl.routes {
-                        if let RouteKind::Midi = r.kind {
-                            self.synths.midi_send([0xB0 | r.channel, 0, r.bank]);
-                            self.synths.midi_send([0xC0 | r.channel, r.program, 0]);
-                        }
-                    }
+                    self.synths.device_setup(&pl, true);
                 }
             }
             Command::Seek(t) => self.seq.seek(t, &mut self.synths),
@@ -620,6 +819,13 @@ impl AudioEngine {
                     if let Some(p) = self.seq.playable.clone() {
                         if let Some(r) = p.routes.get(t as usize) {
                             let ch = r.channel;
+                            let g = &mut self.seq.glides[ch as usize & 15];
+                            if g.on && g.sent != 0 {
+                                self.synths.dev_bend(ch, 0);
+                            }
+                            if g.on {
+                                *g = Glide::default();
+                            }
                             let mut i = 0;
                             while i < self.seq.active.len() {
                                 if self.seq.active[i].0 == t {
@@ -662,7 +868,7 @@ impl AudioEngine {
                     self.discard(Trash::Gm(old));
                 }
                 if let Some(p) = self.seq.playable.clone() {
-                    self.seq.setup_channels(&p, &mut self.synths, false);
+                    self.seq.setup_channels(&p, &mut self.synths);
                 }
                 let semis = self.synths.rack.bend_range.round() as u8;
                 if semis != 2 {
@@ -672,10 +878,17 @@ impl AudioEngine {
             Command::SetBendRange(semis) => {
                 let semis = semis.clamp(1, 12);
                 self.synths.rack.bend_range = semis as f32;
+                let device_mask = match &self.seq.playable {
+                    Some(p) if self.synths.device() => p.routes.iter().fold(0u16, |m, r| m | 1 << (r.channel & 15)),
+                    _ => 0,
+                };
                 for ch in 0..16u8 {
                     // RPN 0 (pitch bend sensitivity), then the null RPN
                     for (cc, v) in [(101, 0), (100, 0), (6, semis), (38, 0), (101, 127), (100, 127)] {
                         self.synths.gm_cc(ch, cc, v);
+                        if device_mask & (1 << ch) != 0 {
+                            self.synths.dev_cc(ch, cc, v);
+                        }
                     }
                 }
                 // re-push sounding voices with the new range
@@ -686,18 +899,31 @@ impl AudioEngine {
                 }
             }
             Command::Panic => {
-                self.seq.all_notes_off(&mut self.synths);
+                self.seq.all_notes_off_everywhere(&mut self.synths);
                 self.synths.rack.reset_live();
+                let device_mask = match &self.seq.playable {
+                    Some(p) if self.synths.device() => p.routes.iter().fold(0u16, |m, r| m | 1 << (r.channel & 15)),
+                    _ => 0,
+                };
                 for ch in 0..16u8 {
                     self.synths.gm_cc(ch, 121, 0);
+                    if device_mask & (1 << ch) != 0 {
+                        // reset all controllers; CC 7 and CC 10 go back to the track's
+                        self.synths.dev_cc(ch, 121, 0);
+                        self.synths.dev_bend(ch, 0);
+                    }
+                }
+                if let Some(p) = self.seq.playable.clone() {
+                    self.synths.device_setup(&p, true);
                 }
             }
         }
     }
 
     /// A live controller on `track`: the rack keeps it per track (the
-    /// track's chip notes, section swaps included); a GM or MIDI-out track
-    /// also gets the message on its channel.
+    /// track's chip notes, section swaps included); a GM or `midi=out` track
+    /// also gets the message on the SoundFont's channel, and with a MIDI
+    /// device as the output every track gets it on its device channel.
     fn control(&mut self, track: u16, ctl: Control) {
         let rack = &mut self.synths.rack;
         match ctl {
@@ -708,18 +934,16 @@ impl AudioEngine {
         }
         let Some(p) = &self.seq.playable else { return };
         let Some(r) = p.routes.get(track as usize) else { return };
-        if !matches!(r.kind, RouteKind::Gm | RouteKind::Midi) {
-            return;
-        }
         let ch = r.channel & 15;
-        let to_midi = r.kind == RouteKind::Midi || (self.synths.gm_to_midi && self.synths.midi.is_some());
+        let soundfont = matches!(r.kind, RouteKind::Gm | RouteKind::Midi);
         match ctl {
             Control::Bend(v) => {
                 let b = (v.clamp(-8192, 8191) as i32 + 8192) as u16;
-                if to_midi {
-                    self.synths.midi_send([0xE0 | ch, (b & 0x7f) as u8, (b >> 7) as u8]);
-                } else if let Some(g) = self.synths.gm.as_mut() {
-                    g.pitch_bend(ch, b);
+                self.synths.dev_bend(ch, v);
+                if soundfont {
+                    if let Some(g) = self.synths.gm.as_mut() {
+                        g.pitch_bend(ch, b);
+                    }
                 }
             }
             Control::Mod(v) | Control::Volume(v) | Control::Expression(v) => {
@@ -728,10 +952,9 @@ impl AudioEngine {
                     Control::Volume(_) => 7,
                     _ => 11,
                 };
-                if to_midi {
-                    self.synths.midi_send([0xB0 | ch, cc, v.min(127)]);
-                } else if let Some(g) = self.synths.gm.as_mut() {
-                    g.control_change(ch, cc, v.min(127));
+                self.synths.dev_cc(ch, cc, v.min(127));
+                if soundfont {
+                    self.synths.gm_cc(ch, cc, v.min(127));
                 }
             }
         }
@@ -814,7 +1037,7 @@ pub fn create(sample_rate: u32, buffer_frames: u32, gm: Option<GmSynth>) -> (Aud
     let status = Arc::new(Status { voices: std::sync::Mutex::new(Vec::with_capacity(rack.max_channels())), scope: std::sync::Mutex::new(Vec::with_capacity(SCOPE_LEN)), ..Default::default() });
     status.sample_rate.store(sample_rate, Ordering::Relaxed);
     status.buffer_frames.store(buffer_frames, Ordering::Relaxed);
-    let engine = AudioEngine { seq: Sequencer::new(sample_rate), synths: Synths { gm: gm.map(Box::new), rack, chips: Vec::new(), midi: None, gm_to_midi: false }, rx, trash: trash_tx, status: status.clone(), gain: 0.8 };
+    let engine = AudioEngine { seq: Sequencer::new(sample_rate), synths: Synths::new(gm.map(Box::new), rack), rx, trash: trash_tx, status: status.clone(), gain: 0.8 };
     (engine, EngineHandle { tx, trash: trash_rx, status })
 }
 
@@ -956,5 +1179,120 @@ mod tests {
         eng.render(&mut buf);
         assert_eq!(eng.synths.rack.live(0), chips::LiveCtl::default());
         assert_eq!(eng.synths.rack.live(1), chips::LiveCtl::default());
+    }
+
+    /// An engine with a MIDI ring attached (no port: the test reads the
+    /// ring the port's thread would drain), the output set and `song` loaded.
+    fn device_engine(song: score::Song, output: Output) -> (AudioEngine, EngineHandle, rtrb::Consumer<MidiMsg>) {
+        let (mut eng, mut h) = create(48000, 256, None);
+        let (tx, rx) = rtrb::RingBuffer::new(8192);
+        h.send(Command::SetMidiOut(Some(tx)));
+        h.send(Command::SetOutput(output));
+        h.send(Command::SetSong(Arc::new(Playable::new(Arc::new(song)))));
+        let mut buf = vec![0f32; 512];
+        eng.render(&mut buf);
+        (eng, h, rx)
+    }
+
+    fn drain(rx: &mut rtrb::Consumer<MidiMsg>) -> Vec<MidiMsg> {
+        let mut v = Vec::new();
+        while let Ok(m) = rx.pop() {
+            v.push(m);
+        }
+        v
+    }
+
+    /// Render `secs` seconds; returns the output's peak.
+    fn run(eng: &mut AudioEngine, secs: f64) -> f32 {
+        let mut buf = vec![0f32; 512];
+        let mut peak = 0f32;
+        for _ in 0..(secs * 48000.0 / 256.0) as usize {
+            eng.render(&mut buf);
+            peak = buf.iter().fold(peak, |p, s| p.max(s.abs()));
+        }
+        peak
+    }
+
+    #[test]
+    fn midi_output_sends_every_chip_track_on_its_own_channel() {
+        let (mut eng, mut h, mut rx) = device_engine(crate::presets::demo_song("nes"), Output::Midi);
+        drain(&mut rx);
+        h.send(Command::Play);
+        let peak = run(&mut eng, 2.0);
+        let msgs = drain(&mut rx);
+        let on_chans: std::collections::BTreeSet<u8> = msgs.iter().filter(|m| m[0] & 0xF0 == 0x90).map(|m| m[0] & 15).collect();
+        assert_eq!(on_chans.into_iter().collect::<Vec<_>>(), vec![0, 1, 9], "lead, bass, drums on 10");
+        let first_on = msgs.iter().position(|m| m[0] & 0xF0 == 0x90).unwrap();
+        let progs: Vec<(u8, u8)> = msgs[..first_on].iter().filter(|m| m[0] & 0xF0 == 0xC0).map(|m| (m[0] & 15, m[1])).collect();
+        assert!(progs.contains(&(0, 80)) && progs.contains(&(1, 38)), "programs before the first note: {progs:?}");
+        assert!(msgs.iter().any(|m| m[0] & 0xF0 == 0x80), "note-offs too");
+        assert_eq!(peak, 0.0, "the chips stay silent with the device as the only output");
+        // stop: all notes off on every channel the song uses
+        h.send(Command::Stop);
+        run(&mut eng, 0.01);
+        let offs: Vec<u8> = drain(&mut rx).iter().filter(|m| m[0] & 0xF0 == 0xB0 && m[1] == 123).map(|m| m[0] & 15).collect();
+        assert_eq!(offs, vec![0, 1, 9]);
+    }
+
+    #[test]
+    fn both_plays_here_and_on_the_device_and_local_sends_nothing() {
+        let (mut eng, mut h, mut rx) = device_engine(crate::presets::demo_song("nes"), Output::Both);
+        h.send(Command::Play);
+        assert!(run(&mut eng, 1.0) > 0.01, "the chips play");
+        assert!(drain(&mut rx).iter().any(|m| m[0] & 0xF0 == 0x90), "and the device gets notes");
+        let (mut eng, mut h, mut rx) = device_engine(crate::presets::demo_song("nes"), Output::Local);
+        h.send(Command::Play);
+        h.send(Command::NoteOn { track: 0, key: 60, vel: 100 });
+        h.send(Command::Control { track: 0, ctl: Control::Bend(4000) });
+        assert!(run(&mut eng, 1.0) > 0.01);
+        h.send(Command::Stop);
+        run(&mut eng, 0.01);
+        assert!(drain(&mut rx).is_empty(), "speakers only: the port gets nothing");
+    }
+
+    #[test]
+    fn switching_the_output_to_the_device_sets_its_channels_up() {
+        let (mut eng, mut h, mut rx) = device_engine(crate::presets::demo_song("nes"), Output::Local);
+        h.send(Command::SetOutput(Output::Midi));
+        run(&mut eng, 0.01);
+        let msgs = drain(&mut rx);
+        assert!(msgs.contains(&[0xC0, 80, 0]) && msgs.contains(&[0xC1, 38, 0]), "{msgs:?}");
+        assert!(msgs.contains(&[0xB0, 7, 100]) && msgs.contains(&[0xB0, 10, 64]), "volume and pan");
+        // a song edit that changes nothing sends nothing; a new program sends one change
+        let mut song = crate::presets::demo_song("nes");
+        h.send(Command::SetSong(Arc::new(Playable::new(Arc::new(song.clone())))));
+        run(&mut eng, 0.01);
+        assert!(drain(&mut rx).is_empty());
+        song.tracks[0].program = 81;
+        h.send(Command::SetSong(Arc::new(Playable::new(Arc::new(song)))));
+        run(&mut eng, 0.01);
+        assert_eq!(drain(&mut rx), vec![[0xC0, 81, 0]]);
+    }
+
+    #[test]
+    fn a_slide_goes_out_as_pitch_bend_and_comes_back() {
+        let text = "# SCORE v2\ntempo: 120 bpm\n## INSTRUMENT 0 \"sq\" chip=nes voice=pulse\n## TRACK 0 \"L\" channel=0 program=80 instrument=0\n001:01.00 C4 1 v100 slide=+2\n";
+        let (mut eng, mut h, mut rx) = device_engine(score::parse_score(text).unwrap(), Output::Midi);
+        h.send(Command::Play);
+        run(&mut eng, 1.0);
+        let bends: Vec<u16> = drain(&mut rx).iter().filter(|m| m[0] == 0xE0).map(|m| m[1] as u16 | (m[2] as u16) << 7).collect();
+        assert!(bends.len() >= 3, "{bends:?}");
+        assert_eq!(*bends.iter().max().unwrap(), 8191 + 8192, "two semitones is the whole default range");
+        assert_eq!(*bends.last().unwrap(), 8192, "centred at the note-off");
+    }
+
+    #[test]
+    fn a_midi_out_sound_still_routes_and_live_keys_follow_the_track() {
+        let text = "# SCORE v2\ntempo: 120 bpm\n## INSTRUMENT 0 \"m\" midi=out channel=3 program=5\n## INSTRUMENT 1 \"sq\" chip=nes voice=pulse\n## TRACK 0 \"M\" channel=0 instrument=0\n001:01.00 C4 1 v100\n## TRACK 1 \"L\" channel=1 program=80 instrument=1\n";
+        let (mut eng, mut h, mut rx) = device_engine(score::parse_score(text).unwrap(), Output::Midi);
+        h.send(Command::Play);
+        run(&mut eng, 0.3);
+        let msgs = drain(&mut rx);
+        assert!(msgs.contains(&[0xC3, 5, 0]) && msgs.contains(&[0x93, 60, 100]), "{msgs:?}");
+        h.send(Command::NoteOn { track: 1, key: 64, vel: 90 });
+        h.send(Command::Control { track: 1, ctl: Control::Bend(-8192) });
+        h.send(Command::NoteOff { track: 1, key: 64 });
+        run(&mut eng, 0.01);
+        assert_eq!(drain(&mut rx), vec![[0x91, 64, 90], [0xE1, 0, 0], [0x81, 64, 0]]);
     }
 }
