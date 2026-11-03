@@ -1,0 +1,105 @@
+# SCORE v2
+title: Hardware synth tour
+tempo: 128 bpm
+time_signature: 4/4
+grid: 1/16 note (4 units per beat)
+key: A minor
+preset: gameboy
+
+# Four bars that also sound right on a General MIDI synth (Setup > Output):
+# an arpeggio chord sound that steps on the synth as on the Game Boy, a
+# noise track written at pitches that plays kick / snare / hats by octave on
+# channel 10, a noise snare pinned to the GM snare (gmkey=), a bass with its
+# own GM program (gm=), and a SoundFont pad that pans left to right (pan
+# lane) under a volume swell.
+
+## INSTRUMENT 0  "arp chord"  chip=gameboy  voice=pulse  duty=50  env=organ  arp=0,3,7  arpspeed=2  gm=81
+## INSTRUMENT 1  "bass"       chip=gameboy  voice=wave   wave=bass  env=bass  gm=38
+## INSTRUMENT 2  "noise"      chip=gameboy  voice=noise  env=0,0.08,0,0.02
+## INSTRUMENT 3  "snare"      chip=gameboy  voice=noise  env=0,0.15,0,0.05  gmkey=Snare
+
+## TRACK 0  "Chords"  channel=0  instrument=0
+001:01.00  A3  1.75  v96
+001:03.00  A3  1.75  v90
+002:01.00  F3  1.75  v96
+002:03.00  F3  1.75  v90
+003:01.00  C4  1.75  v96
+003:03.00  C4  1.75  v90
+004:01.00  G3  1.75  v96
+004:03.00  G3  1.75  v90
+
+## TRACK 1  "Bass"  channel=1  instrument=1
+001:01.00  A2  0.5  v100
+001:02.00  A2  0.5  v84
+001:03.00  A2  0.5  v100
+001:04.00  A2  0.5  v84
+002:01.00  F2  0.5  v100
+002:02.00  F2  0.5  v84
+002:03.00  F2  0.5  v100
+002:04.00  F2  0.5  v84
+003:01.00  C3  0.5  v100
+003:02.00  C3  0.5  v84
+003:03.00  C3  0.5  v100
+003:04.00  C3  0.5  v84
+004:01.00  G2  0.5  v100
+004:02.00  G2  0.5  v84
+004:03.00  G2  0.5  v100
+004:04.00  G2  0.5  v84
+
+## TRACK 2  "Noise"  channel=2  instrument=2
+001:01.00  C2  0.25  v110
+001:01.50  C4  0.25  v80
+001:02.00  C4  0.25  v80
+001:02.50  C4  0.25  v80
+001:03.00  C4  0.25  v80
+001:03.50  C2  0.25  v110
+001:04.00  C4  0.25  v80
+001:04.50  C4  0.25  v80
+002:01.00  C2  0.25  v110
+002:01.50  C4  0.25  v80
+002:02.00  C4  0.25  v80
+002:02.50  C4  0.25  v80
+002:03.00  C4  0.25  v80
+002:03.50  C2  0.25  v110
+002:04.00  C4  0.25  v80
+002:04.50  C4  0.25  v80
+003:01.00  C2  0.25  v110
+003:01.50  C4  0.25  v80
+003:02.00  C4  0.25  v80
+003:02.50  C4  0.25  v80
+003:03.00  C4  0.25  v80
+003:03.50  C2  0.25  v110
+003:04.00  C4  0.25  v80
+003:04.50  C4  0.25  v80
+004:01.00  C2  0.25  v110
+004:01.50  C4  0.25  v80
+004:02.00  C4  0.25  v80
+004:02.50  C4  0.25  v80
+004:03.00  C4  0.25  v80
+004:03.50  C2  0.25  v110
+004:04.00  C4  0.25  v80
+004:04.50  C6  0.25  v80
+
+## TRACK 3  "Snare"  channel=3  instrument=3
+001:02.00  C4  0.5  v100
+001:04.00  C4  0.5  v100
+002:02.00  C4  0.5  v100
+002:04.00  C4  0.5  v100
+003:02.00  C4  0.5  v100
+003:04.00  C4  0.5  v100
+004:02.00  C4  0.5  v100
+004:04.00  C4  0.5  v100
+
+## TRACK 4  "Pad"  channel=4  program=89
+001:01.00  A4  4  v70
+002:01.00  F4  4  v70
+003:01.00  E4  4  v70
+004:01.00  D4  4  v70
+
+## AUTOMATION track=4  param=volume
+001:01.00  40
+003:01.00  100
+
+## AUTOMATION track=4  param=pan
+001:01.00  -80
+004:04.00  80

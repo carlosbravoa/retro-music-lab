@@ -22,22 +22,26 @@ and delete items as they land. (NES DPCM landed in wave B.)
   outlines); the ghost passes show only the notes.
 - **Bend on drum kits.**
 
-## MIDI device output (left out of wave H)
+## MIDI device output (left out of wave I)
 
-- **Arpeggios on the device.** A chip note's `arp=` (and an instrument's
-  arp chords) plays only its written note on a MIDI device; the steps
-  would need per-block note-on/off from the audio thread.
-- **Track volume as CC 7.** The device gets CC 7 = 100 and the track
-  volume (and the volume lane) scaled into velocity, as the SoundFont;
-  volume and pan automation as CCs need the per-block CC path that pan
-  automation needs too.
-- **Device latency in Both.** Notes reach the device a buffer earlier
-  than the speakers play them; no compensation (the old SCOPE.md note).
-- **Noise voices on channel 10** play whatever GM drum their key names;
-  a chip noise track written at pitches (not drum names) sounds random
-  there. A key map per noise sound would fix it.
-- **Desktop hot-plug** polls the port list every two seconds while a
-  device is chosen; an ALSA announce subscription would be instant.
+- **Chip tracks' pan on the speakers.** The pan lane moves SoundFont
+  tracks and every track on a MIDI device, but the chip rack mixes each
+  chip unit in mono and shares units between tracks, so a chip track's
+  pan (and its lane) is not heard on the speakers. It would need a
+  per-voice pan in the cores or one unit per panned track.
+- **Device delay is the nominal buffer.** In Both the device waits the
+  SDL buffer (e.g. 5 ms at 256 frames); PipeWire/Pulse add their own
+  latency on top, so the speakers may still trail the synth a little.
+  A measured value, or a millisecond field instead of auto / 0 ms.
+- **Shared channels.** Tracks that share a device channel (drum tracks on
+  10, more than 15 melodic tracks) get CC 7 / CC 10 from the first one;
+  the others fold their volume into velocity and their pan lane is not
+  sent.
+- **A section swap to a percussion chip sound on a melodic track** plays
+  the drum-ladder keys on that track's melodic channel (with its program)
+  rather than on channel 10.
+- **`arpspeed=` as a note effect** is listed by the checker but neither
+  the chips nor the device read it (both use the sound's `arpspeed=`).
 
 ## Platform and UI
 

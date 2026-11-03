@@ -189,7 +189,9 @@ counter-line), per-section instrument swaps. Song-level loop vs section loop.
 Embedded MCP server (section 7). MIDI export (per-track, GM programs from the
 preset mapping, chip effects as CC where sensible: duty→CC70-ish timbre, vib→CC1,
 slide→pitch bend). Per-track MIDI-out live to the DOREMiDi/GM synth with
-latency compensation. Settings persistence. `README.md`, `docs/`, demo songs.
+latency compensation (built as: with the synth and the speakers both
+playing, the synth waits one audio buffer; alone it plays at once).
+Settings persistence. `README.md`, `docs/`, demo songs.
 *Done when Claude Code, connected to the running app, can add a counter-melody
 to the open song and Carlos hears it without touching the keyboard.*
 

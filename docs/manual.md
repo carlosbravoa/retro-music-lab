@@ -233,7 +233,12 @@ The **Sound tab** shows the selected track's sound and edits it:
   wave, DMC…), duty or waveform, drum kit, the envelope (attack, decay,
   sustain, release, with a graph and presets), and modulation (vibrato,
   arpeggio and duty macros). The SID adds its filter and ring / sync, the
-  POKEY its distortions and clock, the Game Boy its wavetable.
+  POKEY its distortions and clock, the Game Boy its wavetable. Last comes
+  **On a MIDI device**: the General MIDI **Program** the sound plays when a
+  MIDI device is the sound output (`gm=`; *auto* shows the one the app
+  picks for the voice) and, for drums, the **Drum** every note plays on
+  channel 10 (`gmkey=`; *auto* for a noise sound plays by pitch, see
+  below). The chips ignore both.
 - File > Save as template keeps a whole set of sounds and tracks for new
   songs.
 
@@ -342,6 +347,13 @@ exports write what they sound like, and the checker counts them):
   click adds a point, drag moves it, right-click removes it, double-click
   clears the lane (touch: tap, drag, long-press, double-tap). Chips read the
   level at each note's start.
+- **Pan lane**: Pan, under Vol (or View > Pan lane), edited the same way:
+  up is right, down is left, the middle line is the centre. While a track
+  has points they are its pan; without, the faint line shows the track's
+  own pan. SoundFont tracks follow it while they play (also in the WAV
+  export), and every track does on a MIDI device; the chips mix in mono,
+  so a chip track's pan lane is heard only on a device. Each point is one
+  undo step, as on the volume lane.
 - **Swing**: the Song tab's slider (0-60 %) plays every second grid note
   late.
 - **Ghost notes**: View > Ghost notes draws the other tracks faintly behind
@@ -399,16 +411,41 @@ How tracks map onto the device:
   wave 81 (Lead 2 saw), SID by waveform (saw 81, pulse 80, triangle 38),
   POKEY 80, samples 0 (piano). A section's sound swap changes the program
   for its bars.
-- Program, bank, volume (CC 7 at 100), pan (CC 10) and the pitch bend range
-  go out when playback starts, when the device becomes the output, and
-  when a track's sound changes. A note's `slide=` goes out as pitch bend,
-  vibrato as the mod wheel (CC 1); the wheels and a MIDI keyboard's
-  controllers go to the track's channel. Stop, Esc and changing the output
-  send all-notes-off on every channel used.
+  A sound's own **Program** (`gm=`, Sound tab > On a MIDI device) beats
+  both.
+- **Drums**: a drum kit plays each pad's own key on channel 10, a sound
+  with a **Drum** (`gmkey=`) plays that drum for every note, and a noise
+  sound written at pitches on an ordinary track plays a ladder: below C3 a
+  kick (36), C3–B3 a snare (38), C4–B4 a closed hat (42), C5–B5 an open hat
+  (46), C6 and up a crash (49).
+- **Arpeggios** (`arp=` on a note or on the sound, as in *Arp chord*) step
+  on the device as on the chip: each step's key is released and the next
+  one played, at the sound's arpeggio speed.
+- **Volume and pan**: notes keep the velocity they are written with; the
+  track's volume slider is CC 7 (100 at the default) and its volume lane
+  moves CC 7 while it plays; the track's pan is CC 10 and its pan lane
+  moves it. A lane sends only when its value changes. A track that shares
+  its channel with an earlier one (drums on 10) folds its volume into the
+  velocity instead.
+- Program, bank, volume, pan and the pitch bend range go out when playback
+  starts, when the device becomes the output, and when a track's sound
+  changes. A note's `slide=` goes out as pitch bend, vibrato as the mod
+  wheel (CC 1); the wheels and a MIDI keyboard's controllers go to the
+  track's channel. Stop, Esc and changing the output send all-notes-off on
+  every channel used.
+- **Timing with both**: with *Also play on the speakers* on, the device
+  waits one audio buffer (Setup > Output > Device delay: *auto*, a few
+  milliseconds) so it lines up with the speakers, which hear every block
+  a buffer after it is computed; *0 ms* sends at once. The device alone
+  is never delayed. Notes inside a block go out at their own moment, not
+  all at the block's start.
 
 If the device is unplugged (or not there when the app starts), sound plays
 on the speakers and Setup says "DOREMiDi (not found), playing here"; it
-comes back on its own when the device does. `--midi-out NAME` makes a
+comes back on its own when the device does, with its channels set up
+again. On Linux the app hears devices come and go from the ALSA sequencer
+at once (and refreshes the port lists, reopening a chosen MIDI input that
+returns); where that is not available it looks every two seconds. `--midi-out NAME` makes a
 device the output for one run without changing the saved choice
 (`chipsmith --demo gm --midi-out DOREMiDi`).
 
@@ -434,7 +471,7 @@ metronome, velocity, octave, SoundFont path, recent files, pad banks, which
 dock tab is open). The UI follows the screen's DPI; `--scale 2`, `--size
 1920x1080` and Ctrl+= / Ctrl+- / Ctrl+0 change it. The View menu holds the
 keyboard strip, wheels, pads, channels, Check song, big piano keys,
-oscilloscope, hints, ghost notes, the volume lane, scale row shading and
+oscilloscope, hints, ghost notes, the volume and pan lanes, scale row shading and
 Follow. Pads, Channels and Check song are the tabs of one dock above the
 piano; View decides which tabs are there. A tab shows its body and keeps
 its own height: drag the dock's top edge to resize Pads or Channels, Check

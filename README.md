@@ -53,7 +53,10 @@ chipsmith --midi-out DOREMiDi          # every track and the keys to a hardware 
 ```
 
 Where sound goes is an app setting: the Setup tab's Output picks the
-speakers or a MIDI device (every track on its own channel), or both.
+speakers or a MIDI device (every track on its own channel, arpeggios,
+volume and pan lanes included, noise drums on channel 10), or both, lined
+up by delaying the device one audio buffer. The roll's Vol and Pan lanes
+automate a track's volume and pan.
 
 F1 in the app lists every shortcut; Help > Tutorials has five short guided
 tours. For coding agents: `skills/chipsmith-score/` (a Claude Code skill)

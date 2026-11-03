@@ -1051,7 +1051,11 @@ impl RollView {
         // velocity lane
         painter.rect_filled(lane, CornerRadius::ZERO, Color32::from_gray(18));
         painter.line_segment([Pos2::new(lane.min.x, lane.min.y), Pos2::new(lane.max.x, lane.min.y)], Stroke::new(1.0_f32, Color32::from_gray(70)));
-        painter.text(Pos2::new(rect.min.x + 3.0, lane.min.y + 3.0), Align2::LEFT_TOP, "vel", FontId::proportional(10.0), Color32::from_gray(120));
+        // the label, unless the Vol and Pan buttons need the whole lane (see below)
+        let btn_h = (if crate::platform::touch_first() { 28.0 } else { 18.0_f32 }).min((lane.height() - 3.0) / 2.0);
+        if lane.height() >= 2.0 * btn_h + 17.0 {
+            painter.text(Pos2::new(rect.min.x + 3.0, lane.min.y + 3.0), Align2::LEFT_TOP, "vel", FontId::proportional(10.0), Color32::from_gray(120));
+        }
         if let (Some(ti), Some(tr)) = (selected, track) {
             let c = PALETTE[ti % PALETTE.len()];
             for (i, n) in tr.notes.iter().enumerate() {
