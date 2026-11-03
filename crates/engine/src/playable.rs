@@ -37,10 +37,79 @@ pub struct Route {
     /// vibrato (`vib=`) as a depth, 0 without.
     pub modulation: u8,
     pub muted: bool,
-    /// Track volume 0..1 (from `vol=0..100`), applied to velocity.
+    /// Track volume 0..1 (from `vol=0..100`), applied to velocity (on a
+    /// MIDI device it is CC 7 instead, see [`Playable::device_volume`]).
     pub gain: f32,
-    /// -1..1 (from `pan=-100..100`); GM only.
+    /// -1..1 (from `pan=-100..100`); the SoundFont and a MIDI device.
     pub pan: f32,
+    /// How a MIDI device plays the track's keys (as written, one drum key,
+    /// or a noise sound's pitches on the drum ladder).
+    pub dev_keys: DevKeys,
+    /// An earlier track has the same channel: that track's volume and pan
+    /// are the channel's CC 7 and CC 10, and this one's volume goes into
+    /// its velocities on the device too.
+    pub shares_channel: bool,
+    /// The track's sound's arpeggio (`arp=` on a chip instrument), stepped
+    /// on a MIDI device; live keys use it.
+    pub arp: Option<Arp>,
+}
+
+/// An arpeggio a MIDI device plays as separate keys: semitone `steps`
+/// (the first `n`), each held for `speed` frames of 60 Hz, as the chip
+/// rack steps it. A fixed array, so it travels in events without allocating.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Arp {
+    pub steps: [i8; 16],
+    pub n: u8,
+    pub speed: u8,
+}
+
+impl Arp {
+    /// From steps as written (`0,4,7`); None when there are none.
+    pub fn new(steps: impl IntoIterator<Item = i8>, speed: u8) -> Option<Arp> {
+        let mut a = Arp { steps: [0; 16], n: 0, speed: speed.max(1) };
+        for s in steps.into_iter().take(16) {
+            a.steps[a.n as usize] = s;
+            a.n += 1;
+        }
+        (a.n > 0).then_some(a)
+    }
+
+    /// The arpeggio a note plays on chip sound `def`: the note's own `arp=`,
+    /// else the sound's. None for drum kits, fixed-pitch and percussion sounds.
+    pub fn for_note(def: &InstrumentDef, effects: &[(String, String)]) -> Option<Arp> {
+        if def.kit.is_some() || def.fixed_hz.is_some() || gm_for_sound(def).1 {
+            return None;
+        }
+        match score::attr(effects, "arp") {
+            Some(v) => Arp::new(v.split(',').filter_map(|x| x.trim().parse::<i8>().ok()), def.arp_speed),
+            None => Arp::new(def.arp.iter().copied(), def.arp_speed),
+        }
+    }
+}
+
+/// How a MIDI device plays a track's keys.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DevKeys {
+    /// The keys as written (melodic tracks, drum tracks, drum kits).
+    #[default]
+    Written,
+    /// Every note plays this drum key (`gmkey=`).
+    Fixed(u8),
+    /// A noise sound written at pitches: low to high onto kick, snare,
+    /// closed hat, open hat, crash ([`drum_ladder`]).
+    Ladder,
+}
+
+impl DevKeys {
+    /// The key the device gets for written key `key`.
+    pub fn map(self, key: u8) -> u8 {
+        match self {
+            DevKeys::Written => key,
+            DevKeys::Fixed(k) => k,
+            DevKeys::Ladder => drum_ladder(key),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -63,6 +132,10 @@ pub struct Event {
     /// (the SoundFont sound's on a GM track; on a MIDI device also the GM
     /// program nearest to a swapped-in chip sound).
     pub program: Option<u8>,
+    /// The key a MIDI device plays (see [`DevKeys`]; the written key for most).
+    pub dev_key: u8,
+    /// A chip note's arpeggio, stepped on a MIDI device (note-ons only).
+    pub arp: Option<Arp>,
 }
 
 #[derive(Debug)]
@@ -73,6 +146,8 @@ pub struct Playable {
     pub end_tick: Tick,
     /// Volume automation per track (index = track; empty = none), 0..100.
     pub volume: Vec<Vec<(Tick, f32)>>,
+    /// Pan automation per track (index = track; empty = none), -100..100.
+    pub pan: Vec<Vec<(Tick, f32)>>,
     /// The song's chip and sampler instruments, parsed and with their
     /// samples loaded, ready for the rack (nothing is read on the audio thread).
     pub defs: Vec<InstrumentDef>,
@@ -104,31 +179,67 @@ impl Playable {
             .collect();
         let routes = allocate_routes(&song, &defs);
         let mut events = Vec::new();
-        for (ti, route) in routes.iter().enumerate() {
+        for (ti, r) in routes.iter().enumerate() {
+            let perc_track = song.tracks[ti].is_percussion();
+            let track_def = match r.kind {
+                RouteKind::Inst(id) => defs.iter().find(|d| d.id == id),
+                _ => None,
+            };
             // written notes plus echoes (score::expand); `note` stays the
             // written note's index so its effects apply to the copies too
             for snd in score::expand::sounding_notes(&song, ti) {
                 let (n, ni) = (&snd.note, snd.src);
-                let (route, program) = swap_route(&song, &defs, route, snd.inst);
-                events.push(Event { tick: n.start, track: ti as u16, note: ni as u32, kind: EventKind::NoteOn { key: n.pitch, vel: n.vel }, route, program });
+                let (route, program) = swap_route(&song, &defs, r, snd.inst);
+                // the sound this note plays: a section's swapped-in chip sound, else the track's
+                let def = match route {
+                    Some(RouteKind::Inst(id)) => defs.iter().find(|d| d.id == id),
+                    _ => track_def,
+                };
+                let dev_key = match (route, def) {
+                    (Some(_), Some(d)) => device_keys(d, perc_track),
+                    _ => r.dev_keys,
+                }
+                .map(n.pitch);
+                let arp = def.and_then(|d| Arp::for_note(d, &n.effects));
+                events.push(Event { tick: n.start, track: ti as u16, note: ni as u32, kind: EventKind::NoteOn { key: n.pitch, vel: n.vel }, route, program, dev_key, arp });
                 // `cut=<beats>` shortens the sounding length (staccato) without changing the written one
                 let cut = score::attr(&n.effects, "cut").and_then(|v| v.parse::<f64>().ok()).filter(|b| *b > 0.0).map(|b| (b * score::PPQ as f64).round() as score::Tick);
                 let off = cut.map(|c| (n.start + c).min(n.end()).max(n.start + 1)).unwrap_or_else(|| n.end());
-                events.push(Event { tick: off, track: ti as u16, note: ni as u32, kind: EventKind::NoteOff { key: n.pitch }, route, program });
+                events.push(Event { tick: off, track: ti as u16, note: ni as u32, kind: EventKind::NoteOff { key: n.pitch }, route, program, dev_key, arp: None });
             }
         }
         // offs before ons at the same tick so retriggers work
         events.sort_by_key(|e| (e.tick, matches!(e.kind, EventKind::NoteOn { .. })));
         let end_tick = song.end_tick();
         let volume = (0..song.tracks.len()).map(|ti| song.automation_points(ti, "volume").to_vec()).collect();
+        let pan = (0..song.tracks.len()).map(|ti| song.automation_points(ti, "pan").to_vec()).collect();
         let rack_defs = Arc::new(chips::rack::def_map(defs.clone()));
-        Playable { song, events, routes, end_tick, volume, defs, rack_defs }
+        Playable { song, events, routes, end_tick, volume, pan, defs, rack_defs }
     }
 
     /// Track `track`'s volume automation at `tick` as a gain factor (1.0
     /// without a lane). Allocation-free, called from the audio thread.
     pub fn volume_at(&self, track: usize, tick: Tick) -> f32 {
         self.volume.get(track).and_then(|pts| score::Automation::value_at(pts, tick)).map(|v| v / 100.0).unwrap_or(1.0)
+    }
+
+    /// Track `track`'s pan at `tick`, -1..1: its pan lane's value, else the
+    /// track's `pan=`. Allocation-free.
+    pub fn pan_at(&self, track: usize, tick: Tick) -> f32 {
+        let lane = self.pan.get(track).and_then(|pts| score::Automation::value_at(pts, tick));
+        lane.map(|v| (v / 100.0).clamp(-1.0, 1.0)).unwrap_or_else(|| self.routes.get(track).map(|r| r.pan).unwrap_or(0.0))
+    }
+
+    /// CC 7 a MIDI device gets for track `track` at `tick`: the track
+    /// volume (`vol=100` is 100, GM's default) times its volume lane.
+    pub fn device_volume(&self, track: usize, tick: Tick) -> u8 {
+        let gain = self.routes.get(track).map(|r| r.gain).unwrap_or(1.0);
+        (gain * self.volume_at(track, tick) * 100.0).round().clamp(0.0, 127.0) as u8
+    }
+
+    /// The track has a volume or pan lane (its CC 7 / CC 10 move while playing).
+    pub fn has_lanes(&self, track: usize) -> (bool, bool) {
+        (self.volume.get(track).is_some_and(|v| !v.is_empty()), self.pan.get(track).is_some_and(|v| !v.is_empty()))
     }
 
     /// Index of the first event at or after `tick`.
@@ -145,7 +256,8 @@ impl Playable {
 fn swap_route(song: &Song, defs: &[InstrumentDef], route: &Route, inst: Option<u32>) -> (Option<RouteKind>, Option<u8>) {
     let Some(i) = inst.and_then(|id| song.instrument(id)) else { return (None, None) };
     if i.chip().is_some() {
-        let program = defs.iter().find(|d| d.id == i.id).map(|d| gm_for_sound(d).0).filter(|_| route.bank != 128);
+        // a swapped-in percussion sound keeps the channel's program
+        let program = defs.iter().find(|d| d.id == i.id).map(gm_for_sound).filter(|(_, perc)| !perc).map(|(p, _)| p).filter(|_| route.bank != 128);
         return (Some(RouteKind::Inst(i.id)), program);
     }
     if i.is_sf2() && route.kind == RouteKind::Gm && route.bank != 128 {
@@ -193,10 +305,16 @@ pub fn effective_mutes(song: &Song) -> Vec<bool> {
 /// | POKEY pure tone and buzzes              | 80 Lead 1 (square)    |
 /// | sample (`sample=`)                      | 0 Acoustic Grand      |
 /// | noise, POKEY white noise, NES DMC, SID noise, any kit | percussion |
+///
+/// A sound's own `gm=N` overrides the table (and makes a noise sound a
+/// melodic one with program N); `gmkey=K` makes any sound percussion.
 pub fn gm_for_sound(def: &InstrumentDef) -> (u8, bool) {
     use chips::VoiceKind as V;
-    if def.kit.is_some() {
+    if def.kit.is_some() || def.gm_key.is_some() {
         return (0, true);
+    }
+    if let Some(p) = def.gm {
+        return (p & 127, false);
     }
     match def.kind {
         V::Pulse => (80, false),
@@ -213,6 +331,40 @@ pub fn gm_for_sound(def: &InstrumentDef) -> (u8, bool) {
         V::Pokey => (80, false),
         V::Sample => (0, false),
     }
+}
+
+/// The drum a percussion sound written at pitches plays on a MIDI device
+/// (channel 10), low to high, octave by octave:
+///
+/// | written key          | GM drum            |
+/// |----------------------|--------------------|
+/// | below C3 (< 48)      | 36 Bass Drum 1     |
+/// | C3–B3 (48–59)        | 38 Acoustic Snare  |
+/// | C4–B4 (60–71)        | 42 Closed Hi-Hat   |
+/// | C5–B5 (72–83)        | 46 Open Hi-Hat     |
+/// | C6 and up (≥ 84)     | 49 Crash Cymbal 1  |
+pub fn drum_ladder(key: u8) -> u8 {
+    match key {
+        0..=47 => 36,
+        48..=59 => 38,
+        60..=71 => 42,
+        72..=83 => 46,
+        _ => 49,
+    }
+}
+
+/// How a MIDI device plays the keys of chip sound `def` on a track
+/// (`perc_track`: a drum track, whose keys are drum names already):
+/// `gmkey=` pins one key; a kit or a drum track keeps the written keys; a
+/// percussion sound (noise...) on a melodic track goes on the drum ladder.
+pub fn device_keys(def: &InstrumentDef, perc_track: bool) -> DevKeys {
+    if let Some(k) = def.gm_key {
+        return DevKeys::Fixed(k);
+    }
+    if def.kit.is_some() || perc_track || !gm_for_sound(def).1 {
+        return DevKeys::Written;
+    }
+    DevKeys::Ladder
 }
 
 /// CC 1 for a sound's vibrato: its depth (a quarter semitone and more is
@@ -244,15 +396,18 @@ fn allocate_routes(song: &Song, defs: &[InstrumentDef]) -> Vec<Route> {
                 let def = defs.iter().find(|d| d.id == i.id);
                 let (table, sound_perc) = def.map(gm_for_sound).unwrap_or((0, false));
                 let perc = sound_perc || tr.is_percussion();
-                // a chip track's own program when it names one (0 is the default)
-                let program = if tr.program != 0 { tr.program } else { table };
-                return Route { kind: RouteKind::Inst(i.id), channel: if perc { 9 } else { 255 }, program: program & 127, bank: if perc { 128 } else { 0 }, modulation: modulation_for(def), muted, gain, pan };
+                // the sound's `gm=`, else the track's own program when it
+                // names one (0 is the default), else the table's
+                let program = def.and_then(|d| d.gm).unwrap_or(if tr.program != 0 { tr.program } else { table });
+                let dev_keys = def.map(|d| device_keys(d, tr.is_percussion())).unwrap_or_default();
+                let arp = def.and_then(|d| Arp::for_note(d, &[]));
+                return Route { kind: RouteKind::Inst(i.id), channel: if perc { 9 } else { 255 }, program: program & 127, bank: if perc { 128 } else { 0 }, modulation: modulation_for(def), muted, gain, pan, dev_keys, shares_channel: false, arp };
             }
             if let Some(i) = inst.filter(|i| i.get("midi").is_some()) {
                 let ch = i.get("channel").and_then(|c| c.parse::<u8>().ok()).unwrap_or(tr.channel) & 15;
                 let program = i.get("program").and_then(|p| p.parse::<u8>().ok()).unwrap_or(tr.program) & 127;
                 let bank = i.get("bank").and_then(|b| b.parse::<u8>().ok()).unwrap_or(0);
-                return Route { kind: RouteKind::Midi, channel: ch, program, bank, modulation: 0, muted, gain, pan };
+                return Route { kind: RouteKind::Midi, channel: ch, program, bank, modulation: 0, muted, gain, pan, dev_keys: DevKeys::Written, shares_channel: false, arp: None };
             }
             let is_perc = tr.is_percussion()
                 || inst.map(|i| i.get("bank") == Some("128") || i.get("kit").is_some()).unwrap_or(false);
@@ -260,7 +415,7 @@ fn allocate_routes(song: &Song, defs: &[InstrumentDef]) -> Vec<Route> {
                 .and_then(|i| i.get("program"))
                 .and_then(|p| p.parse::<u8>().ok())
                 .unwrap_or(tr.program);
-            Route { kind: RouteKind::Gm, channel: if is_perc { 9 } else { 255 }, program: program & 127, bank: if is_perc { 128 } else { 0 }, modulation: 0, muted, gain, pan }
+            Route { kind: RouteKind::Gm, channel: if is_perc { 9 } else { 255 }, program: program & 127, bank: if is_perc { 128 } else { 0 }, modulation: 0, muted, gain, pan, dev_keys: DevKeys::Written, shares_channel: false, arp: None }
         })
         .collect();
     // channels: midi=out sounds first (they name theirs), then each melodic
@@ -289,6 +444,12 @@ fn allocate_routes(song: &Song, defs: &[InstrumentDef]) -> Vec<Route> {
                 melodic[(next - 1) % melodic.len()]
             }
         };
+    }
+    let mut owned = 0u16;
+    for r in routes.iter_mut() {
+        let bit = 1u16 << (r.channel & 15);
+        r.shares_channel = owned & bit != 0;
+        owned |= bit;
     }
     routes
 }

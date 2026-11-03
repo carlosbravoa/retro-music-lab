@@ -197,19 +197,27 @@ pub fn export_midi(song: &Song) -> Result<Vec<u8>, MidiError> {
             evs.push((n.start, 2, TrackEventKind::Midi { channel: ch, message: MidiMessage::NoteOn { key, vel: u7::new(n.vel.clamp(1, 127)) } }));
             evs.push((n.end(), 1, TrackEventKind::Midi { channel: ch, message: MidiMessage::NoteOff { key, vel: u7::new(0) } }));
         }
-        // volume automation as CC7, with a step every sixteenth along ramps
-        let pts = song.automation_points(ti, "volume");
-        let cc7 = |v: f32| u7::new(((v.clamp(0.0, 100.0) / 100.0) * 127.0).round() as u8);
-        for (k, &(t, v)) in pts.iter().enumerate() {
-            evs.push((t, 0, TrackEventKind::Midi { channel: ch, message: MidiMessage::Controller { controller: u7::new(7), value: cc7(v) } }));
-            if let Some(&(t2, v2)) = pts.get(k + 1) {
-                if v2 != v {
-                    let step = (PPQ / 4) as Tick;
-                    let mut x = t + step;
-                    while x < t2 {
-                        let val = crate::Automation::value_at(pts, x).unwrap_or(v);
-                        evs.push((x, 0, TrackEventKind::Midi { channel: ch, message: MidiMessage::Controller { controller: u7::new(7), value: cc7(val) } }));
-                        x += step;
+        // volume automation as CC 7 and pan automation as CC 10, with a step
+        // every sixteenth along ramps
+        // (param, controller, lane value -> controller value)
+        type Lane = (&'static str, u8, fn(f32) -> u8);
+        let lanes: [Lane; 2] = [
+            ("volume", 7, |v| ((v.clamp(0.0, 100.0) / 100.0) * 127.0).round() as u8),
+            ("pan", 10, |v| ((v.clamp(-100.0, 100.0) / 100.0 + 1.0) * 63.5).round().clamp(0.0, 127.0) as u8),
+        ];
+        for (param, cc, to_cc) in lanes {
+            let pts = song.automation_points(ti, param);
+            let msg = |v: f32| TrackEventKind::Midi { channel: ch, message: MidiMessage::Controller { controller: u7::new(cc), value: u7::new(to_cc(v)) } };
+            for (k, &(t, v)) in pts.iter().enumerate() {
+                evs.push((t, 0, msg(v)));
+                if let Some(&(t2, v2)) = pts.get(k + 1) {
+                    if v2 != v {
+                        let step = (PPQ / 4) as Tick;
+                        let mut x = t + step;
+                        while x < t2 {
+                            evs.push((x, 0, msg(crate::Automation::value_at(pts, x).unwrap_or(v))));
+                            x += step;
+                        }
                     }
                 }
             }
@@ -270,19 +278,23 @@ mod tests {
         t.notes.push(Note::new(0, 240, 60, 100));
         s.tracks.push(t);
         s.set_automation(0, "volume", vec![(0, 100.0), (PPQ as Tick, 0.0)]);
+        s.set_automation(0, "pan", vec![(0, -100.0), (2 * PPQ as Tick, 100.0)]);
         let bytes = export_midi(&s).unwrap();
         let smf = Smf::parse(&bytes).unwrap();
         let mut tick = 0u64;
-        let mut ccs = Vec::new();
+        let (mut ccs, mut pans) = (Vec::new(), Vec::new());
         for ev in &smf.tracks[1] {
             tick += ev.delta.as_int() as u64;
             if let TrackEventKind::Midi { message: MidiMessage::Controller { controller, value }, .. } = ev.kind {
-                if controller.as_int() == 7 {
-                    ccs.push((tick, value.as_int()));
+                match controller.as_int() {
+                    7 => ccs.push((tick, value.as_int())),
+                    10 => pans.push((tick, value.as_int())),
+                    _ => {}
                 }
             }
         }
         assert_eq!(ccs, vec![(0, 127), (240, 95), (480, 64), (720, 32), (960, 0)]);
+        assert_eq!((pans.first(), pans.last()), (Some(&(0, 0)), Some(&(1920, 127))), "the pan lane as CC 10: {pans:?}");
     }
 
     #[test]

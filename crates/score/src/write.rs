@@ -175,6 +175,24 @@ mod tests {
     }
 
     #[test]
+    fn a_pan_lane_round_trips_and_files_without_one_are_unchanged() {
+        let old = "# SCORE v2\ntempo: 120 bpm\n## TRACK 0 \"L\" channel=0 program=80\n001:01.00 C4 1 v100\n## AUTOMATION track=0 param=volume\n001:01.00 100\n002:01.00 50\n";
+        let s = parse_score(old).unwrap();
+        assert!(s.automation_points(0, "pan").is_empty());
+        let out = write_score(&s);
+        assert!(!out.contains("param=pan"), "{out}");
+        let mut s = s;
+        s.set_automation(0, "pan", vec![(0, -100.0), (s.tick_at(2, 1.0), 40.5), (s.tick_at(3, 1.0), 250.0)]);
+        assert_eq!(s.automation_points(0, "pan")[2].1, 100.0, "clamped to -100..100");
+        let text = write_score(&s);
+        assert!(text.contains("## AUTOMATION track=0  param=pan\n001:01.00  -100\n002:01.00  40.5\n003:01.00  100\n"), "{text}");
+        let back = parse_score(&text).unwrap();
+        assert_eq!(back, s);
+        assert!(parse_score(&text.replace("  -100\n", "  -101\n")).is_err(), "outside -100..100");
+        assert!(parse_score(&old.replace("  50\n", " -5\n").replace(" 50\n", " -5\n")).is_err(), "a volume lane stays 0..100");
+    }
+
+    #[test]
     fn unknown_content_survives_a_round_trip() {
         let text = "## SECTION A bars=1-2 colour=red\n## TRACK \"a\" channel=0 shine=3\n001:01.00 C4 1 v100\n## LYRICS lang=en\n001:01.00  hello\n\n## MARKERS\n001:01.00 start\n";
         let s = parse_score(text).unwrap();

@@ -94,9 +94,14 @@ chipsmith song.mid --save song.score               # MIDI -> .score (GM tracks)
 - **Song-building tricks without copying notes** (details in
   `score-format-v2.md`, "Playback settings"): `echo=0.75 echo_n=2` on a TRACK
   line for a dotted-eighth echo on the lead; an `## AUTOMATION track=N
-  param=volume` block (after the tracks) for fades and a quieter verse;
+  param=volume` block (after the tracks) for fades and a quieter verse, and
+  `param=pan` (-100..100) to move a SoundFont track across the stereo field;
   `inst=0:2` on a SECTION line so the lead switches sound in the chorus;
   `transpose=+2` on the last chorus's SECTION line for the key change.
+- **On a hardware synth.** When the user plays songs on a MIDI device, a chip
+  sound can name what it becomes there: `gm=81` (a GM program) or
+  `gmkey=Snare` (a drum on channel 10). A noise track written at pitches
+  maps onto kick/snare/hats/crash by octave without it. The chips ignore both.
 - **Samples.** `## INSTRUMENT n "kick" sample="kick.wav" root=C4` plays a WAV
   (pitched from `root`, `loop=1` to sustain); `kit=sample Kick="k.wav"
   Snare="s.wav"` is a drum kit of WAVs; on NES add `chip=nes voice=dpcm` to

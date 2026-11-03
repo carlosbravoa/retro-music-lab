@@ -24,7 +24,7 @@
 //!   shared readings in [`Status`] are atomics or `try_lock`ed buffers (the
 //!   UI side may lock, the callback only tries).
 
-use crate::playable::{EventKind, Playable, RouteKind};
+use crate::playable::{Arp, EventKind, Playable, RouteKind};
 use chips::Rack;
 use score::{Tick, PPQ};
 use sf2::GmSynth;
@@ -182,9 +182,10 @@ pub struct Sequencer {
     next_event: usize,
     looping: Option<(Tick, Tick)>,
     mutes: Vec<bool>,
-    /// (track, key, where it went) for notes sounding from the sequencer,
-    /// for clean stops (a section's sound swap routes a note elsewhere).
-    active: Vec<(u16, u8, RouteKind)>,
+    /// (track, key, where it went, the key the MIDI device got) for notes
+    /// sounding from the sequencer, for clean stops (a section's sound swap
+    /// routes a note elsewhere).
+    active: Vec<(u16, u8, RouteKind, u8)>,
     /// Program last sent on each GM channel (255: unknown), so a section's
     /// sound swap changes it only when needed.
     chan_prog: [u8; 16],
@@ -279,7 +280,7 @@ impl Sequencer {
         let room = self.mutes.capacity();
         self.mutes.extend(p.routes.iter().map(|r| r.muted).take(room));
         self.setup_channels(&p, synths);
-        synths.device_setup(&p, false);
+        synths.device_setup(&p, false, self.pos as Tick);
         self.next_event = p.event_index_at(self.pos as Tick);
         (self.playable.replace(p), old_defs)
     }
@@ -288,13 +289,16 @@ impl Sequencer {
     /// tracks, and `midi=out` tracks, which play there when the output is
     /// the speakers).
     fn setup_channels(&mut self, p: &Playable, synths: &mut Synths) {
-        for r in &p.routes {
+        synths.gm_pan = [255; 16];
+        for (ti, r) in p.routes.iter().enumerate() {
             if matches!(r.kind, RouteKind::Gm | RouteKind::Midi) {
                 self.chan_prog[r.channel as usize & 15] = r.program;
                 if let Some(gm) = synths.gm.as_mut() {
                     gm.bank_select(r.channel, r.bank);
                     gm.program_change(r.channel, r.program);
-                    gm.control_change(r.channel, 10, pan_cc(r.pan));
+                }
+                if !r.shares_channel {
+                    synths.gm_pan(r.channel, pan_cc(p.pan_at(ti, self.pos as Tick)));
                 }
             }
         }
@@ -307,9 +311,9 @@ impl Sequencer {
     /// All notes off; the MIDI device also gets CC 123 on the channels in `mask`.
     fn all_notes_off_and(&mut self, synths: &mut Synths, mask: u16) {
         if let Some(p) = &self.playable {
-            for (track, key, kind) in self.active.drain(..) {
+            for (track, key, kind, dev_key) in self.active.drain(..) {
                 if let Some(r) = p.routes.get(track as usize) {
-                    synths.note_off(kind, r.channel, key);
+                    synths.note_off(kind, r.channel, key, dev_key);
                 }
             }
         }
@@ -374,8 +378,11 @@ impl Sequencer {
                     return;
                 }
                 let effects: &[(String, String)] = p.song.tracks.get(e.track as usize).and_then(|t| t.notes.get(e.note as usize)).map(|n| n.effects.as_slice()).unwrap_or(&[]);
-                // volume automation is read at the note's start (a held note keeps its level)
+                // volume automation is read at the note's start (a held note
+                // keeps its level); a MIDI device gets the velocity as written
+                // and the volume as CC 7, unless its channel is another track's
                 let gain = r.gain * p.volume_at(e.track as usize, e.tick);
+                let dev_vel = if r.shares_channel { ((vel as f32 * gain).round() as i32).clamp(1, 127) as u8 } else { vel };
                 let vel = ((vel as f32 * gain).round() as i32).clamp(1, 127) as u8;
                 let ch = r.channel as usize & 15;
                 // a section's swap (or the end of one) changes the channel's program
@@ -407,13 +414,14 @@ impl Sequencer {
                         *g = Glide::default();
                     }
                 }
-                synths.note_on(e.track, kind, r.channel, key, vel, effects);
+                let arp = if matches!(kind, RouteKind::Inst(_)) { e.arp } else { None };
+                synths.note_on(e.track, kind, r.channel, key, vel, effects, DevNote { key: e.dev_key, vel: dev_vel, arp });
                 if self.active.len() < self.active.capacity() {
-                    self.active.push((e.track, key, kind));
+                    self.active.push((e.track, key, kind, e.dev_key));
                 }
             }
             EventKind::NoteOff { key } => {
-                synths.note_off(kind, r.channel, key);
+                synths.note_off(kind, r.channel, key, e.dev_key);
                 let g = &mut self.glides[r.channel as usize & 15];
                 if g.on && g.key == key {
                     if g.sent != 0 {
@@ -435,15 +443,50 @@ impl Sequencer {
         }
     }
 
+    /// The volume and pan lanes at the playhead, once per block: CC 7 and
+    /// CC 10 to the MIDI device and CC 10 to the SoundFont, each only when
+    /// its value changed (a flat lane sends nothing). Tracks without lanes
+    /// keep the values set when playback started.
+    fn lanes(&mut self, p: &Playable, synths: &mut Synths) {
+        let tick = self.pos as Tick;
+        let (device, local) = (synths.device(), synths.local());
+        for (ti, r) in p.routes.iter().enumerate() {
+            if r.shares_channel {
+                continue;
+            }
+            let (vol, pan) = p.has_lanes(ti);
+            let ch = r.channel & 15;
+            if pan {
+                let v = pan_cc(p.pan_at(ti, tick));
+                if local && matches!(r.kind, RouteKind::Gm | RouteKind::Midi) {
+                    synths.gm_pan(ch, v);
+                }
+                if device && synths.lane_sent[ch as usize][1] != v {
+                    synths.lane_sent[ch as usize][1] = v;
+                    synths.dev_cc(ch, 10, v);
+                }
+            }
+            if vol && device {
+                let v = p.device_volume(ti, tick);
+                if synths.lane_sent[ch as usize][0] != v {
+                    synths.lane_sent[ch as usize][0] = v;
+                    synths.dev_cc(ch, 7, v);
+                }
+            }
+        }
+    }
+
     /// Advance transport and render `out.len()/2` frames.
     fn render(&mut self, out: &mut [f32], synths: &mut Synths) {
         let total = out.len() / 2;
         if !self.playing || self.playable.is_none() {
             synths.render_add(out);
+            synths.step_arps();
             self.click.render_add(out);
             return;
         }
         let p = self.playable.clone().unwrap();
+        self.lanes(&p, synths);
         let mut done = 0usize;
         // count-in: click through the bar without moving the song
         if self.countin > 0.0 {
@@ -459,6 +502,7 @@ impl Sequencer {
                 let frames = ((to_next_beat.min(self.countin)) / tpf).ceil().max(1.0) as usize;
                 let frames = frames.min(total - done);
                 synths.render_add(&mut out[done * 2..(done + frames) * 2]);
+                synths.step_arps();
                 self.click.render_add(&mut out[done * 2..(done + frames) * 2]);
                 done += frames;
                 self.countin -= frames as f64 * tpf;
@@ -470,6 +514,13 @@ impl Sequencer {
             self.last_click_beat = i64::MIN;
         }
         while done < total {
+            // the notes due now first, then the arpeggio steps due now
+            if p.events.get(self.next_event).is_some_and(|e| (e.tick as f64) <= self.pos) {
+                self.fire(self.next_event, synths);
+                self.next_event += 1;
+                continue;
+            }
+            synths.step_arps();
             let bpm = p.song.bpm_at(self.pos as Tick);
             let tpf = bpm / 60.0 * PPQ as f64 / self.sample_rate; // ticks per frame
             let remaining = (total - done) as f64;
@@ -498,6 +549,14 @@ impl Sequencer {
                 }
                 if (e.tick as f64) < boundary {
                     boundary = e.tick as f64;
+                    hit_loop = false;
+                }
+            }
+            // a MIDI device's arpeggio steps on time: split at the next one
+            if let Some(secs) = synths.next_arp_step() {
+                let t = self.pos + secs * self.sample_rate * tpf;
+                if t < boundary && t > self.pos {
+                    boundary = t;
                     hit_loop = false;
                 }
             }
@@ -580,6 +639,14 @@ pub struct Synths {
     dev_cc: [[u8; 4]; 16],
     /// Channels the device got a note-on on since their last CC 123.
     dev_used: u16,
+    /// Arpeggios stepping on the device (fixed size: no allocation).
+    dev_arps: [DevArp; DEV_ARPS],
+    /// The device's CC 7 and CC 10 per channel as the volume and pan lanes
+    /// last set them (255: unknown), so a flat lane sends nothing and a live
+    /// controller is not overridden until the lane moves.
+    lane_sent: [[u8; 2]; 16],
+    /// CC 10 last sent on each SoundFont channel (255: unknown).
+    gm_pan: [u8; 16],
     sample_rate: f64,
     /// The audio buffer in frames (the automatic device delay).
     buffer_frames: u32,
@@ -596,9 +663,100 @@ fn pan_cc(pan: f32) -> u8 {
     ((pan + 1.0) * 63.5).round().clamp(0.0, 127.0) as u8
 }
 
+/// What a MIDI device gets for a note: its key (see
+/// [`crate::playable::DevKeys`]), its velocity, and an arpeggio to step.
+#[derive(Debug, Clone, Copy)]
+pub struct DevNote {
+    pub key: u8,
+    pub vel: u8,
+    pub arp: Option<Arp>,
+}
+
+/// An arpeggio sounding on the MIDI device: note `base` on `channel`
+/// plays `cur` now, stepping as the chip rack would (60 Hz frames).
+#[derive(Debug, Clone, Copy, Default)]
+struct DevArp {
+    on: bool,
+    channel: u8,
+    base: u8,
+    cur: u8,
+    vel: u8,
+    steps: [i8; 16],
+    n: u8,
+    speed: u8,
+    step: u8,
+    /// Seconds since the note started.
+    t: f64,
+}
+
+/// Arpeggios the device can step at once; more play their first key only.
+const DEV_ARPS: usize = 32;
+
+impl DevArp {
+    fn key(&self, step: u8) -> u8 {
+        (self.base as i32 + self.steps[step as usize % self.n.max(1) as usize] as i32).clamp(0, 127) as u8
+    }
+    /// Seconds a step lasts.
+    fn step_secs(&self) -> f64 {
+        self.speed.max(1) as f64 / chips::instrument::FRAME_HZ as f64
+    }
+}
+
 impl Synths {
     fn new(gm: Option<Box<GmSynth>>, rack: Rack, sample_rate: u32, buffer_frames: u32) -> Synths {
-        Synths { gm, rack, chips: Vec::new(), midi: None, output: Output::Local, dev_prog: [255; 16], dev_cc: [[255; 4]; 16], dev_used: 0, sample_rate: sample_rate.max(1) as f64, buffer_frames, delay_override: None, block_start: std::time::Instant::now(), block_offset: 0 }
+        Synths { gm, rack, chips: Vec::new(), midi: None, output: Output::Local, dev_prog: [255; 16], dev_cc: [[255; 4]; 16], dev_used: 0, sample_rate: sample_rate.max(1) as f64, buffer_frames, delay_override: None, block_start: std::time::Instant::now(), block_offset: 0, dev_arps: [DevArp::default(); DEV_ARPS], lane_sent: [[255; 2]; 16], gm_pan: [255; 16] }
+    }
+
+    /// CC 10 on a SoundFont channel when it differs from the last one sent.
+    fn gm_pan(&mut self, channel: u8, value: u8) {
+        let ch = channel as usize & 15;
+        if self.gm_pan[ch] != value {
+            self.gm_pan[ch] = value;
+            self.gm_cc(ch as u8, 10, value);
+        }
+    }
+
+    /// Send the arpeggio steps that are due: the previous step's key off,
+    /// the next one's on. Called after the notes due at the same moment
+    /// fired, so a note that ends on a step boundary does not step first.
+    fn step_arps(&mut self) {
+        if !self.device() {
+            return;
+        }
+        for i in 0..DEV_ARPS {
+            let mut a = self.dev_arps[i];
+            if !a.on {
+                continue;
+            }
+            // a hair of slack so a block ending exactly on a boundary steps
+            let step = (((a.t + 1e-7) / a.step_secs()).floor() as u64 % a.n.max(1) as u64) as u8;
+            if step != a.step {
+                a.step = step;
+                let key = a.key(step);
+                if key != a.cur {
+                    self.midi_send([0x80 | a.channel, a.cur, 0]);
+                    self.midi_send([0x90 | a.channel, key, a.vel]);
+                    a.cur = key;
+                }
+            }
+            self.dev_arps[i] = a;
+        }
+    }
+
+    /// Seconds until the next arpeggio step on the device (None: no arpeggio).
+    fn next_arp_step(&self) -> Option<f64> {
+        if !self.device() {
+            return None;
+        }
+        self.dev_arps.iter().filter(|a| a.on).map(|a| (((a.t + 1e-7) / a.step_secs()).floor() + 1.0) * a.step_secs() - a.t).reduce(f64::min)
+    }
+
+    /// Move the device's arpeggios' clocks on by `secs` (the steps go out
+    /// in [`Synths::step_arps`]).
+    fn advance_arps(&mut self, secs: f64) {
+        for a in self.dev_arps.iter_mut().filter(|a| a.on) {
+            a.t += secs;
+        }
     }
 
     /// Frames the device waits for in [`Output::Both`] (0 otherwise).
@@ -621,10 +779,21 @@ impl Synths {
         self.output != Output::Local && self.midi.is_some()
     }
 
-    fn note_on(&mut self, track: u16, kind: RouteKind, channel: u8, key: u8, vel: u8, effects: &[(String, String)]) {
+    #[allow(clippy::too_many_arguments)]
+    fn note_on(&mut self, track: u16, kind: RouteKind, channel: u8, key: u8, vel: u8, effects: &[(String, String)], dev: DevNote) {
         if self.device() {
-            self.dev_used |= 1 << (channel & 15);
-            self.midi_send([0x90 | (channel & 15), key & 127, vel.clamp(1, 127)]);
+            let ch = channel & 15;
+            self.dev_used |= 1 << ch;
+            let vel = dev.vel.clamp(1, 127);
+            let mut first = dev.key & 127;
+            if let Some(arp) = dev.arp {
+                if let Some(slot) = self.dev_arps.iter_mut().find(|a| !a.on) {
+                    *slot = DevArp { on: true, channel: ch, base: dev.key & 127, cur: 0, vel, steps: arp.steps, n: arp.n, speed: arp.speed, step: 0, t: 0.0 };
+                    first = slot.key(0);
+                    slot.cur = first;
+                }
+            }
+            self.midi_send([0x90 | ch, first, vel]);
         }
         if !self.local() {
             return;
@@ -643,9 +812,19 @@ impl Synths {
             }
         }
     }
-    fn note_off(&mut self, kind: RouteKind, channel: u8, key: u8) {
+    fn note_off(&mut self, kind: RouteKind, channel: u8, key: u8, dev_key: u8) {
         if self.device() {
-            self.midi_send([0x80 | (channel & 15), key & 127, 0]);
+            let ch = channel & 15;
+            // an arpeggio's note-off ends the key it is on
+            let arp = self.dev_arps.iter().position(|a| a.on && a.channel == ch && a.base == dev_key & 127);
+            let off = match arp {
+                Some(i) => {
+                    self.dev_arps[i].on = false;
+                    self.dev_arps[i].cur
+                }
+                None => dev_key & 127,
+            };
+            self.midi_send([0x80 | ch, off, 0]);
         }
         // local voices get their note-off whatever the output: one may have
         // started before the output changed
@@ -720,7 +899,7 @@ impl Synths {
     /// song uses, on the MIDI device. `force` sends them all (playback starts,
     /// the device became the output); otherwise only what changed (a song
     /// edit, a track's new sound).
-    fn device_setup(&mut self, p: &Playable, force: bool) {
+    fn device_setup(&mut self, p: &Playable, force: bool, tick: Tick) {
         if !self.device() {
             return;
         }
@@ -729,13 +908,18 @@ impl Synths {
             self.dev_cc = [[255; 4]; 16];
         }
         let semis = self.rack.bend_range.round().clamp(1.0, 12.0) as u8;
-        for r in &p.routes {
+        for (ti, r) in p.routes.iter().enumerate() {
             let ch = r.channel & 15;
             let fresh = self.dev_prog[ch as usize] == 255 && self.dev_cc[ch as usize][2] == 255;
             self.dev_cc(ch, 0, if r.bank < 128 { r.bank } else { 0 });
             self.dev_program(ch, r.program);
-            self.dev_cc(ch, 7, 100);
-            self.dev_cc(ch, 10, pan_cc(r.pan));
+            if !r.shares_channel {
+                // the channel's volume and pan are its first track's
+                let (vol, pan) = (p.device_volume(ti, tick), pan_cc(p.pan_at(ti, tick)));
+                self.lane_sent[ch as usize] = [vol, pan];
+                self.dev_cc(ch, 7, vol);
+                self.dev_cc(ch, 10, pan);
+            }
             self.dev_cc(ch, 1, r.modulation);
             if fresh {
                 // RPN 0 (pitch bend sensitivity), then the null RPN
@@ -764,6 +948,12 @@ impl Synths {
         }
         self.rack.all_notes_off();
         if self.device() {
+            for i in 0..DEV_ARPS {
+                let a = self.dev_arps[i];
+                if a.on {
+                    self.midi_send([0x80 | a.channel, a.cur, 0]);
+                }
+            }
             let chans = self.dev_used | mask;
             for ch in 0..16u8 {
                 if chans & (1 << ch) != 0 {
@@ -771,6 +961,9 @@ impl Synths {
                 }
             }
             self.dev_used = 0;
+        }
+        for a in &mut self.dev_arps {
+            a.on = false;
         }
         for c in &mut self.chips {
             c.all_notes_off();
@@ -784,7 +977,9 @@ impl Synths {
         for c in &mut self.chips {
             c.render_add(out);
         }
-        self.block_offset += (out.len() / 2) as u32;
+        let frames = out.len() / 2;
+        self.block_offset += frames as u32;
+        self.advance_arps(frames as f64 / self.sample_rate);
     }
 }
 
@@ -804,7 +999,7 @@ impl AudioEngine {
                 self.seq.playing = true;
                 if let Some(p) = self.seq.playable.clone() {
                     self.seq.next_event = p.event_index_at(self.seq.pos as Tick);
-                    self.synths.device_setup(&p, true);
+                    self.synths.device_setup(&p, true, self.seq.pos as Tick);
                 }
             }
             Command::PlayCountIn(ticks) => {
@@ -814,7 +1009,7 @@ impl AudioEngine {
                 self.seq.playing = true;
                 if let Some(p) = self.seq.playable.clone() {
                     self.seq.next_event = p.event_index_at(self.seq.pos as Tick);
-                    self.synths.device_setup(&p, true);
+                    self.synths.device_setup(&p, true, self.seq.pos as Tick);
                 }
             }
             Command::Stop => {
@@ -828,7 +1023,7 @@ impl AudioEngine {
                 self.seq.all_notes_off_everywhere(&mut self.synths);
                 self.synths.output = o;
                 if let Some(p) = self.seq.playable.clone() {
-                    self.synths.device_setup(&p, true);
+                    self.synths.device_setup(&p, true, self.seq.pos as Tick);
                 }
             }
             Command::SetMidiOut(p) => {
@@ -837,7 +1032,7 @@ impl AudioEngine {
                     self.discard(Trash::MidiOut(old));
                 }
                 if let Some(pl) = self.seq.playable.clone() {
-                    self.synths.device_setup(&pl, true);
+                    self.synths.device_setup(&pl, true, self.seq.pos as Tick);
                 }
             }
             Command::SetDeviceDelay(frames) => self.synths.delay_override = frames,
@@ -869,8 +1064,8 @@ impl AudioEngine {
                             let mut i = 0;
                             while i < self.seq.active.len() {
                                 if self.seq.active[i].0 == t {
-                                    let (_, key, kind) = self.seq.active.swap_remove(i);
-                                    self.synths.note_off(kind, ch, key);
+                                    let (_, key, kind, dev_key) = self.seq.active.swap_remove(i);
+                                    self.synths.note_off(kind, ch, key, dev_key);
                                 } else {
                                     i += 1;
                                 }
@@ -883,20 +1078,21 @@ impl AudioEngine {
                 if let Some(p) = &self.seq.playable {
                     if let Some(r) = p.routes.get(track as usize) {
                         let gain = r.gain * p.volume_at(track as usize, self.seq.pos as Tick);
-                        let vel = ((vel as f32 * gain).round() as i32).clamp(1, 127) as u8;
-                        self.synths.note_on(track, r.kind, r.channel, key, vel, &[]);
+                        let scaled = ((vel as f32 * gain).round() as i32).clamp(1, 127) as u8;
+                        let dev = DevNote { key: r.dev_keys.map(key), vel: if r.shares_channel { scaled } else { vel }, arp: r.arp };
+                        self.synths.note_on(track, r.kind, r.channel, key, scaled, &[], dev);
                     }
                 } else {
-                    self.synths.note_on(track, RouteKind::Gm, 0, key, vel, &[]);
+                    self.synths.note_on(track, RouteKind::Gm, 0, key, vel, &[], DevNote { key, vel, arp: None });
                 }
             }
             Command::NoteOff { track, key } => {
                 if let Some(p) = &self.seq.playable {
                     if let Some(r) = p.routes.get(track as usize) {
-                        self.synths.note_off(r.kind, r.channel, key);
+                        self.synths.note_off(r.kind, r.channel, key, r.dev_keys.map(key));
                     }
                 } else {
-                    self.synths.note_off(RouteKind::Gm, 0, key);
+                    self.synths.note_off(RouteKind::Gm, 0, key, key);
                 }
             }
             Command::Control { track, ctl } => self.control(track, ctl),
@@ -954,7 +1150,7 @@ impl AudioEngine {
                     }
                 }
                 if let Some(p) = self.seq.playable.clone() {
-                    self.synths.device_setup(&p, true);
+                    self.synths.device_setup(&p, true, self.seq.pos as Tick);
                 }
             }
         }
@@ -1043,7 +1239,7 @@ impl AudioEngine {
         }
         self.status.peak.store((peak * 1000.0) as u32, Ordering::Relaxed);
         let mut bits = [0u64; 2];
-        for (_, key, _) in &self.seq.active {
+        for (_, key, _, _) in &self.seq.active {
             bits[(key / 64) as usize & 1] |= 1u64 << (key % 64);
         }
         self.status.active_keys[0].store(bits[0], Ordering::Relaxed);
@@ -1354,6 +1550,123 @@ mod tests {
         assert_eq!(ons.len(), 2);
         let gap = ons[1].due.duration_since(ons[0].due).as_secs_f64();
         assert!((gap - 0.5).abs() < 0.001, "a beat at 120 bpm apart: {gap}");
+    }
+
+    /// Note-ons and note-offs (status high nibble, key) on channel 1.
+    fn keys_of(msgs: &[MidiMsg]) -> Vec<(u8, u8)> {
+        msgs.iter().filter(|m| m[0] == 0x90 || m[0] == 0x80).map(|m| (m[0] & 0xF0, m[1])).collect()
+    }
+
+    #[test]
+    fn an_arp_note_steps_its_keys_on_the_device() {
+        // arpspeed=3: a step every 3 frames of 60 Hz (50 ms); the note lasts
+        // a quarter at 120 bpm (0.5 s), so 10 steps: C E G C E G C E G C
+        let text = "# SCORE v2\ntempo: 120 bpm\n## INSTRUMENT 0 \"sq\" chip=nes voice=pulse arpspeed=3\n## TRACK 0 \"L\" channel=0 program=80 instrument=0\n001:01.00 C4 1 v100 arp=0,4,7\n";
+        let (mut eng, mut h, mut rx) = device_engine(score::parse_score(text).unwrap(), Output::Midi);
+        h.send(Command::Play);
+        // one block, so the due times (block start + frames) compare offline
+        eng.render(&mut vec![0f32; 2 * 48000]);
+        let events: Vec<MidiEvent> = drain_timed(&mut rx).into_iter().filter(|e| e.msg[0] == 0x90 || e.msg[0] == 0x80).collect();
+        let keys = keys_of(&events.iter().map(|e| e.msg).collect::<Vec<_>>());
+        let mut want = vec![(0x90, 60)];
+        for k in [64, 67, 60, 64, 67, 60, 64, 67, 60] {
+            let prev = want.last().unwrap().1;
+            want.push((0x80, prev));
+            want.push((0x90, k));
+        }
+        want.push((0x80, 60));
+        assert_eq!(keys, want, "three keys in turn, each released before the next");
+        // the steps are 50 ms apart, as the chip rack's frames
+        let ons: Vec<std::time::Instant> = events.iter().filter(|e| e.msg[0] == 0x90).map(|e| e.due).collect();
+        for w in ons.windows(2) {
+            let gap = w[1].duration_since(w[0]).as_secs_f64();
+            assert!((gap - 0.05).abs() < 0.0002, "step gap {gap}");
+        }
+    }
+
+    #[test]
+    fn an_arp_chord_sound_steps_live_keys_too_and_stop_releases_it() {
+        let text = "# SCORE v2\ntempo: 120 bpm\n## INSTRUMENT 0 \"Arp chord\" chip=nes voice=pulse duty=50 env=organ arp=0,4,7\n## TRACK 0 \"L\" channel=0 program=80 instrument=0\n";
+        let (mut eng, mut h, mut rx) = device_engine(score::parse_score(text).unwrap(), Output::Midi);
+        drain(&mut rx);
+        h.send(Command::NoteOn { track: 0, key: 57, vel: 100 });
+        run(&mut eng, 0.1);
+        let keys = keys_of(&drain(&mut rx));
+        // a step per 60 Hz frame: A C# E A C# E...
+        assert_eq!(&keys[..5], &[(0x90, 57), (0x80, 57), (0x90, 61), (0x80, 61), (0x90, 64)]);
+        h.send(Command::Panic);
+        run(&mut eng, 0.1);
+        let after = drain(&mut rx);
+        assert!(after.iter().any(|m| m[0] == 0x80), "the sounding step is released: {after:?}");
+        assert!(!after.iter().any(|m| m[0] == 0x90), "and it stops stepping");
+    }
+
+    #[test]
+    fn the_volume_lane_is_cc7_only_when_it_changes_and_velocity_stays_as_written() {
+        // bar 1 flat at 100, then down to 50 over bar 2, flat after
+        let text = "# SCORE v2\ntempo: 120 bpm\n## INSTRUMENT 0 \"sq\" chip=nes voice=pulse\n## TRACK 0 \"L\" channel=0 program=80 instrument=0 vol=80\n001:01.00 C4 1 v90\n003:01.00 C4 1 v90\n## AUTOMATION track=0 param=volume\n001:01.00 100\n002:01.00 100\n003:01.00 50\n## TRACK 1 \"B\" channel=1 program=38 instrument=0\n001:01.00 C3 1 v90\n";
+        let (mut eng, mut h, mut rx) = device_engine(score::parse_score(text).unwrap(), Output::Midi);
+        drain(&mut rx);
+        h.send(Command::Play);
+        run(&mut eng, 1.9);
+        let first = drain(&mut rx);
+        let cc7 = |msgs: &[MidiMsg], ch: u8| msgs.iter().filter(|m| m[0] == 0xB0 | ch && m[1] == 7).map(|m| m[2]).collect::<Vec<_>>();
+        assert_eq!(cc7(&first, 0), vec![80], "set up at play (vol=80), then the flat bar sends nothing");
+        assert!(first.contains(&[0x90, 60, 90]), "velocity as written: {first:?}");
+        run(&mut eng, 2.2);
+        let ramp_msgs = drain(&mut rx);
+        assert!(ramp_msgs.contains(&[0x90, 60, 90]), "still the written velocity under a lane at 50 %: {ramp_msgs:?}");
+        let ramp = cc7(&ramp_msgs, 0);
+        assert!(ramp.len() > 10 && ramp.windows(2).all(|w| w[1] < w[0]), "a falling ramp, each value once: {ramp:?}");
+        assert_eq!(*ramp.last().unwrap(), 40, "80 % of the track volume at 50 %");
+        run(&mut eng, 1.0);
+        let rest = drain(&mut rx);
+        assert!(cc7(&rest, 0).is_empty(), "flat again: nothing");
+        assert!(cc7(&first, 1) == vec![100] && cc7(&rest, 1).is_empty(), "a track without a lane only gets its setup");
+    }
+
+    #[test]
+    fn a_pan_lane_is_cc10_on_the_device() {
+        let text = "# SCORE v2\ntempo: 120 bpm\n## INSTRUMENT 0 \"sq\" chip=nes voice=pulse\n## TRACK 0 \"L\" channel=0 program=80 instrument=0\n001:01.00 C4 4 v90\n## AUTOMATION track=0 param=pan\n001:01.00 -100\n002:01.00 100\n";
+        let (mut eng, mut h, mut rx) = device_engine(score::parse_score(text).unwrap(), Output::Midi);
+        drain(&mut rx);
+        h.send(Command::Play);
+        run(&mut eng, 2.5);
+        let pans: Vec<u8> = drain(&mut rx).iter().filter(|m| m[0] == 0xB0 && m[1] == 10).map(|m| m[2]).collect();
+        assert_eq!(pans.first(), Some(&0), "hard left at the start");
+        assert_eq!(pans.last(), Some(&127), "hard right after the ramp");
+        assert!(pans.windows(2).all(|w| w[1] > w[0]), "{pans:?}");
+    }
+
+    #[test]
+    fn gm_and_gmkey_choose_the_program_and_the_drum() {
+        let text = "# SCORE v2\ntempo: 120 bpm\n## INSTRUMENT 0 \"sq\" chip=nes voice=pulse gm=19\n## INSTRUMENT 1 \"clap\" chip=nes voice=noise gmkey=Clap\n## INSTRUMENT 2 \"hat\" chip=gameboy voice=noise gmkey=42\n## TRACK 0 \"L\" channel=0 program=80 instrument=0\n001:01.00 C4 1 v90\n## TRACK 1 \"C\" channel=1 instrument=1\n001:01.00 C5 1 v90\n001:02.00 G2 1 v90\n## TRACK 2 \"H\" channel=2 instrument=2\n001:01.00 C5 1 v90\n";
+        let (mut eng, mut h, mut rx) = device_engine(score::parse_score(text).unwrap(), Output::Midi);
+        h.send(Command::Play);
+        run(&mut eng, 1.0);
+        let msgs = drain(&mut rx);
+        assert!(msgs.contains(&[0xC0, 19, 0]), "gm=19 beats the track's program=80: {msgs:?}");
+        let drums: Vec<u8> = msgs.iter().filter(|m| m[0] == 0x99).map(|m| m[1]).collect();
+        assert_eq!(drums, vec![39, 42, 39], "every clap note is the clap key, the hat the closed hat, on channel 10");
+    }
+
+    #[test]
+    fn a_noise_track_written_at_pitches_plays_the_drum_ladder() {
+        let text = "# SCORE v2\ntempo: 240 bpm\n## INSTRUMENT 0 \"n\" chip=nes voice=noise\n## TRACK 0 \"N\" channel=0 instrument=0\n001:01.00 C2 1 v90\n001:02.00 D3 1 v90\n001:03.00 F#4 1 v90\n001:04.00 A5 1 v90\n002:01.00 C7 1 v90\n";
+        let (mut eng, mut h, mut rx) = device_engine(score::parse_score(text).unwrap(), Output::Midi);
+        h.send(Command::Play);
+        run(&mut eng, 1.5);
+        let msgs = drain(&mut rx);
+        let ons: Vec<u8> = msgs.iter().filter(|m| m[0] == 0x99).map(|m| m[1]).collect();
+        let offs: Vec<u8> = msgs.iter().filter(|m| m[0] == 0x89).map(|m| m[1]).collect();
+        assert_eq!(ons, vec![36, 38, 42, 46, 49], "kick, snare, closed hat, open hat, crash");
+        assert_eq!(offs, ons, "the note-offs match");
+        // a kit keeps its own keys
+        let (mut eng, mut h, mut rx) = device_engine(crate::presets::demo_song("nes"), Output::Midi);
+        h.send(Command::Play);
+        run(&mut eng, 2.0);
+        let kit: std::collections::BTreeSet<u8> = drain(&mut rx).iter().filter(|m| m[0] == 0x99).map(|m| m[1]).collect();
+        assert!(kit.contains(&36) && kit.contains(&38), "{kit:?}");
     }
 
     #[test]

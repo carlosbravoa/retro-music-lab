@@ -209,6 +209,17 @@ pub struct InstrumentDef {
     pub gain: f32,
     /// The WAV a sample instrument plays (`sample=`); kits keep theirs per sound.
     pub sample: Option<SampleSlot>,
+    /// `gm=N`: the General MIDI program a MIDI device plays this sound with
+    /// (instead of the nearest one the engine picks for the chip voice).
+    pub gm: Option<u8>,
+    /// `gmkey=K` (a key number or a drum name such as `Snare`): on a MIDI
+    /// device the sound is percussion on channel 10 and every note plays drum key K.
+    pub gm_key: Option<u8>,
+}
+
+/// `gmkey=`: a MIDI key 0..127 or a GM drum name (`Kick`, `Snare`, `CHat`...).
+pub fn parse_gm_key(v: &str) -> Option<u8> {
+    v.trim().parse::<u8>().ok().filter(|k| *k <= 127).or_else(|| score::notes::drum_to_midi(v.trim()))
 }
 
 pub fn parse_duty(chip: &str, s: &str) -> Option<u8> {
@@ -337,6 +348,8 @@ impl InstrumentDef {
             chip_params: Vec::new(),
             gain: 1.0,
             sample: None,
+            gm: None,
+            gm_key: None,
         };
         // sample settings shared by `sample=` and every kit sound
         let mut slot = SampleSlot::new("");
@@ -356,6 +369,8 @@ impl InstrumentDef {
             }
             match k.as_str() {
                 "chip" | "voice" | "poly" | "root" | "loop" | "rate" => {}
+                "gm" => def.gm = v.trim().parse::<u8>().ok().filter(|p| *p <= 127),
+                "gmkey" => def.gm_key = parse_gm_key(v),
                 "sample" => def.sample = Some(SampleSlot { path: v.as_str().into(), ..slot.clone() }),
                 "gain" if chip == "sampler" => slot.gain = v.parse::<f32>().map(|g| (g / 100.0).clamp(0.0, 4.0)).unwrap_or(1.0),
                 "duty" | "wave" | "dist" | "timbre" => {

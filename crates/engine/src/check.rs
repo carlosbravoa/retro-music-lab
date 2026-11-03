@@ -114,13 +114,13 @@ const KNOWN_CHIPS: [&str; 5] = ["nes", "gameboy", "c64", "atari", "sampler"];
 /// Instrument keys the engine understands, per chip. Anything else is passed to
 /// the core, which ignores unknown keys silently, so we warn here.
 fn known_keys(chip: &str) -> &'static [&'static str] {
-    const COMMON: &[&str] = &["chip", "voice", "poly", "env", "vib", "arp", "arpspeed", "dutyseq", "dutyspeed", "transpose", "detune", "hz", "pitch", "gain", "kit", "timbre", "pan"];
+    const COMMON: &[&str] = &["chip", "voice", "poly", "env", "vib", "arp", "arpspeed", "dutyseq", "dutyspeed", "transpose", "detune", "hz", "pitch", "gain", "kit", "timbre", "pan", "gm", "gmkey"];
     match chip {
-        "nes" => &["chip", "voice", "poly", "env", "vib", "arp", "arpspeed", "dutyseq", "dutyspeed", "transpose", "detune", "hz", "pitch", "gain", "kit", "timbre", "pan", "duty", "sample", "root", "loop", "rate"],
-        "gameboy" => &["chip", "voice", "poly", "env", "vib", "arp", "arpspeed", "dutyseq", "dutyspeed", "transpose", "detune", "hz", "pitch", "gain", "kit", "timbre", "pan", "duty", "wave"],
-        "c64" => &["chip", "voice", "poly", "env", "vib", "arp", "arpspeed", "dutyseq", "dutyspeed", "transpose", "detune", "hz", "pitch", "gain", "kit", "timbre", "pan", "wave", "pw", "pulse_width", "adsr", "filter", "fmode", "cutoff", "res", "sync", "ring", "vol"],
-        "atari" => &["chip", "voice", "poly", "env", "vib", "arp", "arpspeed", "dutyseq", "dutyspeed", "transpose", "detune", "hz", "pitch", "gain", "kit", "timbre", "pan", "dist", "clock", "pair", "poly9"],
-        "sampler" => &["chip", "sample", "root", "loop", "poly", "env", "vib", "arp", "arpspeed", "transpose", "detune", "gain", "kit"],
+        "nes" => &["chip", "voice", "poly", "env", "vib", "arp", "arpspeed", "dutyseq", "dutyspeed", "transpose", "detune", "hz", "pitch", "gain", "kit", "timbre", "pan", "gm", "gmkey", "duty", "sample", "root", "loop", "rate"],
+        "gameboy" => &["chip", "voice", "poly", "env", "vib", "arp", "arpspeed", "dutyseq", "dutyspeed", "transpose", "detune", "hz", "pitch", "gain", "kit", "timbre", "pan", "gm", "gmkey", "duty", "wave"],
+        "c64" => &["chip", "voice", "poly", "env", "vib", "arp", "arpspeed", "dutyseq", "dutyspeed", "transpose", "detune", "hz", "pitch", "gain", "kit", "timbre", "pan", "gm", "gmkey", "wave", "pw", "pulse_width", "adsr", "filter", "fmode", "cutoff", "res", "sync", "ring", "vol"],
+        "atari" => &["chip", "voice", "poly", "env", "vib", "arp", "arpspeed", "dutyseq", "dutyspeed", "transpose", "detune", "hz", "pitch", "gain", "kit", "timbre", "pan", "gm", "gmkey", "dist", "clock", "pair", "poly9"],
+        "sampler" => &["chip", "sample", "root", "loop", "poly", "env", "vib", "arp", "arpspeed", "transpose", "detune", "gain", "kit", "gm", "gmkey"],
         _ => COMMON,
     }
 }
@@ -314,6 +314,14 @@ pub fn check(song: &Song) -> Report {
                             r.push(Level::Error, format!("{label}: kit '{v}' unknown; use kit=basic"));
                         }
                     }
+                    "gm" if v.trim().parse::<u8>().map(|p| p > 127).unwrap_or(true) => {
+                        r.push(Level::Error, format!("{label}: gm '{v}' must be a General MIDI program 0..127"));
+                    }
+                    "gmkey" => match chips::instrument::parse_gm_key(v) {
+                        None => r.push(Level::Error, format!("{label}: gmkey '{v}' must be a drum key 0..127 or a drum name such as Kick, Snare or HiHatC")),
+                        Some(k) if !(27..=87).contains(&k) => r.push(Level::Warning, format!("{label}: gmkey {k} is outside the General MIDI drum map (27..87); most synths play nothing there")),
+                        Some(_) => {}
+                    },
                     "arp" if v.split(',').any(|x| x.trim().parse::<i8>().is_err()) => {
                         r.push(Level::Error, format!("{label}: arp '{v}' must be comma-separated semitone offsets, e.g. 0,4,7"));
                     }
@@ -698,6 +706,18 @@ mod tests {
         assert!(!t.contains("not a nes parameter"), "{t}");
         // a kit on the one DMC channel cuts itself, and does not take the triangle
         assert!(!t.contains("needs 2 chips"), "{t}");
+    }
+
+    #[test]
+    fn gm_and_gmkey_are_known_and_range_checked() {
+        let text = "# SCORE v2\ntempo: 120 bpm\n## INSTRUMENT 0 \"a\" chip=nes voice=pulse gm=81\n## INSTRUMENT 1 \"b\" chip=atari dist=noise gmkey=Snare\n## INSTRUMENT 2 \"c\" chip=gameboy voice=noise gm=200 gmkey=Banjo\n## INSTRUMENT 3 \"d\" chip=c64 wave=noise gmkey=100\n## INSTRUMENT 4 \"e\" sample=\"x.wav\" gm=0 gmkey=36\n## TRACK 0 \"L\" channel=0 program=80 instrument=0\n001:01.00 C4 1 v100\n## AUTOMATION track=0 param=pan\n001:01.00 -40\n";
+        let r = check(&score::parse_score(text).unwrap());
+        let t = r.to_text();
+        assert!(!t.contains("not a"), "gm and gmkey are parameters of every chip sound: {t}");
+        assert_eq!(r.errors(), 2, "{t}");
+        assert!(t.contains("gm '200'") && t.contains("gmkey 'Banjo'"), "{t}");
+        assert!(t.contains("gmkey 100 is outside"), "{t}");
+        assert!(!t.contains("unknown parameter"), "pan is a lane: {t}");
     }
 
     #[test]

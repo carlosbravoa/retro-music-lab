@@ -146,8 +146,9 @@ pub struct Section {
 }
 
 /// An automation lane (`## AUTOMATION track=N param=volume`): points of
-/// (tick, value 0..100), linear between points, flat before the first and
-/// after the last. Parameters: `volume` (a percent of the track's level).
+/// (tick, value), linear between points, flat before the first and after
+/// the last. Parameters: `volume` (0..100, a percent of the track's level)
+/// and `pan` (-100 left .. 0 centre .. 100 right).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Automation {
     /// Index into `Song::tracks`.
@@ -159,7 +160,16 @@ pub struct Automation {
 
 impl Automation {
     /// Parameters playback understands.
-    pub const PARAMS: [&'static str; 1] = ["volume"];
+    pub const PARAMS: [&'static str; 2] = ["volume", "pan"];
+
+    /// The values a lane of `param` may take: -100..100 for `pan`, else 0..100.
+    pub fn range(param: &str) -> (f32, f32) {
+        if param == "pan" {
+            (-100.0, 100.0)
+        } else {
+            (0.0, 100.0)
+        }
+    }
 
     /// The lane's value at `tick` (None with no points). Allocation-free,
     /// so the audio thread can call it.
@@ -377,12 +387,13 @@ impl Song {
     }
 
     /// Replace a lane's points (sorted, one per tick, values clamped to
-    /// 0..100); an empty list removes the lane.
+    /// the parameter's [`Automation::range`]); an empty list removes the lane.
     pub fn set_automation(&mut self, track: usize, param: &str, mut points: Vec<(Tick, f32)>) {
         points.sort_by_key(|p| p.0);
         points.dedup_by_key(|p| p.0);
+        let (lo, hi) = Automation::range(param);
         for p in &mut points {
-            p.1 = p.1.clamp(0.0, 100.0);
+            p.1 = p.1.clamp(lo, hi);
         }
         self.automation.retain(|a| !(a.track == track && a.param == param));
         if !points.is_empty() {

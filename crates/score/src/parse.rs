@@ -235,13 +235,14 @@ pub fn parse_score(text: &str) -> Result<Song, ParseError> {
         }
         if let Some(ai) = in_auto {
             // automation point: bar:beat value
+            let (lo, hi) = Automation::range(&song.automation[ai].param);
             if toks.len() != 2 {
-                return Err(err(line, "automation point needs: bar:beat value (0..100)"));
+                return Err(err(line, format!("automation point needs: bar:beat value ({lo}..{hi})")));
             }
             let tick = parse_pos(&song, &toks[0], line)?;
             let v: f32 = toks[1].parse().map_err(|_| err(line, format!("bad automation value '{}'", toks[1])))?;
-            if !(0.0..=100.0).contains(&v) {
-                return Err(err(line, format!("automation value {v} is outside 0..100")));
+            if !(lo..=hi).contains(&v) {
+                return Err(err(line, format!("automation value {v} is outside {lo}..{hi}")));
             }
             let pts = &mut song.automation[ai].points;
             pts.retain(|p| p.0 != tick);

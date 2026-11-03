@@ -62,6 +62,19 @@ tracks: 2
   `filter`...) or SoundFont (`bank`, `program`). `bank=128` or `kit=` mark a kit.
   A sample instrument needs neither: `sample="file.wav"` (or `kit=sample`, below)
   makes it play on the sampler (see "Samples").
+  Any chip or sample sound may also say what it plays on a MIDI device
+  (Setup > Output): `gm=N` (0..127) is its General MIDI program there, instead
+  of the one the app picks for the chip voice; `gmkey=K` (a key 0..127 or a drum
+  name such as `Snare`) makes it percussion on channel 10 with every note on
+  that drum. Without `gmkey=`, a noise sound written at pitches on a melodic
+  track plays a drum ladder there: below C3 kick (36), C3–B3 snare (38),
+  C4–B4 closed hat (42), C5–B5 open hat (46), C6 and up crash (49). Drum kits
+  keep their own keys. The chips themselves ignore both keys.
+
+  ```
+  ## INSTRUMENT 4  "snare"  chip=nes  voice=noise  env=0,0.12,0,0  gmkey=Snare
+  ## INSTRUMENT 5  "lead"   chip=c64  wave=saw  gm=81
+  ```
 - `## SECTION "name" bars=a-b [repeat=n] [transpose=+n] [inst=t:i,...]` —
   arrangement labels, 1-based inclusive; `repeat=`, `transpose=` and `inst=`
   are playback settings (see below). `repeat=n` plays the section's bars n
@@ -71,7 +84,7 @@ tracks: 2
   overlapping one plays once). Positions in the file are always the written
   bars.
 - `## TEMPO bar:beat N bpm` — tempo change at that position.
-- `## AUTOMATION track=N param=volume` — followed by `bar:beat value` lines; see
+- `## AUTOMATION track=N param=volume|pan` — followed by `bar:beat value` lines; see
   "Playback settings" below.
 - `## TRACK [idx] "name" channel=N program=N [instrument=id] [notes=N] [k=v...] [Percussion]`
   `channel=9` is percussion. `instrument=` picks a `## INSTRUMENT`; without it the
@@ -118,14 +131,28 @@ the checker apply them the same way.
   of the track's level). Linear between points, flat before the first and
   after the last. Chips have no continuous volume, so the level is read at
   each note's start (a held note keeps its level); the MIDI export writes
-  CC7. `param=volume` is the only parameter; `track=` is the 0-based track
-  index.
+  CC7, and a MIDI device as the sound output gets it as CC 7 while it moves.
+  `track=` is the 0-based track index.
 
   ```
   ## AUTOMATION track=0 param=volume
   001:01.00  100
   005:01.00  60
   009:01.00  100
+  ```
+
+- **Pan automation** — the same block with `param=pan`, values −100 (left)
+  .. 0 (centre) .. 100 (right). While the lane exists it is the track's pan
+  (the TRACK line's `pan=` applies to tracks without one). It moves
+  SoundFont tracks while they play, and every track on a MIDI device (CC 10);
+  the chips mix in mono (their notes share chip units across tracks), so a
+  chip track's pan lane is heard on a MIDI device only. The MIDI export
+  writes CC 10. Files without a pan lane are unchanged.
+
+  ```
+  ## AUTOMATION track=2 param=pan
+  001:01.00  -100
+  003:01.00  100
   ```
 
 ## Samples

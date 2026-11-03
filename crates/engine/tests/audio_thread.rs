@@ -66,6 +66,9 @@ time_signature: 4/4
 ## INSTRUMENT 5 "smp" sample="x.wav" loop=1
 ## INSTRUMENT 6 "piano" sf2=gm program=0
 ## INSTRUMENT 7 "sidkit" chip=c64 wave=noise kit=basic
+## INSTRUMENT 8 "arp chord" chip=gameboy voice=pulse env=organ arp=0,4,7 gm=81
+## INSTRUMENT 9 "noise" chip=nes voice=noise
+## INSTRUMENT 10 "clap" chip=nes voice=noise gmkey=Clap
 ## TRACK 0 "nes" channel=0 program=80 instrument=0
 001:01.00 C4 1 v100 arp=0,4,7
 001:01.00 E4 1 v100 slide=+2
@@ -94,6 +97,24 @@ time_signature: 4/4
 ## TRACK 7 "sidkit" channel=9 program=0 instrument=7
 001:01.00 Kick 1 v110
 001:01.00 Snare 1 v100
+## TRACK 8 "arp" channel=6 instrument=8
+001:01.00 A3 4 v100
+## TRACK 9 "noise" channel=7 instrument=9
+001:01.00 C2 1 v100
+001:02.00 C5 1 v100
+001:03.00 C7 1 v100
+## TRACK 10 "clap" channel=8 instrument=10
+001:02.00 C4 1 v100
+001:04.00 C4 1 v100
+## AUTOMATION track=0 param=volume
+001:01.00 100
+001:04.00 20
+## AUTOMATION track=6 param=pan
+001:01.00 -100
+001:04.00 100
+## AUTOMATION track=8 param=pan
+001:01.00 50
+001:03.00 -50
 "#;
 
 /// `smp` stands for the app's sample bank, which keeps every loaded sample
@@ -158,6 +179,8 @@ fn the_audio_callback_never_allocates_or_frees() {
             }
             100 => h.send(Command::SetSong(second.clone())),
             120 => h.send(Command::SetOutput(engine::Output::Midi)),
+            130 => h.send(Command::SetDeviceDelay(Some(0))),
+            140 => h.send(Command::SetDeviceDelay(None)),
             170 => h.send(Command::SetOutput(engine::Output::Both)),
             150 => {
                 h.send(Command::Seek(0));
@@ -172,10 +195,14 @@ fn the_audio_callback_never_allocates_or_frees() {
     }
     let (allocs, frees) = (ALLOCS.load(Ordering::Relaxed), FREES.load(Ordering::Relaxed));
     let mut sent = 0;
-    while midi_rx.pop().is_ok() {
+    let (mut cc7, mut cc10) = (0, 0);
+    while let Ok(e) = midi_rx.pop() {
         sent += 1;
+        cc7 += usize::from(e.msg[0] == 0xB0 && e.msg[1] == 7);
+        cc10 += usize::from(e.msg[0] == 0xB5 && e.msg[1] == 10);
     }
     assert!(sent > 50, "the device got the song ({sent} messages)");
+    assert!(cc7 > 5 && cc10 > 5, "the volume and pan lanes moved ({cc7} CC 7, {cc10} CC 10)");
     assert!(buf.iter().all(|s| s.is_finite()));
     assert!(h.status.chip_units[0].load(Ordering::Relaxed) >= 2, "the wide chord should have needed a second NES");
     // what the callback hands back is freed here, on the control thread

@@ -37,6 +37,8 @@ drums that cut each other on the shared channel.
 | `gain` | 0..2 | output level |
 | `hz` | Hz | fixed pitch regardless of the note (sound effects) |
 | `kit` | `basic` | turns the instrument into a drum kit (see Kits) |
+| `gm` | 0..127 | on a MIDI device: this General MIDI program instead of the one picked for the chip voice |
+| `gmkey` | 0..127 or a drum name (`Snare`) | on a MIDI device: percussion on channel 10, every note this drum |
 
 ## NES (`chip=nes`)
 
@@ -183,7 +185,12 @@ instrument is `## INSTRUMENT n "name" sf2=gm bank=0 program=80`; `bank=128`
 marks a kit. Playing on a hardware synth is not part of the song: the
 app's sound output (Setup tab, or `--midi-out NAME`) sends every track
 there, each on its own channel with its GM program (chip voices map to the
-nearest one). Older songs may carry `## INSTRUMENT n "name" midi=out
+nearest one; `gm=N` on a chip sound picks another). Percussion sounds go to
+channel 10: a kit's keys as written, a sound with `gmkey=Snare` always that
+drum, and a noise sound written at pitches on a drum ladder (below C3 kick,
+C3 snare, C4 closed hat, C5 open hat, C6 and up crash). Arpeggios (`arp=`)
+step on the device as on the chip; the track volume and the volume lane are
+CC 7, the pan and the pan lane CC 10. Older songs may carry `## INSTRUMENT n "name" midi=out
 channel=0 program=80`; it still works (that channel and program on the
 device, the SoundFont otherwise), but new songs do not need it.
 

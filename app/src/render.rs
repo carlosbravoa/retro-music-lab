@@ -131,6 +131,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_pan_lane_moves_a_soundfont_track_from_left_to_right() {
+        if sf2::find_soundfont().is_none() {
+            return; // no SoundFont on this machine: nothing to render with
+        }
+        // an organ held for two bars, hard left in bar 1, hard right in bar 2
+        let text = "# SCORE v2\ntempo: 120 bpm\n## TRACK 0 \"O\" channel=0 program=16\n001:01.00 C4 8 v100\n## AUTOMATION track=0 param=pan\n001:01.00 -100\n001:04.75 -100\n002:01.00 100\n";
+        let song = score::parse_score(text).unwrap();
+        let buf = render_song(&song, Some(4.0), None).unwrap();
+        let energy = |from: f64, to: f64| {
+            let (a, b) = ((from * SAMPLE_RATE as f64) as usize, (to * SAMPLE_RATE as f64) as usize);
+            buf[a * 2..b * 2].chunks_exact(2).fold((0f32, 0f32), |(l, r), f| (l + f[0] * f[0], r + f[1] * f[1]))
+        };
+        let (l1, r1) = energy(0.5, 1.8);
+        let (l2, r2) = energy(2.3, 3.8);
+        assert!(l1 > 3.0 * r1, "bar 1 on the left: {l1} / {r1}");
+        assert!(r2 > 3.0 * l2, "bar 2 on the right: {l2} / {r2}");
+    }
+
+    #[test]
     fn wav_job_renders_in_the_background_and_reports_the_peak() {
         if sf2::find_soundfont().is_none() {
             return; // no SoundFont on this machine: nothing to render with
