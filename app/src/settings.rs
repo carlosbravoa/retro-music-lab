@@ -52,6 +52,8 @@ pub struct Settings {
     pub roll_row_h: f32,
     /// Volume automation lane under the velocity lane (View > Volume lane).
     pub volume_lane: bool,
+    /// Pan automation lane under the volume lane (View > Pan lane).
+    pub pan_lane: bool,
     /// Check song tab of the bottom dock (View > Check song).
     pub show_check: bool,
     /// The dock's active tab (`dock_tab=pads|channels|check`); when it is not
@@ -183,6 +185,9 @@ impl Settings {
         if let Some(v) = get("roll_row_h") {
             s.roll_row_h = v.parse().unwrap_or(0.0);
         }
+        if let Some(v) = get("pan_lane") {
+            s.pan_lane = v == "1";
+        }
         if let Some(v) = get("volume_lane") {
             s.volume_lane = v == "1";
         }
@@ -229,7 +234,7 @@ impl Settings {
     /// The settings file's text.
     pub fn to_text(&self) -> String {
         format!(
-            "output={}\nmidi_port={}\ndevice_delay={}\nmidi_in_port={}\nmidi_ch10_drums={}\nquant_div={}\nquant_triplet={}\nmetronome={}\nvelocity={}\noctave={}\nsoundfont={}\nlast_file={}\nui_scale={}\nrecent={}\nshow_keys={}\nshow_scope={}\nbig_keys={}\nkey_rows={}\nhints={}\nshow_pads={}\npads={}\npads_track={}\nshow_channels={}\nroll_row_h={}\nvolume_lane={}\nshow_check={}\ndock_tab={}\ndock_open={}\nshow_ghosts={}\nshow_wheels={}\nbend_range={}\naudio_backend={}\ntutorials={}\n",
+            "output={}\nmidi_port={}\ndevice_delay={}\nmidi_in_port={}\nmidi_ch10_drums={}\nquant_div={}\nquant_triplet={}\nmetronome={}\nvelocity={}\noctave={}\nsoundfont={}\nlast_file={}\nui_scale={}\nrecent={}\nshow_keys={}\nshow_scope={}\nbig_keys={}\nkey_rows={}\nhints={}\nshow_pads={}\npads={}\npads_track={}\nshow_channels={}\nroll_row_h={}\nvolume_lane={}\npan_lane={}\nshow_check={}\ndock_tab={}\ndock_open={}\nshow_ghosts={}\nshow_wheels={}\nbend_range={}\naudio_backend={}\ntutorials={}\n",
             output_id(self.output),
             self.midi_port,
             if self.device_delay_off { "0" } else { "auto" },
@@ -255,6 +260,7 @@ impl Settings {
             self.show_channels as u8,
             self.roll_row_h,
             self.volume_lane as u8,
+            self.pan_lane as u8,
             self.show_check as u8,
             self.dock_tab.id(),
             self.dock_open as u8,

@@ -223,6 +223,9 @@ pub struct App {
     /// seconds on the desktop while a device is the output, to notice it
     /// being unplugged or plugged back in.
     pub midi_hotplug: bool,
+    /// The desktop's ALSA announce watcher runs ([`midi::watch_devices`]):
+    /// device changes arrive as events and the two-second rescan is off.
+    pub midi_announce: bool,
     midi_rescan_at: Instant,
     /// The platform can do MIDI at all (false on an Android device without the feature).
     pub midi_available: bool,
@@ -328,6 +331,7 @@ impl App {
             midi_port_choice: String::new(),
             output_from_cli: false,
             midi_hotplug: false,
+            midi_announce: false,
             midi_rescan_at: Instant::now(),
             midi_available: true,
             midi_in: Vec::new(),
@@ -388,6 +392,7 @@ impl App {
         self.uist.dock_open = s.dock_open;
         self.uist.dock_fix();
         self.roll.show_volume = s.volume_lane;
+        self.roll.show_pan = s.pan_lane;
         self.pads.load_setting(&s.pads);
         self.pads.target = pads::PadTarget::from_setting(&s.pads_track);
         if s.roll_row_h > 0.0 {
@@ -442,6 +447,7 @@ impl App {
         self.settings.dock_tab = self.uist.dock_tab;
         self.settings.dock_open = self.uist.dock_open;
         self.settings.volume_lane = self.roll.show_volume;
+        self.settings.pan_lane = self.roll.show_pan;
     }
 
     pub fn save_settings(&mut self) {
@@ -535,30 +541,32 @@ impl App {
         }
     }
 
-    /// Desktop hot-plug for the output device, every two seconds while one
-    /// is chosen (one port listing, cheap): an open port that left the list
-    /// was unplugged, so sound plays here; a wanted one that is back reopens.
+    /// Desktop hot-plug for the output device when the ALSA announce
+    /// watcher could not start: every two seconds while one is chosen (one
+    /// port listing, cheap). See [`App::check_midi_out`].
     fn rescan_midi_out(&mut self) {
-        if !self.midi_hotplug || platform::ANDROID || self.output == engine::Output::Local || self.midi_rescan_at.elapsed() < std::time::Duration::from_secs(2) {
+        if !self.midi_hotplug || platform::ANDROID || self.midi_announce || self.output == engine::Output::Local || self.midi_rescan_at.elapsed() < std::time::Duration::from_secs(2) {
             return;
         }
         self.midi_rescan_at = Instant::now();
-        let ports = midi::list_ports();
+        self.check_midi_out(midi::list_ports());
+    }
+
+    /// The output ports are now `ports`: an open port that left the list
+    /// was unplugged, so sound plays here; a wanted one that is back reopens.
+    fn check_midi_out(&mut self, ports: Vec<String>) {
+        self.midi_ports = ports;
         if let Some(name) = self.midi_out.as_ref().map(|m| m.name.clone()) {
-            if !ports.contains(&name) {
+            if !self.midi_ports.contains(&name) {
                 self.handle.send(Command::SetMidiOut(None));
                 self.midi_out = None;
                 self.midi_out_wanted = Some(self.midi_port_choice.clone());
-                self.midi_ports = ports;
                 self.set_status(self.output_text());
             }
         } else if let Some(want) = self.midi_out_wanted.clone() {
-            if ports.iter().any(|p| p.contains(&want)) {
-                self.midi_ports = ports;
-                if self.open_midi_port(&want) {
-                    self.handle.send(Command::SetOutput(self.output));
-                    self.set_status(self.output_text());
-                }
+            if self.midi_ports.iter().any(|p| p.contains(&want)) && self.open_midi_port(&want) {
+                self.handle.send(Command::SetOutput(self.output));
+                self.set_status(self.output_text());
             }
         }
     }
@@ -623,11 +631,27 @@ impl App {
         if !midi::take_devices_changed() {
             return;
         }
-        self.midi_in_ports = midi::list_input_ports();
-        self.midi_ports = midi::list_ports();
-        self.set_status("MIDI devices changed");
+        let (ins, outs) = (midi::list_input_ports(), midi::list_ports());
+        if !platform::ANDROID {
+            // the announce watcher hears every port of every program: act
+            // only when the lists changed, and on an unplugged output
+            if ins == self.midi_in_ports && outs == self.midi_ports {
+                return;
+            }
+            self.midi_in_ports = ins;
+            self.set_status("MIDI devices changed");
+            self.check_midi_out(outs);
+            if self.midi_out.is_none() && self.midi_out_wanted.is_some() {
+                // still missing: keep the "(not found)" line
+                self.set_status(self.output_text());
+            }
+        } else {
+            self.midi_in_ports = ins;
+            self.midi_ports = outs;
+            self.set_status("MIDI devices changed");
+        }
         let choice = self.midi_in_choice.clone();
-        if choice.is_empty() && !self.midi_in_ports.is_empty() {
+        if platform::ANDROID && choice.is_empty() && !self.midi_in_ports.is_empty() {
             // never chosen: a controller that just appeared is meant to be
             // played, so listen to every input until the user picks one
             self.open_midi_in("all");
@@ -2330,6 +2354,11 @@ pub fn run() -> Result<()> {
     app.init_midi_in(Box::new(move || if let Some(w) = &midi_wake { w.wake() }), !platform::ANDROID);
     app.apply_settings();
     app.midi_hotplug = true;
+    if !platform::ANDROID {
+        // plugging and unplugging MIDI devices wakes the idle loop
+        let hotplug_wake = UiWaker::new(&sdl);
+        app.midi_announce = midi::watch_devices(std::sync::Arc::new(move || if let Some(w) = &hotplug_wake { w.wake() }));
+    }
     if let Some(p) = &cli.midi_out {
         app.set_output(engine::Output::Midi, p);
         app.output_from_cli = true;

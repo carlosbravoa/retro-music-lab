@@ -79,13 +79,14 @@ impl App {
         self.set_status(format!("Echo written as {n} notes; the echo setting is off"));
     }
 
-    /// Replace the selected track's volume automation as one undo step.
-    pub fn set_volume_points(&mut self, points: Vec<(Tick, f32)>, label: &str) {
+    /// Replace the selected track's automation lane `param` (`volume`,
+    /// `pan`) as one undo step.
+    pub fn set_lane_points(&mut self, param: &str, points: Vec<(Tick, f32)>, label: &str) {
         let Some(ti) = self.selected.filter(|t| *t < self.doc.song().tracks.len()) else { return };
-        if self.doc.song().automation_points(ti, "volume") == points.as_slice() {
+        if self.doc.song().automation_points(ti, param) == points.as_slice() {
             return;
         }
-        self.doc.edit(label, |s| s.set_automation(ti, "volume", points));
+        self.doc.edit(label, |s| s.set_automation(ti, param, points));
     }
 
     /// Start of the bar the playhead is in.
@@ -170,15 +171,23 @@ mod tests {
         let mut app = app("nes");
         app.selected = Some(1);
         let bar = app.doc.song().ticks_per_bar();
-        app.set_volume_points(vec![(0, 100.0), (4 * bar, 60.0)], "volume point");
+        app.set_lane_points("volume", vec![(0, 100.0), (4 * bar, 60.0)], "volume point");
         assert_eq!(app.doc.undo_labels().next(), Some("volume point"));
         assert_eq!(app.doc.playable().volume_at(1, 2 * bar), 0.8);
-        app.set_volume_points(vec![(0, 100.0), (4 * bar, 60.0)], "volume point");
+        app.set_lane_points("volume", vec![(0, 100.0), (4 * bar, 60.0)], "volume point");
         assert_eq!(app.doc.undo_labels().count(), 1, "no change, no step");
-        app.set_volume_points(Vec::new(), "clear volume lane");
+        app.set_lane_points("volume", Vec::new(), "clear volume lane");
         assert!(app.doc.song().automation.is_empty());
         app.undo_steps(1);
         assert_eq!(app.doc.song().automation_points(1, "volume").len(), 2);
+        // the pan lane is its own lane, with its own undo steps
+        app.set_lane_points("pan", vec![(0, -100.0), (4 * bar, 100.0)], "pan point");
+        assert_eq!(app.doc.undo_labels().next(), Some("pan point"));
+        assert_eq!(app.doc.playable().pan_at(1, 2 * bar), 0.0);
+        assert_eq!(app.doc.playable().pan_at(1, 0), -1.0);
+        assert_eq!(app.doc.song().automation_points(1, "volume").len(), 2, "the volume lane is untouched");
+        app.undo_steps(1);
+        assert!(app.doc.song().automation_points(1, "pan").is_empty());
     }
 
     #[test]

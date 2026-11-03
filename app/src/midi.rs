@@ -172,6 +172,98 @@ mod imp {
         }
     }
 
+    /// A MIDI port other than our own came or went since the last call
+    /// (set by the announce watcher, see [`watch_devices`]).
+    static DEVICES_CHANGED: AtomicBool = AtomicBool::new(false);
+
+    /// True once after a MIDI device was plugged in or out.
+    pub fn take_devices_changed() -> bool {
+        DEVICES_CHANGED.swap(false, Ordering::Relaxed)
+    }
+
+    /// Watch the ALSA sequencer's announce port on a thread: when a port
+    /// other than ours appears or vanishes, raise [`take_devices_changed`]
+    /// and call `wake`. False when the subscription cannot be made (no
+    /// sequencer, not Linux): the caller polls the port list instead.
+    pub fn watch_devices(wake: Arc<dyn Fn() + Send + Sync>) -> bool {
+        #[cfg(target_os = "linux")]
+        {
+            match announce::open() {
+                Ok(seq) => {
+                    let spawned = std::thread::Builder::new().name("midi-hotplug".into()).spawn(move || announce::run(seq, &DEVICES_CHANGED, &*wake));
+                    return spawned.is_ok();
+                }
+                Err(e) => eprintln!("MIDI hot-plug: no ALSA announce subscription ({e}); polling the ports instead"),
+            }
+        }
+        let _ = wake;
+        false
+    }
+
+    /// The ALSA sequencer's announce port (`System:Announce`, 0:1): one
+    /// event per client or port that starts or exits.
+    #[cfg(target_os = "linux")]
+    mod announce {
+        use alsa::seq::{Addr, ClientIter, EventType, PortCap, PortIter, PortSubscribe, PortType, Seq};
+        use std::collections::HashMap;
+        use std::ffi::CString;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        /// A client of ours (the app's ports, the probes, this watcher).
+        fn ours(seq: &Seq, client: i32) -> bool {
+            seq.get_any_client_info(client).ok().and_then(|c| c.get_name().ok().map(super::own_port)).unwrap_or(false)
+        }
+
+        /// A client "chipsmith-hotplug" with a hidden port subscribed to the announce port.
+        pub fn open() -> alsa::Result<Seq> {
+            let seq = Seq::open(None, Some(alsa::Direction::Capture), false)?;
+            seq.set_client_name(&CString::new("chipsmith-hotplug").unwrap())?;
+            let port = seq.create_simple_port(&CString::new("announce").unwrap(), PortCap::WRITE | PortCap::NO_EXPORT, PortType::APPLICATION)?;
+            let sub = PortSubscribe::empty()?;
+            sub.set_sender(Addr::system_announce());
+            sub.set_dest(Addr { client: seq.client_id()?, port });
+            seq.subscribe_port(&sub)?;
+            Ok(seq)
+        }
+
+        /// Block on announce events forever (the thread ends with the app).
+        /// Ports are remembered as ours or not when they start, since an
+        /// exiting port's client may already be gone.
+        pub fn run(seq: Seq, changed: &AtomicBool, wake: &(dyn Fn() + Send + Sync)) {
+            let mut known: HashMap<(i32, i32), bool> = HashMap::new();
+            for c in ClientIter::new(&seq) {
+                let own = c.get_name().map(super::own_port).unwrap_or(false);
+                for p in PortIter::new(&seq, c.get_client()) {
+                    known.insert((p.get_client(), p.get_port()), own);
+                }
+            }
+            let mut input = seq.input();
+            loop {
+                let Ok(ev) = input.event_input() else {
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                    continue;
+                };
+                let foreign = match ev.get_type() {
+                    EventType::PortStart => {
+                        let Some(a) = ev.get_data::<Addr>() else { continue };
+                        let own = ours(&seq, a.client);
+                        known.insert((a.client, a.port), own);
+                        !own
+                    }
+                    EventType::PortExit => {
+                        let Some(a) = ev.get_data::<Addr>() else { continue };
+                        !known.remove(&(a.client, a.port)).unwrap_or(false)
+                    }
+                    _ => false,
+                };
+                if foreign {
+                    changed.store(true, Ordering::Relaxed);
+                    wake();
+                }
+            }
+        }
+    }
+
     pub struct MidiOut {
         pub name: String,
         stop: Arc<AtomicBool>,
@@ -307,6 +399,11 @@ mod imp {
         DEVICES_CHANGED.swap(false, Ordering::Relaxed)
     }
 
+    /// Android tells about devices itself (Java's device callback); nothing to start.
+    pub fn watch_devices(_wake: Arc<dyn Fn() + Send + Sync>) -> bool {
+        true
+    }
+
     /// Asynchronous open results and unplugs since the last call, as
     /// `(input, device name, open)`.
     pub fn take_state_events() -> Vec<(bool, String, bool)> {
@@ -437,14 +534,10 @@ mod imp {
 }
 
 /// Desktop: midir lists ports on demand (the ⟳ buttons) and opens
-/// synchronously, so there are no device or state events.
+/// synchronously, so there are no state events; plugging and unplugging
+/// arrive through the ALSA announce watcher ([`watch_devices`]).
 #[cfg(not(target_os = "android"))]
 mod events {
-    /// True once after a MIDI device was plugged in or out (Android only).
-    pub fn take_devices_changed() -> bool {
-        false
-    }
-
     /// Asynchronous open results and unplugs since the last call, as
     /// `(input, device name, open)` (Android only).
     pub fn take_state_events() -> Vec<(bool, String, bool)> {

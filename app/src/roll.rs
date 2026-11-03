@@ -53,7 +53,9 @@ pub struct RollView {
     /// Volume automation lane under the velocity lane (the lane's Vol button,
     /// View > Volume lane).
     pub show_volume: bool,
-    /// A volume point being dragged (or placed by a drag on empty lane).
+    /// Pan automation lane under the volume lane (the Pan button, View > Pan lane).
+    pub show_pan: bool,
+    /// An automation point being dragged (or placed by a drag on empty lane).
     auto_drag: Option<AutoDrag>,
     /// Draw the other tracks' notes faintly behind the selected track's
     /// (View > Ghost notes); only tracks of the same kind (drums with drums).
@@ -65,10 +67,11 @@ pub struct RollView {
     pub repeats: engine::arrange::RepeatMap,
 }
 
-/// A volume point under the pointer: the point it started as (None: a new
-/// one) and where it is now.
+/// An automation point under the pointer: its lane, the point it started
+/// as (None: a new one) and where it is now.
 #[derive(Clone, Copy)]
 struct AutoDrag {
+    param: &'static str,
     orig: Option<usize>,
     t: Tick,
     v: f32,
@@ -119,7 +122,7 @@ pub fn notes_in_rect(notes: &[Note], map: &engine::arrange::RepeatMap, t0: Tick,
 
 impl Default for RollView {
     fn default() -> Self {
-        RollView { px_per_beat: 48.0, row_h: if crate::platform::touch_first() { 18.0 } else { 10.0 }, scroll_x: 0.0, scroll_pitch: 84.0, follow: true, follow_pref: true, selection: HashSet::new(), loop_range: None, drag: None, ctx_note: None, ctx_empty: None, ctx_header: None, tempo_buf: 120.0, can_paste: false, select_mode: false, key: None, shade_scale: true, reveal_at: None, view: Vec2::new(800.0, 500.0), show_volume: false, auto_drag: None, show_ghosts: true, repeats: Default::default() }
+        RollView { px_per_beat: 48.0, row_h: if crate::platform::touch_first() { 18.0 } else { 10.0 }, scroll_x: 0.0, scroll_pitch: 84.0, follow: true, follow_pref: true, selection: HashSet::new(), loop_range: None, drag: None, ctx_note: None, ctx_empty: None, ctx_header: None, tempo_buf: 120.0, can_paste: false, select_mode: false, key: None, shade_scale: true, reveal_at: None, view: Vec2::new(800.0, 500.0), show_volume: false, show_pan: false, auto_drag: None, show_ghosts: true, repeats: Default::default() }
     }
 }
 
@@ -153,8 +156,43 @@ pub enum RollAction {
     Paste(Tick),
     /// Place or change (Some bpm) or remove (None) the tempo change at this tick.
     SetTempo { tick: Tick, bpm: Option<f64> },
-    /// New volume automation points of the selected track, with the undo label.
-    SetVolumePoints { points: Vec<(Tick, f32)>, label: &'static str },
+    /// New automation points of the selected track for lane `param`
+    /// (`volume`, `pan`), with the undo label.
+    SetLanePoints { param: &'static str, points: Vec<(Tick, f32)>, label: &'static str },
+}
+
+/// An automation lane of the roll: its parameter, label, value range and
+/// the value a track without points has.
+#[derive(Clone, Copy)]
+struct LaneSpec {
+    param: &'static str,
+    label: &'static str,
+    lo: f32,
+    hi: f32,
+    /// Guide lines drawn across the lane.
+    guides: [f32; 2],
+}
+
+const VOL_LANE: LaneSpec = LaneSpec { param: "volume", label: "vol", lo: 0.0, hi: 100.0, guides: [50.0, 100.0] };
+const PAN_LANE: LaneSpec = LaneSpec { param: "pan", label: "pan", lo: -100.0, hi: 100.0, guides: [0.0, 0.0] };
+
+impl LaneSpec {
+    /// The value under a track with no points: full volume, or its `pan=`.
+    fn rest(&self, song: &Song, track: usize) -> f32 {
+        match self.param {
+            "pan" => song.tracks.get(track).map(|t| engine::playable::track_pan(t) * 100.0).unwrap_or(0.0),
+            _ => 100.0,
+        }
+    }
+
+    /// A value as the drag label shows it.
+    fn show(&self, v: f32) -> String {
+        match self.param {
+            "pan" if v.round() == 0.0 => "C".into(),
+            "pan" => format!("{} {:.0}", if v < 0.0 { "L" } else { "R" }, v.abs()),
+            _ => format!("{v:.0} %"),
+        }
+    }
 }
 
 /// The tempo menu of a bar header (roll and grid): the bpm from `tick` on,
@@ -286,8 +324,19 @@ impl RollView {
         let small = rect.height() < 360.0;
         let lane_h = |full: f32| if small { (rect.height() * 0.15).clamp(26.0, full) } else { full };
         let vel_h = lane_h(VEL_H);
-        let auto_h = if self.show_volume { lane_h(AUTO_H) } else { 0.0 };
-        let alane = Rect::from_min_max(Pos2::new(rect.min.x + kw, rect.max.y - auto_h), rect.max);
+        let pan_h = if self.show_pan { lane_h(AUTO_H) } else { 0.0 };
+        let vol_h = if self.show_volume { lane_h(AUTO_H) } else { 0.0 };
+        let auto_h = pan_h + vol_h;
+        // automation lanes at the bottom: volume, then pan under it
+        let plane = Rect::from_min_max(Pos2::new(rect.min.x + kw, rect.max.y - pan_h), rect.max);
+        let vlane = Rect::from_min_max(Pos2::new(rect.min.x + kw, rect.max.y - auto_h), Pos2::new(rect.max.x, rect.max.y - pan_h));
+        let mut auto_lanes: Vec<(Rect, LaneSpec)> = Vec::new();
+        if self.show_volume {
+            auto_lanes.push((vlane, VOL_LANE));
+        }
+        if self.show_pan {
+            auto_lanes.push((plane, PAN_LANE));
+        }
         let lane = Rect::from_min_max(Pos2::new(rect.min.x + kw, rect.max.y - vel_h - auto_h), Pos2::new(rect.max.x, rect.max.y - auto_h));
         let grid = Rect::from_min_max(Pos2::new(rect.min.x + kw, rect.min.y + HEADER_H), Pos2::new(rect.max.x, rect.max.y - vel_h - auto_h));
         let mut action = RollAction::None;
@@ -381,26 +430,35 @@ impl RollView {
             None
         };
 
-        // --- volume lane: click adds a point, drag moves one (a drag on empty
-        // lane places one), right-click / long press removes, double-click clears
-        let (ay0, ay1) = (alane.min.y + 5.0, alane.max.y - 5.0);
-        let y_of_v = move |v: f32| ay1 - v / 100.0 * (ay1 - ay0);
-        let v_of_y = move |y: f32| ((ay1 - y) / (ay1 - ay0) * 100.0).clamp(0.0, 100.0).round();
+        // --- automation lanes (volume, pan): click adds a point, drag moves
+        // one (a drag on empty lane places one), right-click / long press
+        // removes, double-click clears
+        let lane_y = |r: Rect, s: LaneSpec| {
+            let (ay0, ay1) = (r.min.y + 5.0, r.max.y - 5.0);
+            let y_of_v = move |v: f32| ay1 - (v - s.lo) / (s.hi - s.lo) * (ay1 - ay0);
+            let v_of_y = move |y: f32| (s.lo + (ay1 - y) / (ay1 - ay0) * (s.hi - s.lo)).clamp(s.lo, s.hi).round();
+            (ay0, ay1, y_of_v, v_of_y)
+        };
         let snap = move |x: f32| (tick_at(x) as Tick + quant / 2) / quant * quant;
         let mut lane_input = false;
-        if let (true, Some(ti)) = (self.show_volume, selected) {
-            let pts = song.automation_points(ti, "volume");
+        if self.auto_drag.is_some_and(|d| !auto_lanes.iter().any(|(_, s)| s.param == d.param)) || selected.is_none() {
+            self.auto_drag = None;
+        }
+        for &(alane, spec) in auto_lanes.iter() {
+            let Some(ti) = selected else { break };
+            let (ay0, ay1, y_of_v, v_of_y) = lane_y(alane, spec);
+            let pts = song.automation_points(ti, spec.param);
             let hit_r = if crate::platform::touch_first() { 16.0 } else { 7.0 };
             let hit = |pos: Pos2| pts.iter().position(|(t, v)| (x_of(*t as f32) - pos.x).abs() <= hit_r && (y_of_v(*v) - pos.y).abs() <= hit_r);
             let press = resp.interact_pointer_pos().filter(|p| alane.contains(*p));
-            if resp.drag_started() && self.drag.is_none() {
+            if resp.drag_started() && self.drag.is_none() && self.auto_drag.is_none() {
                 if let Some(p) = press {
                     let orig = hit(p);
                     let (t, v) = orig.map(|i| pts[i]).unwrap_or((snap(p.x), v_of_y(p.y)));
-                    self.auto_drag = Some(AutoDrag { orig, t, v });
+                    self.auto_drag = Some(AutoDrag { param: spec.param, orig, t, v });
                 }
             }
-            if self.auto_drag.is_some() {
+            if self.auto_drag.is_some_and(|d| d.param == spec.param) {
                 lane_input = true;
                 if resp.dragged() {
                     if let (Some(p), Some(d)) = (resp.interact_pointer_pos(), self.auto_drag.as_mut()) {
@@ -410,17 +468,17 @@ impl RollView {
                 }
                 if resp.drag_stopped() || !resp.is_pointer_button_down_on() && !resp.dragged() {
                     let d = self.auto_drag.take();
-                    action = RollAction::SetVolumePoints { points: apply_auto_drag(pts, d), label: "volume point" };
+                    action = RollAction::SetLanePoints { param: spec.param, points: apply_auto_drag(pts, d), label: if spec.param == "pan" { "pan point" } else { "volume point" } };
                 }
-            } else if let Some(p) = press {
+            } else if let (Some(p), None) = (press, self.auto_drag) {
                 lane_input = true;
                 if resp.double_clicked() {
-                    action = RollAction::SetVolumePoints { points: Vec::new(), label: "clear volume lane" };
+                    action = RollAction::SetLanePoints { param: spec.param, points: Vec::new(), label: if spec.param == "pan" { "clear pan lane" } else { "clear volume lane" } };
                 } else if resp.secondary_clicked() || resp.long_touched() {
                     if let Some(i) = hit(p) {
                         let mut new = pts.to_vec();
                         new.remove(i);
-                        action = RollAction::SetVolumePoints { points: new, label: "remove volume point" };
+                        action = RollAction::SetLanePoints { param: spec.param, points: new, label: if spec.param == "pan" { "remove pan point" } else { "remove volume point" } };
                     }
                 } else if resp.clicked() && hit(p).is_none() {
                     let mut new = pts.to_vec();
@@ -428,11 +486,9 @@ impl RollView {
                     new.retain(|q| q.0 != t);
                     new.push((t, v_of_y(p.y)));
                     new.sort_by_key(|q| q.0);
-                    action = RollAction::SetVolumePoints { points: new, label: "volume point" };
+                    action = RollAction::SetLanePoints { param: spec.param, points: new, label: if spec.param == "pan" { "pan point" } else { "volume point" } };
                 }
             }
-        } else {
-            self.auto_drag = None;
         }
 
         // --- velocity lane: drag sets velocity of the note(s) under the pointer
@@ -1014,36 +1070,50 @@ impl RollView {
             }
         }
 
-        // volume lane: the line and its points (with a dragged point applied)
-        if self.show_volume {
+        // automation lanes: the line and its points (with a dragged point applied)
+        for &(alane, spec) in auto_lanes.iter() {
+            let (_, _, y_of_v, _) = lane_y(alane, spec);
             let lp = painter.with_clip_rect(alane);
             painter.rect_filled(Rect::from_min_max(Pos2::new(rect.min.x, alane.min.y), alane.max), CornerRadius::ZERO, Color32::from_gray(15));
             painter.line_segment([Pos2::new(rect.min.x, alane.min.y), Pos2::new(alane.max.x, alane.min.y)], Stroke::new(1.0_f32, Color32::from_gray(70)));
-            painter.text(Pos2::new(rect.min.x + 3.0, alane.min.y + 3.0), Align2::LEFT_TOP, "vol", FontId::proportional(10.0), Color32::from_gray(120));
-            for v in [50.0, 100.0] {
+            painter.text(Pos2::new(rect.min.x + 3.0, alane.min.y + 3.0), Align2::LEFT_TOP, spec.label, FontId::proportional(10.0), Color32::from_gray(120));
+            if spec.param == "pan" {
+                // right is up, left is down
+                painter.text(Pos2::new(rect.min.x + kw - 4.0, alane.min.y + 3.0), Align2::RIGHT_TOP, "R", FontId::proportional(9.0), Color32::from_gray(90));
+                painter.text(Pos2::new(rect.min.x + kw - 4.0, alane.max.y - 3.0), Align2::RIGHT_BOTTOM, "L", FontId::proportional(9.0), Color32::from_gray(90));
+            }
+            for v in spec.guides {
                 let y = y_of_v(v);
                 lp.line_segment([Pos2::new(alane.min.x, y), Pos2::new(alane.max.x, y)], Stroke::new(1.0_f32, Color32::from_gray(30)));
             }
             if let Some(ti) = selected {
                 let c = PALETTE[ti % PALETTE.len()];
-                let pts = apply_auto_drag(song.automation_points(ti, "volume"), self.auto_drag);
+                let drag = self.auto_drag.filter(|d| d.param == spec.param);
+                let pts = apply_auto_drag(song.automation_points(ti, spec.param), drag);
+                let rest = spec.rest(song, ti);
                 if pts.is_empty() {
-                    let tip = if crate::platform::touch_first() { "tap to add a volume point · drag one to move it · long-press removes · double-tap clears" } else { "click to add a volume point · drag to move · right-click removes · double-click clears" };
+                    let what = if spec.param == "pan" { "a pan point (top: right, bottom: left)" } else { "a volume point" };
+                    let tip = if crate::platform::touch_first() { format!("tap to add {what} · drag one to move it · long-press removes · double-tap clears") } else { format!("click to add {what} · drag to move · right-click removes · double-click clears") };
+                    if spec.param == "pan" {
+                        // the track's own pan, faint
+                        let y = y_of_v(rest);
+                        lp.line_segment([Pos2::new(alane.min.x, y), Pos2::new(alane.max.x, y)], Stroke::new(1.0_f32, crate::theme::faint(c, 90)));
+                    }
                     lp.text(Pos2::new(alane.min.x + 6.0, alane.center().y), Align2::LEFT_CENTER, tip, FontId::proportional(11.0), Color32::from_gray(110));
                 } else {
                     // the written points at their first pass (played-time axis)
                     let (al, ar) = (axis_at(alane.min.x), axis_at(alane.max.x));
                     let (left, right) = (rm.to_source(al as Tick).0, rm.to_source(ar as Tick).0);
-                    let mut line = vec![Pos2::new(alane.min.x, y_of_v(score::Automation::value_at(&pts, left).unwrap_or(100.0)))];
+                    let mut line = vec![Pos2::new(alane.min.x, y_of_v(score::Automation::value_at(&pts, left).unwrap_or(rest)))];
                     line.extend(pts.iter().filter(|p| (rm.to_played(p.0) as f32) > al && (rm.to_played(p.0) as f32) < ar).map(|p| Pos2::new(x_of(p.0 as f32), y_of_v(p.1))));
-                    line.push(Pos2::new(alane.max.x, y_of_v(score::Automation::value_at(&pts, right).unwrap_or(100.0))));
+                    line.push(Pos2::new(alane.max.x, y_of_v(score::Automation::value_at(&pts, right).unwrap_or(rest))));
                     lp.add(egui::Shape::line(line, Stroke::new(1.5_f32, c)));
                     let r = if crate::platform::touch_first() { 5.0 } else { 3.5 };
                     for p in &pts {
                         lp.circle_filled(Pos2::new(x_of(p.0 as f32), y_of_v(p.1)), r, Color32::WHITE);
                     }
-                    if let Some(d) = self.auto_drag {
-                        lp.text(Pos2::new(x_of(d.t as f32) + 8.0, y_of_v(d.v)), Align2::LEFT_CENTER, format!("{:.0} %", d.v), FontId::proportional(11.0), Color32::WHITE);
+                    if let Some(d) = drag {
+                        lp.text(Pos2::new(x_of(d.t as f32) + 8.0, y_of_v(d.v)), Align2::LEFT_CENTER, spec.show(d.v), FontId::proportional(11.0), Color32::WHITE);
                     }
                 }
             }
@@ -1071,13 +1141,19 @@ impl RollView {
 
         // Vol: the volume lane toggle, in the key column next to the velocity lane
         let touch = crate::platform::touch_first();
-        // under the "vel" label when the lane is tall enough, else over it
-        let vb_h = (if touch { 28.0 } else { 18.0_f32 }).min(lane.height() - 2.0);
-        let vb_y = if lane.height() >= vb_h + 15.0 { lane.min.y + 15.0 } else { lane.max.y - vb_h - 1.0 };
+        // and Pan under it: under the "vel" label when the lane is tall
+        // enough, else over it (two buttons share the lane's height)
+        let vb_h = (if touch { 28.0 } else { 18.0_f32 }).min((lane.height() - 3.0) / 2.0);
+        let vb_y = if lane.height() >= 2.0 * vb_h + 17.0 { lane.min.y + 15.0 } else { lane.max.y - 2.0 * vb_h - 2.0 };
         let vb = Rect::from_min_size(Pos2::new(rect.min.x + 2.0, vb_y), Vec2::new(kw - 4.0, vb_h));
         let b = egui::Button::selectable(self.show_volume, egui::RichText::new("Vol").size(11.0)).wrap_mode(egui::TextWrapMode::Extend);
         if ui.put(vb, b).on_hover_text("Volume automation lane for the selected track (View > Volume lane)").clicked() {
             self.show_volume = !self.show_volume;
+        }
+        let pb = vb.translate(Vec2::new(0.0, vb_h + 1.0));
+        let b = egui::Button::selectable(self.show_pan, egui::RichText::new("Pan").size(11.0)).wrap_mode(egui::TextWrapMode::Extend);
+        if ui.put(pb, b).on_hover_text("Pan automation lane for the selected track (View > Pan lane): SoundFont tracks and a MIDI device").clicked() {
+            self.show_pan = !self.show_pan;
         }
 
         // Select toggle at the right end of the bar header

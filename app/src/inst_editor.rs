@@ -515,6 +515,77 @@ fn chip_editor(ui: &mut egui::Ui, app: &mut App, inst: &Instrument, chip: &str) 
     if let Some(v) = param_slider(ui, "gain", gain, 0.0..=1.5, "") {
         app.set_inst_param(id, "gain", ((v - 1.0).abs() > 0.005).then(|| format!("{v:.2}")));
     }
+    device_params(ui, app, inst);
+}
+
+/// "On a MIDI device": the General MIDI program (`gm=`) and the drum key
+/// (`gmkey=`) the sound plays when a MIDI device is the sound output. The
+/// chips ignore both; "auto" shows what the app picks without them.
+fn device_params(ui: &mut egui::Ui, app: &mut App, inst: &Instrument) {
+    let id = inst.id;
+    let Some(def) = chips::instrument::InstrumentDef::from_params(id, &inst.name, &inst.params) else { return };
+    theme::section(ui, "On a MIDI device");
+    let h = if crate::platform::touch_first() { 28.0 } else { 0.0 };
+    // what the app picks for the voice, without gm= / gmkey=
+    let mut bare = def.clone();
+    bare.gm = None;
+    bare.gm_key = None;
+    let (auto_prog, auto_perc) = engine::playable::gm_for_sound(&bare);
+    let kit = def.kit.is_some();
+    let gm = def.gm;
+    let gm_key = def.gm_key;
+    ui.horizontal(|ui| {
+        ui.label("Program");
+        let shown = match gm {
+            Some(p) => format!("{p:3} {}", score::notes::gm_name(p)),
+            None if auto_perc || kit => "auto (drums on channel 10)".to_string(),
+            None => format!("auto: {auto_prog} {}", score::notes::gm_name(auto_prog)),
+        };
+        let mut pick: Option<Option<u8>> = None;
+        egui::ComboBox::from_id_salt(("gmprog", id)).selected_text(shown).height(320.0).show_ui(ui, |ui| {
+            if ui.add(egui::Button::selectable(gm.is_none(), "auto").min_size(egui::Vec2::new(0.0, h))).clicked() {
+                pick = Some(None);
+            }
+            for n in 0..128u8 {
+                if ui.add(egui::Button::selectable(gm == Some(n), format!("{n:3} {}", score::notes::gm_name(n))).min_size(egui::Vec2::new(0.0, h))).clicked() {
+                    pick = Some(Some(n));
+                }
+            }
+        })
+        .response
+        .on_hover_text("gm=: the General MIDI program a MIDI device plays this sound with (Setup > Output); auto picks the nearest one for the chip voice");
+        if let Some(p) = pick {
+            app.set_inst_param(id, "gm", p.map(|p| p.to_string()));
+        }
+    });
+    if kit {
+        ui.label(egui::RichText::new("A kit plays each pad's own drum on channel 10.").small().color(TEXT_DIM));
+        return;
+    }
+    ui.horizontal(|ui| {
+        ui.label("Drum");
+        let shown = match gm_key {
+            Some(k) => format!("{k} {}", score::notes::drum_name(k).unwrap_or("")),
+            None if auto_perc && gm.is_none() => "auto: by pitch (kick … crash)".to_string(),
+            None => "none (melodic)".to_string(),
+        };
+        let mut pick: Option<Option<u8>> = None;
+        egui::ComboBox::from_id_salt(("gmkey", id)).selected_text(shown).height(320.0).show_ui(ui, |ui| {
+            if ui.add(egui::Button::selectable(gm_key.is_none(), if auto_perc { "auto: by pitch" } else { "none (melodic)" }).min_size(egui::Vec2::new(0.0, h))).clicked() {
+                pick = Some(None);
+            }
+            for (k, name) in score::notes::DRUM_NAMES {
+                if ui.add(egui::Button::selectable(gm_key == Some(*k), format!("{k} {name}")).min_size(egui::Vec2::new(0.0, h))).clicked() {
+                    pick = Some(Some(*k));
+                }
+            }
+        })
+        .response
+        .on_hover_text("gmkey=: every note of this sound plays this drum on channel 10 of a MIDI device. Auto: a noise sound's low notes are a kick, then snare, closed hat, open hat and crash going up");
+        if let Some(k) = pick {
+            app.set_inst_param(id, "gmkey", k.map(|k| score::notes::drum_name(k).map(str::to_string).unwrap_or_else(|| k.to_string())));
+        }
+    });
 }
 
 fn sf2_editor(ui: &mut egui::Ui, app: &mut App, inst: &Instrument) {

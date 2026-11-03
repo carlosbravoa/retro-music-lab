@@ -624,6 +624,7 @@ impl App {
                     ui.checkbox(&mut self.uist.hints, "Hints").on_hover_text("When the last message is a few seconds old, the status bar suggests what to do next");
                     ui.checkbox(&mut self.roll.show_ghosts, "Ghost notes").on_hover_text("The other tracks' notes, faint, behind the selected track's (drum tracks only with drums)");
                     ui.checkbox(&mut self.roll.show_volume, "Volume lane").on_hover_text("Volume automation of the selected track, under the velocity lane (also the Vol button there)");
+                    ui.checkbox(&mut self.roll.show_pan, "Pan lane").on_hover_text("Pan automation of the selected track, left to right: SoundFont tracks and a MIDI device follow it (also the Pan button by the velocity lane)");
                     ui.checkbox(&mut self.uist.key_rows, "Shade scale rows").on_hover_text("Tint the roll rows of the notes in the song key; the tonic is a little stronger");
                     if ui.checkbox(&mut self.roll.follow_pref, "Follow playhead").changed() {
                         self.roll.follow = self.roll.follow_pref;
@@ -954,7 +955,7 @@ impl App {
                     RollAction::Cut => self.cut_selection(),
                     RollAction::Paste(t) => self.paste(Some(t)),
                     RollAction::SetTempo { tick, bpm } => self.set_tempo_change(tick, bpm),
-                    RollAction::SetVolumePoints { points, label } => self.set_volume_points(points, label),
+                    RollAction::SetLanePoints { param, points, label } => self.set_lane_points(param, points, label),
                     RollAction::None => {}
                 }
             }
