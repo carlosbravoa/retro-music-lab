@@ -419,7 +419,10 @@ How tracks map onto the device:
   with a **Drum** (`gmkey=`) plays that drum for every note, and a noise
   sound written at pitches on an ordinary track plays a ladder: below C3 a
   kick (36), C3–B3 a snare (38), C4–B4 a closed hat (42), C5–B5 an open hat
-  (46), C6 and up a crash (49).
+  (46), C6 and up a crash (49). A section that swaps a melodic track to a
+  percussion sound plays those drums on channel 10 for its bars (the
+  track's volume goes into their velocity), then the track's own channel
+  again.
 - **Arpeggios** (`arp=` on a note or on the sound, as in *Arp chord*) step
   on the device as on the chip: each step's key is released and the next
   one played, at the sound's arpeggio speed.

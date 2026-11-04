@@ -30,9 +30,6 @@ and delete items as they land. (NES DPCM landed in wave B.)
   10, more than 15 melodic tracks) get CC 7 / CC 10 from the first one;
   the others fold their volume into velocity and their pan lane is not
   sent.
-- **A section swap to a percussion chip sound on a melodic track** plays
-  the drum-ladder keys on that track's melodic channel (with its program)
-  rather than on channel 10.
 - **`arpspeed=` as a note effect** is listed by the checker but neither
   the chips nor the device read it (both use the sound's `arpspeed=`).
 

@@ -182,10 +182,10 @@ pub struct Sequencer {
     next_event: usize,
     looping: Option<(Tick, Tick)>,
     mutes: Vec<bool>,
-    /// (track, key, where it went, the key the MIDI device got) for notes
-    /// sounding from the sequencer, for clean stops (a section's sound swap
-    /// routes a note elsewhere).
-    active: Vec<(u16, u8, RouteKind, u8)>,
+    /// (track, key, where it went, the key and channel the MIDI device
+    /// got) for notes sounding from the sequencer, for clean stops (a
+    /// section's sound swap routes a note elsewhere).
+    active: Vec<(u16, u8, RouteKind, DevKey)>,
     /// Program last sent on each GM channel (255: unknown), so a section's
     /// sound swap changes it only when needed.
     chan_prog: [u8; 16],
@@ -320,9 +320,9 @@ impl Sequencer {
     /// All notes off; the MIDI device also gets CC 123 on the channels in `mask`.
     fn all_notes_off_and(&mut self, synths: &mut Synths, mask: u16) {
         if let Some(p) = &self.playable {
-            for (track, key, kind, dev_key) in self.active.drain(..) {
+            for (track, key, kind, dev) in self.active.drain(..) {
                 if let Some(r) = p.routes.get(track as usize) {
-                    synths.note_off(kind, r.channel, key, dev_key);
+                    synths.note_off(kind, r.channel, key, dev);
                 }
             }
         }
@@ -391,7 +391,10 @@ impl Sequencer {
                 // keeps its level); a MIDI device gets the velocity as written
                 // and the volume as CC 7, unless its channel is another track's
                 let gain = r.gain * p.volume_at(e.track as usize, e.tick);
-                let dev_vel = if r.shares_channel { ((vel as f32 * gain).round() as i32).clamp(1, 127) as u8 } else { vel };
+                // on another track's channel (or channel 10 for a swapped-in
+                // drum) the track's volume goes into the velocity
+                let folded = r.shares_channel || e.dev_channel != r.channel;
+                let dev_vel = if folded { ((vel as f32 * gain).round() as i32).clamp(1, 127) as u8 } else { vel };
                 let vel = ((vel as f32 * gain).round() as i32).clamp(1, 127) as u8;
                 let ch = r.channel as usize & 15;
                 // a section's swap (or the end of one) changes the channel's program
@@ -424,13 +427,14 @@ impl Sequencer {
                     }
                 }
                 let arp = if matches!(kind, RouteKind::Inst(_)) { e.arp } else { None };
-                synths.note_on(e.track, kind, r.channel, key, vel, effects, DevNote { key: e.dev_key, vel: dev_vel, arp });
+                let dev = DevKey { key: e.dev_key, channel: e.dev_channel };
+                synths.note_on(e.track, kind, r.channel, key, vel, effects, DevNote { key: e.dev_key, channel: e.dev_channel, vel: dev_vel, arp });
                 if self.active.len() < self.active.capacity() {
-                    self.active.push((e.track, key, kind, e.dev_key));
+                    self.active.push((e.track, key, kind, dev));
                 }
             }
             EventKind::NoteOff { key } => {
-                synths.note_off(kind, r.channel, key, e.dev_key);
+                synths.note_off(kind, r.channel, key, DevKey { key: e.dev_key, channel: e.dev_channel });
                 let g = &mut self.glides[r.channel as usize & 15];
                 if g.on && g.key == key {
                     if g.sent != 0 {
@@ -681,8 +685,18 @@ fn pan_cc(pan: f32) -> u8 {
 #[derive(Debug, Clone, Copy)]
 pub struct DevNote {
     pub key: u8,
+    /// The device channel (the track's, or 9 for a swapped-in drum).
+    pub channel: u8,
     pub vel: u8,
     pub arp: Option<Arp>,
+}
+
+/// The key and channel a MIDI device got for a note, so its note-off
+/// goes to the same place.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DevKey {
+    pub key: u8,
+    pub channel: u8,
 }
 
 /// An arpeggio sounding on the MIDI device: note `base` on `channel`
@@ -798,7 +812,7 @@ impl Synths {
     #[allow(clippy::too_many_arguments)]
     fn note_on(&mut self, track: u16, kind: RouteKind, channel: u8, key: u8, vel: u8, effects: &[(String, String)], dev: DevNote) {
         if self.device() {
-            let ch = channel & 15;
+            let ch = dev.channel & 15;
             self.dev_used |= 1 << ch;
             let vel = dev.vel.clamp(1, 127);
             let mut first = dev.key & 127;
@@ -828,9 +842,9 @@ impl Synths {
             }
         }
     }
-    fn note_off(&mut self, kind: RouteKind, channel: u8, key: u8, dev_key: u8) {
+    fn note_off(&mut self, kind: RouteKind, channel: u8, key: u8, dev: DevKey) {
         if self.device() {
-            let ch = channel & 15;
+            let (ch, dev_key) = (dev.channel & 15, dev.key);
             // an arpeggio's note-off ends the key it is on
             let arp = self.dev_arps.iter().position(|a| a.on && a.channel == ch && a.base == dev_key & 127);
             let off = match arp {
@@ -1080,8 +1094,8 @@ impl AudioEngine {
                             let mut i = 0;
                             while i < self.seq.active.len() {
                                 if self.seq.active[i].0 == t {
-                                    let (_, key, kind, dev_key) = self.seq.active.swap_remove(i);
-                                    self.synths.note_off(kind, ch, key, dev_key);
+                                    let (_, key, kind, dev) = self.seq.active.swap_remove(i);
+                                    self.synths.note_off(kind, ch, key, dev);
                                 } else {
                                     i += 1;
                                 }
@@ -1095,20 +1109,20 @@ impl AudioEngine {
                     if let Some(r) = p.routes.get(track as usize) {
                         let gain = r.gain * p.volume_at(track as usize, self.seq.pos as Tick);
                         let scaled = ((vel as f32 * gain).round() as i32).clamp(1, 127) as u8;
-                        let dev = DevNote { key: r.dev_keys.map(key), vel: if r.shares_channel { scaled } else { vel }, arp: r.arp };
+                        let dev = DevNote { key: r.dev_keys.map(key), channel: r.channel, vel: if r.shares_channel { scaled } else { vel }, arp: r.arp };
                         self.synths.note_on(track, r.kind, r.channel, key, scaled, &[], dev);
                     }
                 } else {
-                    self.synths.note_on(track, RouteKind::Gm, 0, key, vel, &[], DevNote { key, vel, arp: None });
+                    self.synths.note_on(track, RouteKind::Gm, 0, key, vel, &[], DevNote { key, channel: 0, vel, arp: None });
                 }
             }
             Command::NoteOff { track, key } => {
                 if let Some(p) = &self.seq.playable {
                     if let Some(r) = p.routes.get(track as usize) {
-                        self.synths.note_off(r.kind, r.channel, key, r.dev_keys.map(key));
+                        self.synths.note_off(r.kind, r.channel, key, DevKey { key: r.dev_keys.map(key), channel: r.channel });
                     }
                 } else {
-                    self.synths.note_off(RouteKind::Gm, 0, key, key);
+                    self.synths.note_off(RouteKind::Gm, 0, key, DevKey { key, channel: 0 });
                 }
             }
             Command::Control { track, ctl } => self.control(track, ctl),
@@ -1768,6 +1782,33 @@ mod tests {
         run(&mut eng, 2.0);
         let kit: std::collections::BTreeSet<u8> = drain(&mut rx).iter().filter(|m| m[0] == 0x99).map(|m| m[1]).collect();
         assert!(kit.contains(&36) && kit.contains(&38), "{kit:?}");
+    }
+
+    #[test]
+    fn a_section_swap_to_a_noise_sound_plays_its_drums_on_channel_ten() {
+        // bar 1 the lead (channel 1, index 0); bar 2 the section swaps it to a noise sound
+        let text = "# SCORE v2\ntempo: 240 bpm\n## INSTRUMENT 0 \"sq\" chip=nes voice=pulse\n## INSTRUMENT 1 \"n\" chip=nes voice=noise\n## SECTION \"B\" bars=2-2 inst=0:1\n## TRACK 0 \"L\" channel=0 instrument=0\n001:01.00 C4 1 v90\n001:02.00 E4 1 v90\n002:01.00 C2 1 v90\n002:02.00 D3 1 v90\n002:03.00 C2 2 v90\n003:01.00 G4 1 v90\n";
+        let (mut eng, mut h, mut rx) = device_engine(score::parse_score(text).unwrap(), Output::Midi);
+        h.send(Command::Play);
+        run(&mut eng, 3.5);
+        let msgs = drain(&mut rx);
+        let notes: Vec<(u8, u8)> = msgs.iter().filter(|m| m[0] & 0xE0 == 0x80).map(|m| (m[0], m[1])).collect();
+        let ons = |st: u8| notes.iter().filter(|n| n.0 == st).map(|n| n.1).collect::<Vec<u8>>();
+        assert_eq!(ons(0x90), vec![60, 64, 67], "the lead's own notes stay on its channel");
+        assert_eq!(ons(0x99), vec![36, 38, 36], "the swapped noise plays kick, snare, kick on 10");
+        assert_eq!(ons(0x89), ons(0x99), "every drum's note-off on 10");
+        assert_eq!(ons(0x80), ons(0x90), "every lead note-off on its channel");
+        // no drum key went to the melodic channel, and no program change for the drums
+        assert!(!msgs.iter().any(|m| m[0] == 0xC9), "{msgs:?}");
+        // stopping mid-drum releases it on 10 too
+        let (mut eng, mut h, mut rx) = device_engine(score::parse_score(text).unwrap(), Output::Midi);
+        h.send(Command::Play);
+        run(&mut eng, 1.6);
+        drain(&mut rx);
+        h.send(Command::Stop);
+        run(&mut eng, 0.05);
+        let msgs = drain(&mut rx);
+        assert!(msgs.contains(&[0x89, 36, 0]), "the held kick ends on 10: {msgs:?}");
     }
 
     #[test]

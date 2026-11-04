@@ -139,6 +139,10 @@ pub struct Event {
     pub program: Option<u8>,
     /// The key a MIDI device plays (see [`DevKeys`]; the written key for most).
     pub dev_key: u8,
+    /// The channel a MIDI device plays it on: the track's, or 9 (channel
+    /// 10) when a section swaps a melodic track to a percussion chip sound.
+    /// A note-on and its note-off carry the same one.
+    pub dev_channel: u8,
     /// A chip note's arpeggio, stepped on a MIDI device (note-ons only).
     pub arp: Option<Arp>,
 }
@@ -205,12 +209,17 @@ impl Playable {
                     _ => r.dev_keys,
                 }
                 .map(n.pitch);
+                // a swapped-in percussion sound plays its drums on channel 10
+                let dev_channel = match (route, def) {
+                    (Some(_), Some(d)) if gm_for_sound(d).1 => 9,
+                    _ => r.channel,
+                };
                 let arp = def.and_then(|d| Arp::for_note(d, &n.effects));
-                events.push(Event { tick: n.start, track: ti as u16, note: ni as u32, kind: EventKind::NoteOn { key: n.pitch, vel: n.vel }, route, program, dev_key, arp });
+                events.push(Event { tick: n.start, track: ti as u16, note: ni as u32, kind: EventKind::NoteOn { key: n.pitch, vel: n.vel }, route, program, dev_key, dev_channel, arp });
                 // `cut=<beats>` shortens the sounding length (staccato) without changing the written one
                 let cut = score::attr(&n.effects, "cut").and_then(|v| v.parse::<f64>().ok()).filter(|b| *b > 0.0).map(|b| (b * score::PPQ as f64).round() as score::Tick);
                 let off = cut.map(|c| (n.start + c).min(n.end()).max(n.start + 1)).unwrap_or_else(|| n.end());
-                events.push(Event { tick: off, track: ti as u16, note: ni as u32, kind: EventKind::NoteOff { key: n.pitch }, route, program, dev_key, arp: None });
+                events.push(Event { tick: off, track: ti as u16, note: ni as u32, kind: EventKind::NoteOff { key: n.pitch }, route, program, dev_key, dev_channel, arp: None });
             }
         }
         // offs before ons at the same tick so retriggers work
