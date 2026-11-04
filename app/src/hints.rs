@@ -32,6 +32,9 @@ impl App {
             return Some("Scale lock is on but the song has no key. Type one in the transport bar (e.g. A minor)".to_string());
         }
         let n = self.roll.selection.len();
+        if n > 0 && self.roll.hover_selected && !touch {
+            return Some(if n == 1 { "Drag moves the selected note · edge drag resizes it".to_string() } else { format!("Drag moves the {n} selected notes · edge drag resizes them") });
+        }
         if n > 0 {
             return Some(if touch { format!("{n} notes selected: drag to move, long-press for cut, copy, effects; Edit menu to delete") } else { format!("{n} notes: drag to move, arrows nudge, Ctrl+C copies, Ctrl+D duplicates, Delete removes") });
         }

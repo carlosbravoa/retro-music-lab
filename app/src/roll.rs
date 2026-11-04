@@ -57,6 +57,11 @@ pub struct RollView {
     pub show_pan: bool,
     /// An automation point being dragged (or placed by a drag on empty lane).
     auto_drag: Option<AutoDrag>,
+    /// A drag that started in the velocity lane: it sets velocities until
+    /// the button is released, wherever the pointer goes.
+    vel_drag: bool,
+    /// The pointer rests on a selected note (the status bar hint says what a drag does).
+    pub hover_selected: bool,
     /// Draw the other tracks' notes faintly behind the selected track's
     /// (View > Ghost notes); only tracks of the same kind (drums with drums).
     pub show_ghosts: bool,
@@ -122,7 +127,7 @@ pub fn notes_in_rect(notes: &[Note], map: &engine::arrange::RepeatMap, t0: Tick,
 
 impl Default for RollView {
     fn default() -> Self {
-        RollView { px_per_beat: 48.0, row_h: if crate::platform::touch_first() { 18.0 } else { 10.0 }, scroll_x: 0.0, scroll_pitch: 84.0, follow: true, follow_pref: true, selection: HashSet::new(), loop_range: None, drag: None, ctx_note: None, ctx_empty: None, ctx_header: None, tempo_buf: 120.0, can_paste: false, select_mode: false, key: None, shade_scale: true, reveal_at: None, view: Vec2::new(800.0, 500.0), show_volume: false, show_pan: false, auto_drag: None, show_ghosts: true, repeats: Default::default() }
+        RollView { px_per_beat: 48.0, row_h: if crate::platform::touch_first() { 18.0 } else { 10.0 }, scroll_x: 0.0, scroll_pitch: 84.0, follow: true, follow_pref: true, selection: HashSet::new(), loop_range: None, drag: None, ctx_note: None, ctx_empty: None, ctx_header: None, tempo_buf: 120.0, can_paste: false, select_mode: false, key: None, shade_scale: true, reveal_at: None, view: Vec2::new(800.0, 500.0), show_volume: false, show_pan: false, auto_drag: None, vel_drag: false, hover_selected: false, show_ghosts: true, repeats: Default::default() }
     }
 }
 
@@ -138,6 +143,7 @@ pub struct Annotations {
     pub out_of_key: HashSet<usize>,
 }
 
+#[derive(Debug)]
 pub enum RollAction {
     None,
     Seek(Tick),
@@ -423,7 +429,9 @@ impl RollView {
             let p = pitch_at(pos.y);
             for (i, n) in tr.notes.iter().enumerate().rev() {
                 if n.pitch == p && t >= n.start && t < n.end().max(n.start + (6.0 / px_per_tick) as Tick) {
-                    let edge = (n.end() as f32 - tick_at(pos.x)) * px_per_tick < 6.0;
+                    // the right 6 points, never more than half the drawn note
+                    let zone = 6.0_f32.min((n.dur as f32 * px_per_tick).max(2.0) * 0.5);
+                    let edge = (n.end() as f32 - tick_at(pos.x)) * px_per_tick < zone;
                     return Some((i, edge));
                 }
             }
@@ -440,6 +448,9 @@ impl RollView {
             (ay0, ay1, y_of_v, v_of_y)
         };
         let snap = move |x: f32| (tick_at(x) as Tick + quant / 2) / quant * quant;
+        // where the button went down: a drag is decided there, not where the
+        // pointer is once it passed egui's drag threshold (6 points later)
+        let origin = ui.input(|i| i.pointer.press_origin()).or(resp.interact_pointer_pos());
         let mut lane_input = false;
         if self.auto_drag.is_some_and(|d| !auto_lanes.iter().any(|(_, s)| s.param == d.param)) || selected.is_none() {
             self.auto_drag = None;
@@ -450,7 +461,7 @@ impl RollView {
             let pts = song.automation_points(ti, spec.param);
             let hit_r = if crate::platform::touch_first() { 16.0 } else { 7.0 };
             let hit = |pos: Pos2| pts.iter().position(|(t, v)| (x_of(*t as f32) - pos.x).abs() <= hit_r && (y_of_v(*v) - pos.y).abs() <= hit_r);
-            let press = resp.interact_pointer_pos().filter(|p| alane.contains(*p));
+            let press = if resp.drag_started() { origin } else { resp.interact_pointer_pos() }.filter(|p| alane.contains(*p));
             if resp.drag_started() && self.drag.is_none() && self.auto_drag.is_none() {
                 if let Some(p) = press {
                     let orig = hit(p);
@@ -470,7 +481,7 @@ impl RollView {
                     let d = self.auto_drag.take();
                     action = RollAction::SetLanePoints { param: spec.param, points: apply_auto_drag(pts, d), label: if spec.param == "pan" { "pan point" } else { "volume point" } };
                 }
-            } else if let (Some(p), None) = (press, self.auto_drag) {
+            } else if let (Some(p), None, None, false) = (press, self.auto_drag, self.drag, self.vel_drag) {
                 lane_input = true;
                 if resp.double_clicked() {
                     action = RollAction::SetLanePoints { param: spec.param, points: Vec::new(), label: if spec.param == "pan" { "clear pan lane" } else { "clear volume lane" } };
@@ -492,33 +503,44 @@ impl RollView {
         }
 
         // --- velocity lane: drag sets velocity of the note(s) under the pointer
-        let mut vel_drag = lane_input;
-        if let (Some(pos), Some(tr), false) = (resp.interact_pointer_pos(), track, lane_input) {
-            if pos.y >= lane.min.y && pos.y < lane.max.y && (resp.dragged() || resp.clicked() || resp.drag_started()) && self.drag.is_none() {
-                vel_drag = true;
-                let v = (((lane.max.y - 4.0 - pos.y) / (lane.height() - 8.0)) * 127.0).round().clamp(1.0, 127.0) as u8;
-                let t = tick_at(pos.x) as Tick;
-                let mut changes: Vec<(usize, u8)> = Vec::new();
-                for (i, n) in tr.notes.iter().enumerate() {
-                    let near = t >= n.start.saturating_sub(quant / 4) && t < n.start + quant / 2;
-                    if near && (self.selection.is_empty() || self.selection.contains(&i)) {
-                        changes.push((i, v));
-                    }
+        // (a drag that started in it keeps setting velocities wherever it goes)
+        let in_lane = |p: Pos2| p.y >= lane.min.y && p.y < lane.max.y;
+        if self.vel_drag && !resp.is_pointer_button_down_on() && !resp.drag_stopped() {
+            self.vel_drag = false;
+        }
+        if resp.drag_started() && self.drag.is_none() && !lane_input {
+            self.vel_drag = origin.is_some_and(in_lane);
+        }
+        let vel_now = !lane_input && self.drag.is_none() && (self.vel_drag && (resp.drag_started() || resp.dragged()) || resp.clicked() && resp.interact_pointer_pos().is_some_and(in_lane));
+        let vel_drag = lane_input || self.vel_drag || vel_now;
+        if let (Some(pos), Some(tr), true) = (resp.interact_pointer_pos(), track, vel_now) {
+            let y = pos.y.clamp(lane.min.y, lane.max.y);
+            let v = (((lane.max.y - 4.0 - y) / (lane.height() - 8.0)) * 127.0).round().clamp(1.0, 127.0) as u8;
+            let t = tick_at(pos.x) as Tick;
+            let mut changes: Vec<(usize, u8)> = Vec::new();
+            for (i, n) in tr.notes.iter().enumerate() {
+                let near = t >= n.start.saturating_sub(quant / 4) && t < n.start + quant / 2;
+                if near && (self.selection.is_empty() || self.selection.contains(&i)) {
+                    changes.push((i, v));
                 }
-                if !changes.is_empty() {
-                    action = RollAction::SetVelocity(changes);
-                }
+            }
+            if !changes.is_empty() {
+                action = RollAction::SetVelocity(changes);
             }
         }
         // --- mouse: drag
         if resp.drag_started() && !vel_drag {
-            if let Some(pos) = resp.interact_pointer_pos() {
-                let drag = |kind| Some(Drag { kind, origin: pos, cur: pos, dt: 0, dp: 0 });
+            if let (Some(pos), Some(cur)) = (origin, resp.interact_pointer_pos()) {
+                let drag = |kind| Some(Drag { kind, origin: pos, cur, dt: 0, dp: 0 });
                 if pos.x < grid.min.x || pos.y < grid.min.y || middle || alt {
                     self.drag = drag(DragKind::Pan);
                 } else if let Some((i, edge)) = note_at(pos) {
+                    // a drag on a selected note takes the selection along;
+                    // Ctrl (or Shift) adds an unselected one to it
                     if !self.selection.contains(&i) {
-                        self.selection.clear();
+                        if !(ctrl || shift) {
+                            self.selection.clear();
+                        }
                         self.selection.insert(i);
                     }
                     self.drag = drag(if edge { DragKind::Resize } else { DragKind::Move });
@@ -558,6 +580,7 @@ impl RollView {
             }
         }
         if resp.drag_stopped() {
+            self.vel_drag = false;
             if let Some(d) = self.drag.take() {
                 match d.kind {
                     DragKind::Move if d.dt != 0 || d.dp != 0 => action = RollAction::MoveSelected { dt: d.dt, dp: d.dp },
@@ -740,7 +763,7 @@ impl RollView {
                     action = RollAction::Seek((tick + PPQ as Tick / 2) / PPQ as Tick * PPQ as Tick);
                 } else if pos.x >= grid.min.x && pos.y < lane.min.y {
                     if let Some((i, _)) = note_at(pos) {
-                        if shift {
+                        if shift || ctrl {
                             if !self.selection.remove(&i) {
                                 self.selection.insert(i);
                             }
@@ -748,7 +771,8 @@ impl RollView {
                             self.selection.clear();
                             self.selection.insert(i);
                         }
-                    } else if track.is_some() {
+                    } else if track.is_some() && !ctrl {
+                        // Ctrl is for the selection: Ctrl+click on empty space adds nothing
                         let t = tick_at(pos.x) as Tick;
                         let start = t / quant * quant;
                         self.selection.clear();
@@ -757,9 +781,11 @@ impl RollView {
                 }
             }
         }
+        self.hover_selected = false;
         if resp.hovered() && self.drag.is_none() {
             if let Some(pos) = ui.input(|i| i.pointer.hover_pos()) {
                 if let Some((i, edge)) = note_at(pos) {
+                    self.hover_selected = self.selection.contains(&i);
                     ui.ctx().set_cursor_icon(if edge { egui::CursorIcon::ResizeHorizontal } else { egui::CursorIcon::Grab });
                     if let Some(n) = track.and_then(|t| t.notes.get(i)) {
                         let name = if perc { score::notes::drum_name(n.pitch).map(str::to_string).unwrap_or_else(|| score::notes::note_name(n.pitch)) } else { score::notes::note_name(n.pitch) };

@@ -184,6 +184,9 @@ fn hints_follow_the_state() {
     app.recording = false;
     app.roll.selection = [0, 1, 2].into_iter().collect();
     assert!(app.hint().unwrap().starts_with("3 notes"), "{:?}", app.hint());
+    app.roll.hover_selected = true;
+    assert_eq!(app.hint().as_deref(), Some("Drag moves the 3 selected notes · edge drag resizes them"));
+    app.roll.hover_selected = false;
     app.roll.selection.clear();
     app.scale_lock = true;
     app.doc.edit("set key", |s| s.key = None);
@@ -341,4 +344,174 @@ fn song_info_reports_the_played_length_when_sections_repeat() {
     let (written, played) = (info["duration_seconds"].as_f64().unwrap(), info["played_seconds"].as_f64().unwrap());
     // section A is 4 of the 8 bars: played twice, the song is half again as long
     assert!((played / written - 1.5).abs() < 0.01, "written {written} s, played {played} s");
+}
+
+// --- the roll's mouse editing, driven through egui with raw pointer events
+
+/// A piano roll in a bare egui context the size of a window: the roll fills
+/// it from (0, 0), so its note area starts at the key column and the header.
+struct RollRig {
+    ctx: egui::Context,
+    roll: crate::roll::RollView,
+    song: score::Song,
+    time: f64,
+    mods: egui::Modifiers,
+    pos: egui::Pos2,
+}
+
+const RIG_QUANT: Tick = PPQ as Tick / 4;
+
+impl RollRig {
+    fn new(notes: &[Note]) -> RollRig {
+        let mut song = engine::presets::new_song("nes");
+        song.tracks[0].notes = notes.to_vec();
+        let mut rig = RollRig { ctx: egui::Context::default(), roll: crate::roll::RollView::default(), song, time: 0.0, mods: egui::Modifiers::NONE, pos: egui::pos2(600.0, 500.0) };
+        rig.roll.follow = false;
+        rig.frame(vec![egui::Event::PointerMoved(rig.pos)]);
+        rig.frame(Vec::new());
+        rig
+    }
+
+    fn frame(&mut self, events: Vec<egui::Event>) -> crate::roll::RollAction {
+        self.time += 1.0 / 60.0;
+        let raw = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 600.0))), time: Some(self.time), modifiers: self.mods, events, ..Default::default() };
+        let mut action = crate::roll::RollAction::None;
+        let (roll, song) = (&mut self.roll, &self.song);
+        let _ = self.ctx.run(raw, |ctx| {
+            egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| {
+                action = roll.show(ui, song, Some(0), 0, false, RIG_QUANT, &[], None);
+            });
+        });
+        action
+    }
+
+    /// Screen x of a tick and y of the middle of a pitch's row.
+    fn x(&self, t: Tick) -> f32 {
+        44.0 + (t as f32 - self.roll.scroll_x) * self.roll.px_per_beat / PPQ as f32
+    }
+    fn y(&self, pitch: u8) -> f32 {
+        18.0 + (self.roll.scroll_pitch - pitch as f32 - 0.5) * self.roll.row_h
+    }
+
+    fn button(&mut self, pressed: bool) -> crate::roll::RollAction {
+        let ev = egui::Event::PointerButton { pos: self.pos, button: egui::PointerButton::Primary, pressed, modifiers: self.mods };
+        self.frame(vec![ev])
+    }
+
+    /// Press at `from`, move to `to` in 4-point steps, release; the action of
+    /// the release frame (or of any frame that had one).
+    fn drag(&mut self, from: egui::Pos2, to: egui::Pos2) -> crate::roll::RollAction {
+        self.pos = from;
+        self.frame(vec![egui::Event::PointerMoved(from)]);
+        self.button(true);
+        let steps = ((to - from).length() / 4.0).ceil().max(1.0) as i32;
+        for k in 1..=steps {
+            self.pos = from + (to - from) * (k as f32 / steps as f32);
+            self.frame(vec![egui::Event::PointerMoved(self.pos)]);
+        }
+        let act = self.button(false);
+        self.frame(Vec::new());
+        act
+    }
+
+    fn click(&mut self, at: egui::Pos2) -> crate::roll::RollAction {
+        self.pos = at;
+        self.frame(vec![egui::Event::PointerMoved(at)]);
+        self.button(true);
+        let act = self.button(false);
+        let after = self.frame(Vec::new());
+        if matches!(act, crate::roll::RollAction::None) { after } else { act }
+    }
+}
+
+fn sel(rig: &RollRig) -> Vec<usize> {
+    let mut v: Vec<usize> = rig.roll.selection.iter().copied().collect();
+    v.sort();
+    v
+}
+
+#[test]
+fn roll_drag_on_a_notes_right_edge_resizes_it() {
+    let q = PPQ as Tick;
+    let mut rig = RollRig::new(&[Note::new(q, q, 60, 100)]);
+    let y = rig.y(60);
+    // 3 points inside the right end, 12 points to the right: one 16th longer
+    let from = egui::pos2(rig.x(2 * q) - 3.0, y);
+    let act = rig.drag(from, from + egui::vec2(12.0, 0.0));
+    assert!(matches!(act, crate::roll::RollAction::ResizeSelected { ddur } if ddur == RIG_QUANT as i64), "{act:?}");
+    assert_eq!(sel(&rig), vec![0]);
+}
+
+#[test]
+fn roll_vertical_drag_moves_a_short_note() {
+    let q = PPQ as Tick;
+    // a 16th: 12 points wide at the default zoom
+    let mut rig = RollRig::new(&[Note::new(q, q / 4, 60, 100)]);
+    let from = egui::pos2(rig.x(q) + 3.0, rig.y(60));
+    let act = rig.drag(from, from - egui::vec2(0.0, 2.0 * rig.roll.row_h));
+    assert!(matches!(act, crate::roll::RollAction::MoveSelected { dt: 0, dp: 2 }), "{act:?}");
+    // its right half is the edge, but never all of it: the middle-right still resizes
+    let from = egui::pos2(rig.x(q + q / 4) - 2.0, rig.y(60));
+    let act = rig.drag(from, from + egui::vec2(12.0, 0.0));
+    assert!(matches!(act, crate::roll::RollAction::ResizeSelected { .. }), "{act:?}");
+}
+
+#[test]
+fn roll_box_then_drag_moves_and_resizes_every_selected_note() {
+    let q = PPQ as Tick;
+    let mut rig = RollRig::new(&[Note::new(q, q, 60, 100), Note::new(2 * q, q, 64, 100), Note::new(8 * q, q, 72, 100)]);
+    // a box over the first two, from empty space above-left
+    let (a, b) = (egui::pos2(rig.x(q / 2), rig.y(66)), egui::pos2(rig.x(3 * q) + 4.0, rig.y(59)));
+    let act = rig.drag(a, b);
+    assert!(matches!(act, crate::roll::RollAction::None), "{act:?}");
+    assert_eq!(sel(&rig), vec![0, 1]);
+    // resting on one of them: the status bar hint says what a drag does
+    rig.pos = egui::pos2(rig.x(q + q / 2), rig.y(60));
+    rig.frame(vec![egui::Event::PointerMoved(rig.pos)]);
+    assert!(rig.roll.hover_selected);
+    // a diagonal drag from the middle of one: both move, the box keeps them
+    let from = egui::pos2(rig.x(q + q / 2), rig.y(60));
+    let act = rig.drag(from, from + egui::vec2(24.0, -2.0 * rig.roll.row_h));
+    assert!(matches!(act, crate::roll::RollAction::MoveSelected { dt, dp: 2 } if dt == 2 * RIG_QUANT as i64), "{act:?}");
+    assert_eq!(sel(&rig), vec![0, 1]);
+    // the right edge of one lengthens both
+    let from = egui::pos2(rig.x(3 * q) - 2.0, rig.y(64));
+    let act = rig.drag(from, from + egui::vec2(12.0, 0.0));
+    assert!(matches!(act, crate::roll::RollAction::ResizeSelected { ddur } if ddur == RIG_QUANT as i64), "{act:?}");
+    assert_eq!(sel(&rig), vec![0, 1]);
+}
+
+#[test]
+fn roll_ctrl_click_toggles_and_ctrl_drag_adds_then_moves() {
+    let q = PPQ as Tick;
+    let mut rig = RollRig::new(&[Note::new(q, q, 60, 100), Note::new(2 * q, q, 64, 100), Note::new(4 * q, q, 67, 100)]);
+    let mid = |rig: &RollRig, i: usize| {
+        let n = &rig.song.tracks[0].notes[i];
+        egui::pos2(rig.x(n.start + n.dur / 2), rig.y(n.pitch))
+    };
+    let p0 = mid(&rig, 0);
+    rig.click(p0);
+    assert_eq!(sel(&rig), vec![0]);
+    rig.mods = egui::Modifiers::CTRL;
+    let p1 = mid(&rig, 1);
+    let act = rig.click(p1);
+    assert!(matches!(act, crate::roll::RollAction::None), "{act:?}");
+    assert_eq!(sel(&rig), vec![0, 1], "Ctrl+click adds");
+    rig.click(p0);
+    assert_eq!(sel(&rig), vec![1], "Ctrl+click again removes");
+    // Ctrl+click on empty space adds no note and keeps the selection
+    let empty = egui::pos2(rig.x(12 * q), rig.y(50));
+    let act = rig.click(empty);
+    assert!(matches!(act, crate::roll::RollAction::None), "{act:?}");
+    assert_eq!(sel(&rig), vec![1]);
+    // Ctrl+drag on an unselected note: it joins, and the whole selection moves
+    let p2 = mid(&rig, 2);
+    let act = rig.drag(p2, p2 + egui::vec2(0.0, -rig.roll.row_h * 2.0));
+    assert!(matches!(act, crate::roll::RollAction::MoveSelected { dt: 0, dp: 2 }), "{act:?}");
+    assert_eq!(sel(&rig), vec![1, 2]);
+    // a plain drag on an unselected note replaces the selection
+    rig.mods = egui::Modifiers::NONE;
+    let act = rig.drag(p0, p0 + egui::vec2(0.0, -rig.roll.row_h));
+    assert!(matches!(act, crate::roll::RollAction::MoveSelected { dt: 0, dp: 1 }), "{act:?}");
+    assert_eq!(sel(&rig), vec![0]);
 }
