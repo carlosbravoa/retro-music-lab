@@ -136,7 +136,14 @@ In the **piano roll** (Roll, Tab switches):
   moves notes, drag a note's right edge to resize, Delete removes the
   selection. Drag on empty space draws a selection box (Shift adds, Ctrl
   toggles; on touch, turn on Select in the roll header first). Shift+click
-  adds one note to the selection, Ctrl+A selects the whole track.
+  or Ctrl+click adds one note to the selection (again takes it out; Ctrl+click
+  on empty space adds no note), Ctrl+A selects the whole track.
+- Dragging any selected note moves the whole selection, dragging the right
+  edge of one lengthens or shortens them all (the status bar says so while
+  the pointer rests on a selected note). A drag on a note that is not
+  selected selects just it, Ctrl+drag adds it to the selection first. The
+  drag is decided where the button went down: the right 6 points of a note
+  are its edge (half of a very short note), so a 16th can still be moved.
 - Copy, cut and paste: Ctrl+C / Ctrl+X / Ctrl+V (paste lands at the start
   of the playhead's bar; Ctrl+Shift+V after the track's last note).
   Right-click empty space for Paste here and Select all in this bar. The
@@ -147,7 +154,8 @@ In the **piano roll** (Roll, Tab switches):
   vibrato, and Clear all effects. Notes with effects show a dot.
 - The velocity lane under the roll: drag over notes to set their velocity.
 - Navigation: the wheel scrolls pitch, Shift+wheel time, Ctrl+wheel zooms
-  time, Ctrl+Shift+wheel or Alt+wheel makes the rows taller or shorter,
+  time about the pointer (a notch is 15 %; a trackpad pinch does the same),
+  Ctrl+Shift+wheel or Alt+wheel makes the rows taller or shorter,
   Alt+drag or middle-drag pans. On touch: two fingers pinch and pan, and
   − + Fit in the roll header size the rows. Click the bar header to move
   the playhead. Home / End go to the start / the last bar with notes.
