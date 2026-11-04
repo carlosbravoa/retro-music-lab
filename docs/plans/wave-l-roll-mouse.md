@@ -78,4 +78,106 @@ selection, which is why the box-selected notes never move together.
 
 ## Report
 
-(append here)
+Commits, in order:
+
+1. `roll: a drag is decided where the button went down, ...` (items 1, 2, 4
+   and the four drag tests of item 5).
+2. `roll: Ctrl+wheel zooms time about the pointer, 1.15 a notch, ...`
+   (item 3 and its test).
+3. `docs: the F1 list, the manual and the editing tutorial ...` (item 6).
+4. This report.
+
+Tests first: the five roll tests in `app/src/usability_tests.rs`
+(`roll_drag_on_a_notes_right_edge_resizes_it`,
+`roll_vertical_drag_moves_a_short_note`,
+`roll_box_then_drag_moves_and_resizes_every_selected_note`,
+`roll_ctrl_click_toggles_and_ctrl_drag_adds_then_moves`,
+`roll_ctrl_wheel_notch_zooms_time_about_the_pointer`) were written against
+the old roll and all five failed (the wheel one too: one notch scaled time
+by 1.0408, unanchored). They drive `RollView::show` in a bare
+`egui::Context` (a `CentralPanel` with no frame, 1000x600) with
+`PointerMoved` / `PointerButton` / `MouseWheel` events, moving in 4-point
+steps as a real mouse does, so the drag threshold is crossed between
+frames. The app crate now has 95 lib tests (90 before, 5 new; a hover
+assertion was also added to `hints_follow_the_state`); `cargo test --workspace`, clippy with
+`-D warnings` and the release build are green.
+
+Decisions where the brief was open:
+
+- The press position is `pointer.press_origin()` (falling back to
+  `interact_pointer_pos()`), taken once per frame and used at drag start for
+  the note / edge hit test, the pan / key column / header test, the
+  automation lane hit test and the velocity lane test. The `Drag` origin is
+  the press origin too, so a move or resize counts the first 6 points
+  (before, a 24-point drag moved only 16-18 points' worth).
+- Edge zone: `min(6, drawn width / 2)` points from the right end.
+- A drag that starts in the velocity lane now keeps setting velocities
+  until release even if the pointer leaves the lane (new `vel_drag` flag);
+  before, the lane only reacted while the pointer was inside it, and a note
+  drag that wandered into the lane stopped updating. A note drag that
+  wanders into an automation lane also keeps going now (the lane's click
+  handling requires no roll drag in progress).
+- Shift+drag on an unselected note adds it like Ctrl+drag, to match
+  Shift+click (which already toggled).
+- Ctrl+click on empty space does nothing (no note, selection kept).
+- Ctrl+wheel: egui 0.33.3 turns a Ctrl+wheel event into
+  `zoom_factor_delta *= exp(scroll_zoom_speed * delta)` with
+  `scroll_zoom_speed = 1/200`; egui_sdl2_gl 0.33.2 reports a notch as an
+  8-point `MouseWheel` (`unit: Point`), and 8 points is not "smooth", so egui
+  spreads exp(0.04) = 1.0408 over several frames. Rather than rescale that
+  smeared value, the roll reads the raw `MouseWheel` events with Ctrl
+  (`ctrl || command`) itself: points / 8 is the notch count (a `Line` or
+  `Page` unit counts as one notch per unit), and time scales by
+  `WHEEL_ZOOM_STEP.powf(notches)` with `WHEEL_ZOOM_STEP = 1.15` through
+  `zoom_time(f, pointer_x)` in the frame of the event. Ctrl+Shift goes to
+  `zoom_rows` the same way. A small-delta trackpad scroll with Ctrl zooms
+  proportionally (2 points = a quarter step). `Event::Zoom` (a desktop
+  trackpad pinch, where the backend sends one) scales time by its factor
+  about the pointer. `i.zoom_delta()` is no longer read on the mouse path;
+  the touch pinch path (two fingers, `multi_touch()`) is unchanged.
+- Status bar hint: `RollView::hover_selected` is set while the pointer
+  rests on a selected note (desktop only); the hint reads "Drag moves the N
+  selected notes · edge drag resizes them" ("the selected note · ... it"
+  for one), and wins over the general "N notes: drag to move, ..." hint.
+
+Left out:
+
+- No real-mouse end-to-end run (xdotool on a live window): the egui-driven
+  tests cover the input path down to the `RollAction`, and the brief did not
+  ask for it.
+- View > Zoom in / Zoom out (menu buttons) still scale `px_per_beat`
+  without an anchor; they are buttons, there is no pointer to anchor to.
+- The pan drag still starts from egui's drag threshold (`drag_delta`), as
+  before, so touch panning feels exactly as it did.
+
+What the brief got wrong about the code:
+
+- "Every one fails except the Ctrl+wheel factor": the wheel test failed
+  too, because with Ctrl held egui reports no `smooth_scroll_delta` at all,
+  so the old `ctrl && scroll.y != 0.0` branch never ran; only the generic
+  `zoom != 1.0` branch scaled time, by 1.0408 a notch, smeared over frames
+  and unanchored.
+- The box-then-move failure also needed a vertical component: a purely
+  horizontal drag from the middle of a wide note stayed inside the note
+  after the threshold and already moved the selection (but measured from
+  the late origin, so 6 points short).
+
+Screens: `--size 1280x800` and `--scale 2 --size 1056x660` both draw the
+roll as before (desktop builds; the touch paths are only reachable on
+Android).
+
+What to try with the mouse:
+
+- Grab a note's right end (cursor turns ↔) and drag right or left: it
+  resizes, even with a fast flick. Grab a 16th in its left half and drag up
+  or down a row or two: it moves.
+- Draw a box over a few notes, then drag one of them (diagonally too): they
+  all move; drag one's right edge: they all resize. Hover one: the status
+  bar says so.
+- Click a note, Ctrl+click two more, Ctrl+click one again (it drops out);
+  Ctrl+click empty space (no note appears). Ctrl+drag an unselected note:
+  it joins and the whole selection moves.
+- Ctrl+wheel over a bar line: one notch zooms by 15 % and the bar line
+  stays under the pointer; Ctrl+Shift+wheel does the rows about the pointer.
+- Start a drag in the velocity lane and leave the lane upward: the
+  velocities keep following.
