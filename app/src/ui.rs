@@ -1009,7 +1009,7 @@ impl App {
         ui.vertical_centered(|ui| {
             ui.label(RichText::new("Retro Music Lab").size(34.0).strong());
             ui.add_space(2.0);
-            ui.label(RichText::new("Retro music, made easy.").size(15.0).color(TEXT_DIM));
+            ui.label(RichText::new("NES, Game Boy, C64, Atari and MIDI, made easy.").size(15.0).color(TEXT_DIM));
             ui.add_space(22.0);
             ui.label(RichText::new("START A NEW SONG WITH").small().color(TEXT_DIM));
             ui.add_space(8.0);
@@ -1660,7 +1660,7 @@ impl App {
             let mut open = true;
             egui::Window::new("About").open(&mut open).collapsible(false).resizable(false).show(ctx, |ui| {
                 ui.heading("Retro Music Lab");
-                ui.label("Retro music maker: NES, Game Boy, C64 SID and Atari POKEY chips, SoundFont instruments, smart assist, MCP for coding agents.");
+                ui.label("A music maker with NES, Game Boy, C64 SID and Atari POKEY chips, SoundFont instruments, smart assist, MCP for coding agents.");
                 ui.label(RichText::new(format!("version {}", env!("CARGO_PKG_VERSION"))).small().color(TEXT_DIM));
                 ui.hyperlink("https://github.com/carlosbravoa/chipsmith");
             });

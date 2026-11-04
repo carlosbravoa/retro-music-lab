@@ -3,10 +3,55 @@
 
 use anyhow::{Context, Result};
 use score::{Instrument, Song};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-fn base() -> Option<PathBuf> {
-    std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config"))).map(|p| p.join("retromusiclab"))
+/// `$XDG_CONFIG_HOME`, else `~/.config`.
+fn config_home() -> Option<PathBuf> {
+    std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
+}
+
+/// The app's folder: settings, autosave, presets and templates.
+pub fn base() -> Option<PathBuf> {
+    config_home().map(|p| p.join("retromusiclab"))
+}
+
+/// The app was called Chipsmith before (`chipsmith` folder). On the first
+/// start under the new name, copy that folder to the new one when only the
+/// old one exists. Returns a status message when something was copied.
+pub fn migrate_old_config() -> Option<String> {
+    migrate_config_in(&config_home()?)
+}
+
+/// [`migrate_old_config`] for a given config home (tests use a scratch one).
+pub fn migrate_config_in(home: &Path) -> Option<String> {
+    let (old, new) = (home.join("chipsmith"), home.join("retromusiclab"));
+    if new.exists() || !old.is_dir() {
+        return None;
+    }
+    match copy_dir(&old, &new) {
+        Ok(n) => Some(format!("Settings and library copied from {} ({n} files)", old.display())),
+        Err(e) => {
+            eprintln!("settings: copying {} failed: {e}", old.display());
+            None
+        }
+    }
+}
+
+/// Copy `from` into `to` recursively; returns the number of files copied.
+fn copy_dir(from: &Path, to: &Path) -> std::io::Result<usize> {
+    std::fs::create_dir_all(to)?;
+    let mut n = 0;
+    for e in std::fs::read_dir(from)? {
+        let e = e?;
+        let (src, dst) = (e.path(), to.join(e.file_name()));
+        if e.file_type()?.is_dir() {
+            n += copy_dir(&src, &dst)?;
+        } else {
+            std::fs::copy(&src, &dst)?;
+            n += 1;
+        }
+    }
+    Ok(n)
 }
 
 pub fn autosave_path() -> Option<PathBuf> {
@@ -91,4 +136,37 @@ pub fn save_template(name: &str, song: &Song, include_notes: bool) -> Result<Pat
 
 pub fn load_template(path: &std::path::Path) -> Result<Song> {
     Ok(score::load_path(path)?)
+}
+
+#[cfg(test)]
+mod migrate_tests {
+    use super::*;
+
+    #[test]
+    fn old_chipsmith_folder_is_copied_once() {
+        let home = std::env::temp_dir().join(format!("retromusiclab-migrate-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let old = home.join("chipsmith");
+        std::fs::create_dir_all(old.join("instruments")).unwrap();
+        std::fs::write(old.join("settings"), "grid=1\n").unwrap();
+        std::fs::write(old.join("autosave.score"), "song\n").unwrap();
+        std::fs::write(old.join("instruments/lead.inst"), "inst\n").unwrap();
+        let msg = migrate_config_in(&home).expect("copied");
+        assert!(msg.contains("3 files"), "{msg}");
+        let new = home.join("retromusiclab");
+        assert_eq!(std::fs::read_to_string(new.join("settings")).unwrap(), "grid=1\n");
+        assert_eq!(std::fs::read_to_string(new.join("autosave.score")).unwrap(), "song\n");
+        assert_eq!(std::fs::read_to_string(new.join("instruments/lead.inst")).unwrap(), "inst\n");
+        assert!(old.join("settings").is_file(), "the old folder stays");
+        // second start: the new folder exists, nothing happens
+        std::fs::write(new.join("settings"), "grid=2\n").unwrap();
+        assert!(migrate_config_in(&home).is_none());
+        assert_eq!(std::fs::read_to_string(new.join("settings")).unwrap(), "grid=2\n");
+        // no old folder: nothing happens
+        let empty = home.join("fresh");
+        std::fs::create_dir_all(&empty).unwrap();
+        assert!(migrate_config_in(&empty).is_none());
+        assert!(!empty.join("retromusiclab").exists());
+        let _ = std::fs::remove_dir_all(&home);
+    }
 }

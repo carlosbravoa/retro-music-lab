@@ -2248,7 +2248,12 @@ pub fn run() -> Result<()> {
         sdl2::hint::set("SDL_MOUSE_TOUCH_EVENTS", "0");
         sdl2::hint::set("SDL_RETURN_KEY_HIDES_IME", "1");
     }
-    // settings are plain files under XDG_CONFIG_HOME, readable before SDL is up
+    // settings are plain files under XDG_CONFIG_HOME, readable before SDL is up;
+    // a first start after the rename copies the old chipsmith folder over
+    let migrated = library::migrate_old_config();
+    if let Some(m) = &migrated {
+        eprintln!("{m}");
+    }
     let pre_settings = settings::Settings::load();
     if platform::ANDROID {
         // AAudio is Android's current audio API; OpenSL ES is deprecated since
@@ -2387,6 +2392,9 @@ pub fn run() -> Result<()> {
     }
     if app.sf_loading.is_some() {
         app.set_status("Loading SoundFont…");
+    }
+    if let Some(m) = migrated {
+        app.set_status(m);
     }
     if cli.grid {
         app.view = View::Grid;

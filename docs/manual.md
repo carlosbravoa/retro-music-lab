@@ -468,7 +468,10 @@ accurate, plus the chips in use and the edit history.
 
 Settings live in `~/.config/retromusiclab/settings` (sound output and MIDI ports, grid,
 metronome, velocity, octave, SoundFont path, recent files, pad banks, which
-dock tab is open). The UI follows the screen's DPI; `--scale 2`, `--size
+dock tab is open), next to the autosave, instrument presets and templates.
+The app was called Chipsmith before: on the first start under the new name,
+`~/.config/chipsmith` is copied to `~/.config/retromusiclab` (the status bar
+says so; the old folder stays). The UI follows the screen's DPI; `--scale 2`, `--size
 1920x1080` and Ctrl+= / Ctrl+- / Ctrl+0 change it. The View menu holds the
 keyboard strip, wheels, pads, channels, Check song, big piano keys,
 oscilloscope, hints, ghost notes, the volume and pan lanes, scale row shading and
