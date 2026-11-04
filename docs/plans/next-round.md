@@ -15,7 +15,6 @@ and delete items as they land. (NES DPCM landed in wave B.)
 
 ## Song building
 
-- **Pan automation.** Needs a per-block CC path like the volume lane's.
 - **Time-signature changes.** Bar math is song-level today.
 - **Linked clips** beyond repeat markers.
 - **Lanes show only the first repeat pass** (velocity, volume, echo
