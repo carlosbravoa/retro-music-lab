@@ -162,6 +162,8 @@ pub struct VoiceNote {
     pub gate: bool,
     /// Current level, 0..=15.
     pub volume: u8,
+    /// The song track that played it (`u16::MAX`: none, e.g. an audition).
+    pub track: u16,
 }
 
 /// Limiter release time constant in seconds.
@@ -206,7 +208,7 @@ impl Rack {
             let chip = u.chip;
             let unit = self.units[..ui].iter().filter(|o| o.chip == u.chip).count() as u8;
             for (v, slot) in u.slots.iter().enumerate() {
-                let note = slot.as_ref().map(|n| VoiceNote { inst: n.inst, key: n.key, vel: n.vel, gate: n.gate, volume: (n.state.volume.clamp(0.0, 1.0) * 15.0).round() as u8 });
+                let note = slot.as_ref().map(|n| VoiceNote { inst: n.inst, key: n.key, vel: n.vel, gate: n.gate, volume: (n.state.volume.clamp(0.0, 1.0) * 15.0).round() as u8, track: n.track });
                 if out.len() == out.capacity() {
                     return;
                 }

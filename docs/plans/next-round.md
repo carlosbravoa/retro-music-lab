@@ -26,10 +26,6 @@ and delete items as they land. (NES DPCM landed in wave B.)
 - **Device delay is the nominal buffer** in auto. PipeWire/Pulse add
   their own latency on top; the custom millisecond field (wave K) covers
   it by hand, a measured value would do it automatically.
-- **Shared channels.** Tracks that share a device channel (drum tracks on
-  10, more than 15 melodic tracks) get CC 7 / CC 10 from the first one;
-  the others fold their volume into velocity and their pan lane is not
-  sent.
 - **`arpspeed=` as a note effect** is listed by the checker but neither
   the chips nor the device read it (both use the sound's `arpspeed=`).
 

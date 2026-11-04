@@ -406,7 +406,11 @@ How tracks map onto the device:
 
 - **Channels**: each track keeps its own channel when no earlier track
   took it, else gets the next free one of 1–9 and 11–16. Drums (a GM drum
-  track, any drum kit, a noise or DMC voice) share channel 10.
+  track, any drum kit, a noise or DMC voice) share channel 10. MIDI has one
+  volume and one pan per channel, so on a shared channel the first track's
+  set them: the others' volume goes into their velocities and their pan
+  is not sent. Check song names each such track (info), and the Channels
+  tab marks its notes "MIDI ch 10 shared".
 - **Programs**: a General MIDI track sends its program. A chip track sends
   the track's program when it has one, else the nearest GM program to its
   voice: pulse 80 (Lead 1 square), NES triangle 38 (Synth Bass 1), Game Boy

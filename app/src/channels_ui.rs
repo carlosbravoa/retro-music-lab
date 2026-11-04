@@ -49,6 +49,20 @@ pub fn sound_and_track(song: &Song, inst: u32) -> (String, String) {
 }
 
 impl App {
+    /// Each track's MIDI device channel (0..15) and whether another track
+    /// plays on it too, re-built only when the document changed.
+    pub fn device_channels(&mut self) -> &[(u8, bool)] {
+        let rev = self.doc.revision;
+        if self.dev_channels_cache.as_ref().is_none_or(|(r, _)| *r != rev) {
+            let chans = engine::playable::device_channels(self.doc.song());
+            // "shares" for every track on a channel more than one track uses,
+            // the first one too
+            let marked = chans.iter().map(|(c, _)| (*c, chans.iter().filter(|(o, _)| o == c).count() > 1)).collect();
+            self.dev_channels_cache = Some((rev, marked));
+        }
+        &self.dev_channels_cache.as_ref().unwrap().1
+    }
+
     /// Take the audio thread's latest channel snapshot (keeps the last copy
     /// when the lock is busy).
     pub fn poll_channels(&mut self) {
@@ -61,6 +75,7 @@ impl App {
 /// The section body: one group per unit side by side, scrolling sideways
 /// when they do not fit. Takes exactly the height it is given.
 pub fn channels_panel(ui: &mut egui::Ui, app: &mut App) {
+    let shared: Vec<(u8, bool)> = app.device_channels().to_vec();
     let song = app.doc.song();
     // allocate exactly the body height and draw inside it: an egui panel takes
     // the height of its content, so anything taller would make it grow
@@ -82,28 +97,28 @@ pub fn channels_panel(ui: &mut egui::Ui, app: &mut App) {
                 let n = app.channels[i..].iter().take_while(|v| v.chip == first.chip && v.unit == first.unit).count();
                 let group = &app.channels[i..i + n];
                 let title = format!("{}{}", chips::presets::chip_display_name(first.chip), if multi(first.chip) { format!(" #{}", first.unit + 1) } else { String::new() });
-                draw_group(ui, song, &title, group, col_h);
+                draw_group(ui, song, &shared, &title, group, col_h);
                 i += n;
             }
         });
     });
 }
 
-fn draw_group(ui: &mut egui::Ui, song: &Song, title: &str, group: &[VoiceInfo], col_h: f32) {
+fn draw_group(ui: &mut egui::Ui, song: &Song, shared: &[(u8, bool)], title: &str, group: &[VoiceInfo], col_h: f32) {
     egui::Frame::new().fill(theme::PANEL_2).corner_radius(CornerRadius::same(5)).inner_margin(egui::Margin::symmetric(6, 3)).show(ui, |ui| {
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 1.0;
             ui.add(egui::Label::new(RichText::new(title).small().strong()).selectable(false));
             ui.horizontal(|ui| {
                 for v in group {
-                    draw_channel(ui, song, v, col_h);
+                    draw_channel(ui, song, shared, v, col_h);
                 }
             });
         });
     });
 }
 
-fn draw_channel(ui: &mut egui::Ui, song: &Song, v: &VoiceInfo, h: f32) {
+fn draw_channel(ui: &mut egui::Ui, song: &Song, shared: &[(u8, bool)], v: &VoiceInfo, h: f32) {
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(COL_W, h.max(30.0)), Sense::hover());
     let p = ui.painter();
     p.rect_filled(rect, CornerRadius::same(3), theme::BG);
@@ -119,7 +134,13 @@ fn draw_channel(ui: &mut egui::Ui, song: &Song, v: &VoiceInfo, h: f32) {
     line(&mut y, &channel_name(v.chip, v.voice, v.kind), 10.0, TEXT_DIM);
     let Some(n) = v.note else { return };
     let dim = |c: Color32| if n.gate { c } else { theme::faint(c, 140) };
-    let (sound, who) = sound_and_track(song, n.inst);
+    let (sound, mut who) = sound_and_track(song, n.inst);
+    // the track that played it, when the rack knows (a section swap or a
+    // shared sound would otherwise read "n tracks")
+    if let Some(t) = song.tracks.get(n.track as usize) {
+        who = t.name.clone();
+    }
+    let dev = shared.get(n.track as usize).filter(|(_, s)| *s).map(|(c, _)| format!("MIDI ch {} shared", c + 1));
     let perc = song.instruments.iter().find(|i| i.id == n.inst).map(|i| i.get("kit").is_some()).unwrap_or(false);
     let note = if perc { score::notes::drum_name(n.key).map(str::to_string).unwrap_or_else(|| score::notes::note_name(n.key)) } else { score::notes::note_name(n.key) };
     line(&mut y, &note, 13.0, dim(theme::TEXT));
@@ -127,13 +148,17 @@ fn draw_channel(ui: &mut egui::Ui, song: &Song, v: &VoiceInfo, h: f32) {
     if !who.is_empty() {
         line(&mut y, &who, 10.0, dim(TEXT_DIM));
     }
+    if let Some(d) = &dev {
+        line(&mut y, d, 10.0, dim(Color32::from_rgb(240, 190, 70)));
+    }
     // level bar on the right edge, from the channel's volume (0..15)
     let bar = Rect::from_min_max(Pos2::new(rect.max.x - 8.0, rect.min.y + 3.0), Pos2::new(rect.max.x - 3.0, rect.max.y - 3.0));
     p.rect_filled(bar, CornerRadius::same(1), Color32::from_gray(40));
     let level = n.volume.min(15) as f32 / 15.0;
     let fill = Rect::from_min_max(Pos2::new(bar.min.x, bar.max.y - bar.height() * level), bar.max);
     p.rect_filled(fill, CornerRadius::same(1), dim(theme::OK));
-    resp.on_hover_text(format!("{note}  vel {}  level {}/15{}", n.vel, n.volume, if n.gate { "" } else { "  (releasing)" }));
+    let dev_tip = if dev.is_some() { "\nOn a MIDI device this track shares its channel with another: the channel's first track sets its volume and pan" } else { "" };
+    resp.on_hover_text(format!("{note}  vel {}  level {}/15{}{dev_tip}", n.vel, n.volume, if n.gate { "" } else { "  (releasing)" }));
 }
 
 #[cfg(test)]

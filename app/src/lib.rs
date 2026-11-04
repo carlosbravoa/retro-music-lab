@@ -264,6 +264,9 @@ pub struct App {
     pub clipboard_out: Option<String>,
     /// Last check report and the document revision it was made for.
     pub check_cache: Option<(u64, engine::check::Report)>,
+    /// Each track's MIDI device channel and whether it shares it, by
+    /// document revision (the Channels tab marks shared channels).
+    pub dev_channels_cache: Option<(u64, Vec<(u8, bool)>)>,
     /// File > Export > WAV audio running in the background.
     pub wav_job: Option<render::WavJob>,
     /// Time the piano roll took to build its shapes this frame
@@ -354,6 +357,7 @@ impl App {
             clip: None,
             clipboard_out: None,
             check_cache: None,
+            dev_channels_cache: None,
             wav_job: None,
             nsf_job: None,
             roll_time: std::time::Duration::ZERO,

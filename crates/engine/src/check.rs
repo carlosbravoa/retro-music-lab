@@ -540,6 +540,25 @@ pub fn check(song: &Song) -> Report {
         }
     }
 
+    // ---- tracks sharing a MIDI device channel ----------------------------------
+    let chans = crate::playable::device_channels(song);
+    for (ti, (ch, shares)) in chans.iter().enumerate() {
+        if !shares {
+            continue;
+        }
+        let Some(first) = chans.iter().position(|(c, _)| c == ch) else { continue };
+        let (tr, owner) = (&song.tracks[ti], &song.tracks[first]);
+        let pan = if !song.automation_points(ti, "pan").is_empty() {
+            " and its pan lane is not sent to the device"
+        } else if crate::playable::track_pan(tr) != 0.0 {
+            " and its pan= is not sent to the device"
+        } else {
+            ""
+        };
+        r.push(Level::Info, format!("{} shares device channel {} with {}: its volume goes into velocity{pan}", tr.name, ch + 1, owner.name));
+        r.at(Some(ti), None, Vec::new());
+    }
+
     // ---- section sound swaps -------------------------------------------------
     for s in &song.sections {
         for &(t, id) in &s.instruments {
@@ -752,6 +771,18 @@ mod tests {
         assert_eq!((hits[0].level.clone(), hits[0].track), (Level::Info, Some(0)));
         let loose = check(&score::parse_score(&text.replace("strict: 1\n", "")).unwrap());
         assert!(!loose.to_text().contains("pan is not applied"));
+    }
+
+    #[test]
+    fn tracks_sharing_a_device_channel_are_named() {
+        let text = "# SCORE v2\ntempo: 120 bpm\n## TRACK 0 \"Drums\" channel=9 program=0\n001:01.00 Kick 1 v100\n## TRACK 1 \"Drums 2\" channel=9 program=0\n001:01.00 Snare 1 v100\n## TRACK 2 \"Lead\" channel=0 program=80\n001:01.00 C4 1 v100\n## AUTOMATION track=1 param=pan\n001:01.00 -50\n";
+        let r = check(&score::parse_score(text).unwrap());
+        let hits: Vec<&Finding> = r.findings.iter().filter(|f| f.text.contains("shares device channel")).collect();
+        assert_eq!(hits.len(), 1, "{}", r.to_text());
+        assert!(hits[0].text.starts_with("Drums 2 shares device channel 10 with Drums: its volume goes into velocity and its pan lane is not sent to the device"), "{}", hits[0].text);
+        assert_eq!((hits[0].level.clone(), hits[0].track), (Level::Info, Some(1)));
+        let one = check(&score::parse_score(&text.replace("## TRACK 1 \"Drums 2\" channel=9 program=0\n001:01.00 Snare 1 v100\n", "").replace("track=1", "track=0")).unwrap());
+        assert!(!one.to_text().contains("shares device channel"), "{}", one.to_text());
     }
 
     #[test]

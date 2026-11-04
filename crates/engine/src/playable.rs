@@ -395,6 +395,14 @@ fn modulation_for(def: Option<&InstrumentDef>) -> u8 {
     }
 }
 
+/// The channel a MIDI device plays each track on (0..15) and whether an
+/// earlier track has it already ([`Route::shares_channel`]). For the
+/// checker and the app's views: builds the routes without loading samples.
+pub fn device_channels(song: &Song) -> Vec<(u8, bool)> {
+    let defs: Vec<InstrumentDef> = song.instruments.iter().filter_map(|i| InstrumentDef::from_params(i.id, &i.name, &i.params)).collect();
+    allocate_routes(song, &defs).iter().map(|r| (r.channel, r.shares_channel)).collect()
+}
+
 /// MIDI channels, programs and banks for every track, so the SoundFont and
 /// a MIDI device can play them. Percussion (a GM drum track on channel 10,
 /// a drum kit, a noise or DMC voice) shares channel 10 (index 9). A
