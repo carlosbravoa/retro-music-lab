@@ -53,7 +53,7 @@ pub struct RollView {
     /// the left on the next frame, even with Follow off. Taken by `show`.
     pub reveal_at: Option<Tick>,
     /// Size of the note area at the last frame, in points (for `reveal`).
-    view: Vec2,
+    pub view: Vec2,
     /// Volume automation lane under the velocity lane (the lane's Vol button,
     /// View > Volume lane).
     pub show_volume: bool,
@@ -437,9 +437,14 @@ impl RollView {
         if let Some(t) = self.reveal_at.take() {
             self.scroll_x = (rm.to_played(t) as f32 - visible_ticks * 0.1).max(0.0);
         }
-        if playing && self.follow && self.drag.is_none() {
+        if playing && self.drag.is_none() {
             let ph = playhead as f32;
-            if ph < self.scroll_x || ph > self.scroll_x + visible_ticks * 0.9 {
+            // a manual time scroll pauses Follow; it resumes by itself once the
+            // playhead is back in view (the user scrolled to it or waited for it)
+            if !self.follow && self.follow_pref && ph >= self.scroll_x && ph <= self.scroll_x + visible_ticks {
+                self.follow = true;
+            }
+            if self.follow && (ph < self.scroll_x || ph > self.scroll_x + visible_ticks * 0.9) {
                 self.scroll_x = (ph - visible_ticks * 0.1).max(0.0);
             }
         }

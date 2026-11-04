@@ -1650,7 +1650,7 @@ impl App {
                             ("Right-click a bar number", "roll and grid: tempo change from that bar (touch: long-press); Song tab > Tempo lists them"),
                             ("Ctrl+Z / Ctrl+Y", "undo / redo (also ↶ ↷ in the transport); the view scrolls to the change and selects its track"),
                             ("Edit > History", "jump back or forward several steps at once"),
-                            ("Follow (transport)", "scroll the roll with the playhead; play turns it back on after you scroll"),
+                            ("Follow (transport)", "scroll the roll with the playhead; scrolling away pauses it (the button dims) until the playhead is back in view, you press play, or you click Follow again"),
                             ("oct - + / vel (status bar)", "octave and velocity of the keyboard and on-screen piano"),
                             ("Ctrl+S", "save"),
                             ("Wheel / Shift+wheel / Ctrl+wheel", "roll: scroll pitch / scroll time / zoom time about the pointer"),
@@ -1781,9 +1781,18 @@ impl App {
             self.view = View::Grid;
             self.grid.scroll_to_cursor = true;
         }
-        if ui.add(egui::Button::selectable(self.roll.follow_pref, "Follow")).on_hover_text("Scroll the roll with the playhead").clicked() {
-            self.roll.follow_pref = !self.roll.follow_pref;
-            self.roll.follow = self.roll.follow_pref;
+        // lit while the roll follows (or will when play starts); dim while a
+        // scroll away from the playhead has paused it
+        let playing = self.handle.status.is_playing();
+        let paused = self.roll.follow_pref && !self.roll.follow && playing;
+        let tip = if paused { "Paused while you look elsewhere: click to go back to the playhead (it also resumes when the playhead comes into view, or on play)" } else { "Scroll the roll with the playhead" };
+        if ui.add(egui::Button::selectable(self.roll.follow_pref && !paused, "Follow")).on_hover_text(tip).clicked() {
+            if paused {
+                self.roll.follow = true;
+            } else {
+                self.roll.follow_pref = !self.roll.follow_pref;
+                self.roll.follow = self.roll.follow_pref;
+            }
         }
     }
 

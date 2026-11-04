@@ -59,7 +59,8 @@ another one the same way, without a restart.
   the position as bar:beat, tempo, time signature and key, the Grid (note
   value for snapping and quantizing), Step (step entry), Scale (scale lock),
   Chord (chord mode), Roll / Grid (the two editors, Tab), Follow (scroll with
-  the playhead).
+  the playhead; scrolling the time axis away pauses it and dims the button
+  until the playhead is back in view, play starts, or you click Follow).
 - **Sections** strip: the song's sections, a name box, + section and Vary
   (see [Arranging](#arranging)).
 - **Tracks** (left): one row per track with mute (M), solo (S), volume and,

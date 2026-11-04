@@ -268,6 +268,7 @@ impl App {
                     self.apply_loop();
                     self.seek_src(r.0);
                 }
+                self.roll.follow = self.roll.follow_pref;
                 self.handle.send(Command::Play);
                 Ok(json!({"playing": true}))
             }

@@ -239,6 +239,37 @@ fn follow_comes_back_when_play_starts() {
 }
 
 #[test]
+fn mcp_play_restores_follow_like_the_space_bar() {
+    let mut app = app("nes");
+    with_notes(&mut app);
+    app.roll.follow = false; // as after a manual time scroll
+    app.handle_mcp(mcp::Request::TransportPlay { bars: None }).unwrap();
+    assert!(app.roll.follow, "an agent's transport_play follows the playhead again");
+}
+
+#[test]
+fn follow_resumes_when_the_playhead_is_back_in_view() {
+    let notes: Vec<Note> = (0..8).map(|i| Note::new(i as Tick * PPQ as Tick, PPQ as Tick / 2, 60, 100)).collect();
+    let mut rig = RollRig::new(&notes);
+    rig.roll.follow_pref = true;
+    rig.roll.follow = false; // paused by a scroll
+    rig.playing = true;
+    let visible = (rig.roll.view.x / rig.roll.px_per_beat * PPQ as f32) as Tick;
+    // the playhead far to the right of the view: Follow stays paused, the view stays
+    rig.playhead = visible * 3;
+    rig.frame(Vec::new());
+    assert!(!rig.roll.follow, "out of view: still paused");
+    assert_eq!(rig.roll.scroll_x, 0.0, "the view did not jump");
+    // the playhead inside the view: Follow resumes and pages when it nears the right edge
+    rig.playhead = visible / 2;
+    rig.frame(Vec::new());
+    assert!(rig.roll.follow, "in view: following again");
+    rig.playhead = visible - 1;
+    rig.frame(Vec::new());
+    assert!(rig.roll.scroll_x > 0.0, "paged to keep the playhead in view");
+}
+
+#[test]
 fn nsf_export_writes_the_file_and_names_what_was_left_out() {
     let mut app = app("nes");
     let q = PPQ as Tick;
@@ -357,6 +388,8 @@ struct RollRig {
     time: f64,
     mods: egui::Modifiers,
     pos: egui::Pos2,
+    playhead: Tick,
+    playing: bool,
 }
 
 const RIG_QUANT: Tick = PPQ as Tick / 4;
@@ -365,7 +398,7 @@ impl RollRig {
     fn new(notes: &[Note]) -> RollRig {
         let mut song = engine::presets::new_song("nes");
         song.tracks[0].notes = notes.to_vec();
-        let mut rig = RollRig { ctx: egui::Context::default(), roll: crate::roll::RollView::default(), song, time: 0.0, mods: egui::Modifiers::NONE, pos: egui::pos2(600.0, 500.0) };
+        let mut rig = RollRig { ctx: egui::Context::default(), roll: crate::roll::RollView::default(), song, time: 0.0, mods: egui::Modifiers::NONE, pos: egui::pos2(600.0, 500.0), playhead: 0, playing: false };
         rig.roll.follow = false;
         rig.frame(vec![egui::Event::PointerMoved(rig.pos)]);
         rig.frame(Vec::new());
@@ -376,10 +409,10 @@ impl RollRig {
         self.time += 1.0 / 60.0;
         let raw = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 600.0))), time: Some(self.time), modifiers: self.mods, events, ..Default::default() };
         let mut action = crate::roll::RollAction::None;
-        let (roll, song) = (&mut self.roll, &self.song);
+        let (roll, song, playhead, playing) = (&mut self.roll, &self.song, self.playhead, self.playing);
         let _ = self.ctx.run(raw, |ctx| {
             egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| {
-                action = roll.show(ui, song, Some(0), 0, false, RIG_QUANT, &[], None);
+                action = roll.show(ui, song, Some(0), playhead, playing, RIG_QUANT, &[], None);
             });
         });
         action
