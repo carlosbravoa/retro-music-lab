@@ -1,5 +1,5 @@
 //! The MCP tool surface: one tool per [`Request`] variant, plus the
-//! `chipsmith://song` and `chipsmith://info` resources.
+//! `retromusiclab://song` and `retromusiclab://info` resources.
 //!
 //! Every handler builds a `Request`, hands it to the app through the bridge
 //! (a blocking std channel, so it runs inside `spawn_blocking`) and turns the
@@ -22,12 +22,12 @@ use serde::Deserialize;
 use crate::{call, Bridge, NoteSpec, Request};
 
 /// URI of the live `.score` text resource.
-pub const SONG_URI: &str = "chipsmith://song";
+pub const SONG_URI: &str = "retromusiclab://song";
 /// URI of the song summary resource.
-pub const INFO_URI: &str = "chipsmith://info";
+pub const INFO_URI: &str = "retromusiclab://info";
 
 /// Instructions sent to the client at `initialize`.
-pub const INSTRUCTIONS: &str = "Chipsmith is a retro (chiptune / General MIDI) music maker; the \
+pub const INSTRUCTIONS: &str = "Retro Music Lab is a retro (chiptune / General MIDI) music maker; the \
 user has a song open in the app and you edit it live. Workflow: call `song_get` first and read \
 the `.score` text (one note per line: `bar:beat note dur vNN [effects]`, positions 1-based like \
 `005:02.50`, pitches like `C4`/`F#3`, durations in beats, GM drum names such as `Kick`/`Snare`/\
@@ -319,12 +319,12 @@ pub struct FileSaveParams {
 
 /// The rmcp server handler. One instance per MCP session; all share the bridge.
 #[derive(Clone)]
-pub struct ChipsmithServer {
+pub struct RetroMusicLabServer {
     bridge: Bridge,
     tool_router: ToolRouter<Self>,
 }
 
-impl ChipsmithServer {
+impl RetroMusicLabServer {
     pub fn new(bridge: Bridge) -> Self {
         Self {
             bridge,
@@ -359,7 +359,7 @@ fn value_to_text(value: &serde_json::Value) -> String {
 }
 
 #[tool_router]
-impl ChipsmithServer {
+impl RetroMusicLabServer {
     /// Write a drum pattern (kick, snare, hats) in a style into the song's drum track
     /// for a bar range, replacing drums there. Creates a drum track with a kit if none.
     /// Styles: rock, funk, breakbeat, halftime, four, march, shuffle.
@@ -751,7 +751,7 @@ impl ChipsmithServer {
 }
 
 #[tool_handler(router = self.tool_router)]
-impl ServerHandler for ChipsmithServer {
+impl ServerHandler for RetroMusicLabServer {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(
             ServerCapabilities::builder()
@@ -760,7 +760,7 @@ impl ServerHandler for ChipsmithServer {
                 .build(),
         )
         .with_server_info(rmcp::model::Implementation::new(
-            "chipsmith",
+            "retromusiclab",
             env!("CARGO_PKG_VERSION"),
         ))
         .with_instructions(INSTRUCTIONS)

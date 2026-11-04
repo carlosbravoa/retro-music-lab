@@ -7,7 +7,7 @@
 //! ring ([`MidiInSink`]) that the UI thread drains every frame, and a wake
 //! closure pushes an SDL user event so an idle main loop picks them up at
 //! once. Besides the ports the user picks, the desktop build opens a virtual
-//! ALSA input "Chipsmith in" that other programs and `aconnect` can route to.
+//! ALSA input "Retro Music Lab in" that other programs and `aconnect` can route to.
 //!
 //! `midir` has no Android backend, so the Android build talks to the host's
 //! `android.media.midi` wrapper through the C shim instead: USB MIDI devices
@@ -48,7 +48,7 @@ pub fn msg_bytes(m: &engine::MidiMsg) -> &[u8] {
 pub type MidiInMsg = ([u8; 3], u8);
 
 /// Name of the virtual input port (and of its ALSA client).
-pub const VIRTUAL_IN: &str = "Chipsmith in";
+pub const VIRTUAL_IN: &str = "Retro Music Lab in";
 
 /// Where MIDI input goes: one ring shared by every open input (each midir
 /// connection calls back on its own thread, hence the mutex) and the closure
@@ -91,7 +91,7 @@ mod imp {
     use std::thread::JoinHandle;
 
     pub fn list_ports() -> Vec<String> {
-        match MidiOutput::new("chipsmith-probe") {
+        match MidiOutput::new("retromusiclab-probe") {
             Ok(out) => out.ports().iter().filter_map(|p| out.port_name(p).ok()).collect(),
             Err(_) => Vec::new(),
         }
@@ -100,12 +100,12 @@ mod imp {
     /// A port of our own (the MIDI out connection is a readable ALSA port
     /// too, and the virtual input): never listed as an input.
     fn own_port(name: &str) -> bool {
-        name.starts_with("chipsmith") || name.starts_with(super::VIRTUAL_IN)
+        name.starts_with("retromusiclab") || name.starts_with(super::VIRTUAL_IN)
     }
 
     /// Input ports by full name, our own ports left out.
     pub fn list_input_ports() -> Vec<String> {
-        match MidiInput::new("chipsmith-probe") {
+        match MidiInput::new("retromusiclab-probe") {
             Ok(inp) => inp.ports().iter().filter_map(|p| inp.port_name(p).ok()).filter(|n| !own_port(n)).collect(),
             Err(_) => Vec::new(),
         }
@@ -120,7 +120,7 @@ mod imp {
     /// One or more open MIDI inputs; dropping it closes them.
     pub struct MidiIn {
         pub name: String,
-        /// The virtual "Chipsmith in" port rather than a device.
+        /// The virtual "Retro Music Lab in" port rather than a device.
         pub is_virtual: bool,
         _conns: Vec<MidiInputConnection<()>>,
     }
@@ -130,7 +130,7 @@ mod imp {
         /// `name` is "all" (except "Midi Through", which would echo our own
         /// MIDI out back in). Messages go to `sink`.
         pub fn open(name: &str, sink: Arc<MidiInSink>) -> Result<MidiIn> {
-            let probe = new_input("chipsmith-probe")?;
+            let probe = new_input("retromusiclab-probe")?;
             let all = name == "all";
             let ports: Vec<(MidiInputPort, String)> = probe
                 .ports()
@@ -145,9 +145,9 @@ mod imp {
             let mut conns = Vec::new();
             let mut names = Vec::new();
             for (port, full) in ports {
-                let inp = new_input("chipsmith")?;
+                let inp = new_input("retromusiclab")?;
                 let sink = sink.clone();
-                match inp.connect(&port, "chipsmith-in", move |_, bytes, _| sink.push(bytes), ()) {
+                match inp.connect(&port, "retromusiclab-in", move |_, bytes, _| sink.push(bytes), ()) {
                     Ok(c) => {
                         conns.push(c);
                         names.push(full);
@@ -162,8 +162,8 @@ mod imp {
             Ok(MidiIn { name: if all { format!("all inputs ({})", names.join(", ")) } else { names.remove(0) }, is_virtual: false, _conns: conns })
         }
 
-        /// A virtual ALSA input port "Chipsmith in" (client and port share
-        /// the name, so `aplaymidi -p "Chipsmith in"` finds it). Same delivery as `open`.
+        /// A virtual ALSA input port "Retro Music Lab in" (client and port share
+        /// the name, so `aplaymidi -p "Retro Music Lab in"` finds it). Same delivery as `open`.
         pub fn open_virtual(sink: Arc<MidiInSink>) -> Result<MidiIn> {
             use midir::os::unix::VirtualInput;
             let inp = new_input(super::VIRTUAL_IN)?;
@@ -214,10 +214,10 @@ mod imp {
             seq.get_any_client_info(client).ok().and_then(|c| c.get_name().ok().map(super::own_port)).unwrap_or(false)
         }
 
-        /// A client "chipsmith-hotplug" with a hidden port subscribed to the announce port.
+        /// A client "retromusiclab-hotplug" with a hidden port subscribed to the announce port.
         pub fn open() -> alsa::Result<Seq> {
             let seq = Seq::open(None, Some(alsa::Direction::Capture), false)?;
-            seq.set_client_name(&CString::new("chipsmith-hotplug").unwrap())?;
+            seq.set_client_name(&CString::new("retromusiclab-hotplug").unwrap())?;
             let port = seq.create_simple_port(&CString::new("announce").unwrap(), PortCap::WRITE | PortCap::NO_EXPORT, PortType::APPLICATION)?;
             let sub = PortSubscribe::empty()?;
             sub.set_sender(Addr::system_announce());
@@ -273,14 +273,14 @@ mod imp {
     impl MidiOut {
         /// Open the port whose name contains `name` and start the sender thread.
         pub fn open(name: &str, rx: rtrb::Consumer<MidiEvent>) -> Result<MidiOut> {
-            let out = MidiOutput::new("chipsmith").context("midi output")?;
+            let out = MidiOutput::new("retromusiclab").context("midi output")?;
             let port = out
                 .ports()
                 .into_iter()
                 .find(|p| out.port_name(p).map(|n| n.contains(name)).unwrap_or(false))
                 .with_context(|| format!("no MIDI output port matching '{name}'"))?;
             let full = out.port_name(&port).unwrap_or_else(|_| name.to_string());
-            let conn: MidiOutputConnection = out.connect(&port, "chipsmith-out").map_err(|e| anyhow::anyhow!("connect: {e}"))?;
+            let conn: MidiOutputConnection = out.connect(&port, "retromusiclab-out").map_err(|e| anyhow::anyhow!("connect: {e}"))?;
             let stop = Arc::new(AtomicBool::new(false));
             let stop2 = stop.clone();
             let thread = std::thread::Builder::new()
@@ -312,9 +312,9 @@ mod imp {
     }
 }
 
-/// Android: the host's Java side (ChipsmithMidi.java in `../chipsmith-android`)
-/// wraps `android.media.midi.MidiManager`; the C shim (chipsmith_glue.c) turns
-/// the calls below into JNI and Java's callbacks into the `chipsmith_midi_*`
+/// Android: the host's Java side (RetroMusicLabMidi.java in `../chipsmith-android`)
+/// wraps `android.media.midi.MidiManager`; the C shim (retromusiclab_glue.c) turns
+/// the calls below into JNI and Java's callbacks into the `retromusiclab_midi_*`
 /// functions here. Opening a device is asynchronous there: `open` returns as
 /// soon as the device was found, and the outcome (and later an unplug) arrives
 /// as a state event that [`super::take_state_events`] hands to the UI thread.
@@ -330,14 +330,14 @@ mod imp {
     use std::thread::JoinHandle;
 
     extern "C" {
-        /// Provided by the Android host's C shim (app/jni/src/chipsmith_glue.c).
-        fn chipsmith_platform_midi_available() -> c_int;
-        fn chipsmith_platform_midi_list(inputs: c_int, buf: *mut c_char, cap: c_int) -> c_int;
-        fn chipsmith_platform_midi_open_in(name: *const c_char) -> c_int;
-        fn chipsmith_platform_midi_close_in();
-        fn chipsmith_platform_midi_open_out(name: *const c_char) -> c_int;
-        fn chipsmith_platform_midi_close_out();
-        fn chipsmith_platform_midi_send(msg: *const u8, len: c_int) -> c_int;
+        /// Provided by the Android host's C shim (app/jni/src/retromusiclab_glue.c).
+        fn retromusiclab_platform_midi_available() -> c_int;
+        fn retromusiclab_platform_midi_list(inputs: c_int, buf: *mut c_char, cap: c_int) -> c_int;
+        fn retromusiclab_platform_midi_open_in(name: *const c_char) -> c_int;
+        fn retromusiclab_platform_midi_close_in();
+        fn retromusiclab_platform_midi_open_out(name: *const c_char) -> c_int;
+        fn retromusiclab_platform_midi_close_out();
+        fn retromusiclab_platform_midi_send(msg: *const u8, len: c_int) -> c_int;
     }
 
     /// Where Java's input callbacks deliver while an input is open.
@@ -352,7 +352,7 @@ mod imp {
     /// # Safety
     /// `ptr` points to `len` readable bytes (or is null).
     #[no_mangle]
-    pub unsafe extern "C" fn chipsmith_midi_in_bytes(ptr: *const u8, len: c_int) {
+    pub unsafe extern "C" fn retromusiclab_midi_in_bytes(ptr: *const u8, len: c_int) {
         if ptr.is_null() || len <= 0 {
             return;
         }
@@ -365,7 +365,7 @@ mod imp {
 
     /// A MIDI device was added or removed (Java thread).
     #[no_mangle]
-    pub extern "C" fn chipsmith_midi_devices_changed() {
+    pub extern "C" fn retromusiclab_midi_devices_changed() {
         DEVICES_CHANGED.store(true, Ordering::Relaxed);
     }
 
@@ -381,7 +381,7 @@ mod imp {
     /// # Safety
     /// `name` is a NUL-terminated string (or null).
     #[no_mangle]
-    pub unsafe extern "C" fn chipsmith_midi_in_state(name: *const c_char, open: c_int) {
+    pub unsafe extern "C" fn retromusiclab_midi_in_state(name: *const c_char, open: c_int) {
         push_state(true, name, open);
     }
 
@@ -390,7 +390,7 @@ mod imp {
     /// # Safety
     /// `name` is a NUL-terminated string (or null).
     #[no_mangle]
-    pub unsafe extern "C" fn chipsmith_midi_out_state(name: *const c_char, open: c_int) {
+    pub unsafe extern "C" fn retromusiclab_midi_out_state(name: *const c_char, open: c_int) {
         push_state(false, name, open);
     }
 
@@ -412,12 +412,12 @@ mod imp {
 
     /// The device has the MIDI feature and service.
     pub fn available() -> bool {
-        unsafe { chipsmith_platform_midi_available() != 0 }
+        unsafe { retromusiclab_platform_midi_available() != 0 }
     }
 
     fn list(inputs: bool) -> Vec<String> {
         let mut buf = vec![0u8; 16 * 1024];
-        let n = unsafe { chipsmith_platform_midi_list(inputs as c_int, buf.as_mut_ptr() as *mut c_char, buf.len() as c_int) };
+        let n = unsafe { retromusiclab_platform_midi_list(inputs as c_int, buf.as_mut_ptr() as *mut c_char, buf.len() as c_int) };
         if n <= 0 {
             return Vec::new();
         }
@@ -458,7 +458,7 @@ mod imp {
                 *s = Some(sink);
             }
             let c = CString::new(if all { "all" } else { full.as_str() }).context("port name")?;
-            if unsafe { chipsmith_platform_midi_open_in(c.as_ptr()) } == 0 {
+            if unsafe { retromusiclab_platform_midi_open_in(c.as_ptr()) } == 0 {
                 if let Ok(mut s) = SINK.lock() {
                     *s = None;
                 }
@@ -475,7 +475,7 @@ mod imp {
 
     impl Drop for MidiIn {
         fn drop(&mut self) {
-            unsafe { chipsmith_platform_midi_close_in() };
+            unsafe { retromusiclab_platform_midi_close_in() };
             if let Ok(mut s) = SINK.lock() {
                 *s = None;
             }
@@ -483,7 +483,7 @@ mod imp {
     }
 
     fn send(m: &[u8]) {
-        unsafe { chipsmith_platform_midi_send(m.as_ptr(), m.len() as c_int) };
+        unsafe { retromusiclab_platform_midi_send(m.as_ptr(), m.len() as c_int) };
     }
 
     /// An open (or opening) output device and the thread that feeds it.
@@ -499,7 +499,7 @@ mod imp {
         pub fn open(name: &str, rx: rtrb::Consumer<MidiEvent>) -> Result<MidiOut> {
             let full = list_ports().into_iter().find(|p| p.contains(name)).with_context(|| format!("no MIDI output port matching '{name}'"))?;
             let c = CString::new(full.as_str()).context("port name")?;
-            if unsafe { chipsmith_platform_midi_open_out(c.as_ptr()) } == 0 {
+            if unsafe { retromusiclab_platform_midi_open_out(c.as_ptr()) } == 0 {
                 anyhow::bail!("could not open '{full}'");
             }
             let stop = Arc::new(AtomicBool::new(false));
@@ -528,7 +528,7 @@ mod imp {
             if let Some(t) = self.thread.take() {
                 let _ = t.join();
             }
-            unsafe { chipsmith_platform_midi_close_out() };
+            unsafe { retromusiclab_platform_midi_close_out() };
         }
     }
 }

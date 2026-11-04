@@ -1,4 +1,4 @@
-//! `.score` v2: the plain-text song format Chipsmith edits, plus MIDI I/O.
+//! `.score` v2: the plain-text song format Retro Music Lab edits, plus MIDI I/O.
 //!
 //! Positions are ticks at [`PPQ`] ticks per quarter note internally; the text
 //! form shows `bar:beat` with a stated grid. See `docs/score-format-v2.md`.

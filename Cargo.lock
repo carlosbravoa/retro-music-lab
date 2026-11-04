@@ -220,26 +220,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "chipsmith"
-version = "0.1.0"
-dependencies = [
- "alsa",
- "anyhow",
- "chips",
- "egui",
- "egui_sdl2_gl",
- "engine",
- "mcp",
- "midir",
- "rfd",
- "rtrb",
- "score",
- "sdl2",
- "serde_json",
- "sf2",
-]
-
-[[package]]
 name = "chrono"
 version = "0.4.45"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1337,6 +1317,26 @@ dependencies = [
  "wasm-bindgen-futures",
  "wasm-streams",
  "web-sys",
+]
+
+[[package]]
+name = "retromusiclab"
+version = "0.1.0"
+dependencies = [
+ "alsa",
+ "anyhow",
+ "chips",
+ "egui",
+ "egui_sdl2_gl",
+ "engine",
+ "mcp",
+ "midir",
+ "rfd",
+ "rtrb",
+ "score",
+ "sdl2",
+ "serde_json",
+ "sf2",
 ]
 
 [[package]]

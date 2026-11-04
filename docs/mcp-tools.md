@@ -1,6 +1,6 @@
-# Chipsmith MCP server
+# Retro Music Lab MCP server
 
-Chipsmith runs an MCP server next to the UI so a coding agent (Claude Code or
+Retro Music Lab runs an MCP server next to the UI so a coding agent (Claude Code or
 any MCP client) can read and edit the song that is open in the app. Every tool
 call becomes one request handled on the UI thread; edits land as named undo
 steps, so the user can always step back.
@@ -11,8 +11,8 @@ steps, so the user can always step back.
 |---|---|
 | Transport | MCP streamable HTTP (POST/GET, JSON or SSE responses) |
 | URL | `http://127.0.0.1:7878/mcp` |
-| Port | `CHIPSMITH_MCP_PORT` (default `7878`); binds to `127.0.0.1` only |
-| Auth | none unless `CHIPSMITH_MCP_TOKEN` is set, then `Authorization: Bearer <token>` is required on every request (401 otherwise) |
+| Port | `RML_MCP_PORT` (default `7878`); binds to `127.0.0.1` only |
+| Auth | none unless `RML_MCP_TOKEN` is set, then `Authorization: Bearer <token>` is required on every request (401 otherwise) |
 
 The server starts with the app on its own thread; `mcp::start(bridge)` returns
 the URL immediately.
@@ -22,17 +22,17 @@ the URL immediately.
 Without a token:
 
 ```
-claude mcp add --transport http chipsmith http://127.0.0.1:7878/mcp
+claude mcp add --transport http retromusiclab http://127.0.0.1:7878/mcp
 ```
 
-With `CHIPSMITH_MCP_TOKEN=s3cret` exported before launching Chipsmith:
+With `RML_MCP_TOKEN=s3cret` exported before launching Retro Music Lab:
 
 ```
-claude mcp add --transport http chipsmith http://127.0.0.1:7878/mcp \
+claude mcp add --transport http retromusiclab http://127.0.0.1:7878/mcp \
   --header "Authorization: Bearer s3cret"
 ```
 
-Check with `claude mcp list`; the tools appear as `mcp__chipsmith__<name>`.
+Check with `claude mcp list`; the tools appear as `mcp__retromusiclab__<name>`.
 
 ### Quick check with curl
 
@@ -113,8 +113,8 @@ parameter names and shapes mirror the variant fields.
 
 | URI | MIME | Content |
 |---|---|---|
-| `chipsmith://song` | `text/plain` | the live `.score` text (same as `song_get` with no filters) |
-| `chipsmith://info` | `application/json` | the song summary (same as `song_info`) |
+| `retromusiclab://song` | `text/plain` | the live `.score` text (same as `song_get` with no filters) |
+| `retromusiclab://info` | `application/json` | the song summary (same as `song_info`) |
 
 ## Example workflows
 

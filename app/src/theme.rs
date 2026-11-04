@@ -37,10 +37,10 @@ pub fn faint(c: Color32, alpha: u8) -> Color32 {
 }
 
 /// Read the first readable file, also looking under `$SNAP` when packaged and
-/// in `$CHIPSMITH_FONTS` (the Android host unpacks bundled fonts there).
+/// in `$RML_FONTS` (the Android host unpacks bundled fonts there).
 fn first_existing(paths: &[&str]) -> Option<Vec<u8>> {
     let snap = std::env::var("SNAP").ok();
-    let bundled = std::env::var("CHIPSMITH_FONTS").ok();
+    let bundled = std::env::var("RML_FONTS").ok();
     paths.iter().find_map(|p| {
         if let Some(d) = &bundled {
             if let Some(name) = std::path::Path::new(p).file_name() {

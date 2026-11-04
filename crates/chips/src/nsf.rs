@@ -319,12 +319,12 @@ mod tests {
 
     #[test]
     fn header_fields() {
-        let nsf = build("My Song", "Chipsmith", &[vec![(0x15, 0x0f)]], &[]).unwrap();
+        let nsf = build("My Song", "Retro Music Lab", &[vec![(0x15, 0x0f)]], &[]).unwrap();
         let b = &nsf.bytes;
         assert_eq!(&b[..5], b"NESM\x1a");
         assert_eq!(u16::from_le_bytes([b[8], b[9]]), 0x8000);
         assert_eq!(&b[0x0e..0x15], b"My Song");
-        assert_eq!(&b[0x2e..0x37], b"Chipsmith");
+        assert_eq!(&b[0x2e..0x3d], b"Retro Music Lab");
         assert_eq!(u16::from_le_bytes([b[0x6e], b[0x6f]]), NTSC_SPEED);
         assert!(!nsf.bankswitched);
         assert_eq!(&b[0x70..0x78], &[0; 8]);

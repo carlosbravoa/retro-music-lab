@@ -136,7 +136,7 @@ impl App {
                     if ui.add_enabled(b.can_go_up(), egui::Button::new("Up")).clicked() {
                         go = b.dir.parent().map(Path::to_path_buf);
                     }
-                    let shown = b.dir.strip_prefix(&b.root).map(|r| if r.as_os_str().is_empty() { "Chipsmith".to_string() } else { format!("Chipsmith/{}", r.display()) }).unwrap_or_else(|_| b.dir.display().to_string());
+                    let shown = b.dir.strip_prefix(&b.root).map(|r| if r.as_os_str().is_empty() { "Retro Music Lab".to_string() } else { format!("Retro Music Lab/{}", r.display()) }).unwrap_or_else(|_| b.dir.display().to_string());
                     ui.label(RichText::new(shown).monospace().color(crate::theme::TEXT_DIM));
                 });
                 if let Some(e) = &b.error {
@@ -177,7 +177,7 @@ impl App {
                         }
                     }
                     if b.folders.is_empty() && b.files.is_empty() {
-                        ui.label(RichText::new(format!("No {} files here. Copy files into Android/data/com.cbravo.chipsmith/files/ with a file manager or adb.", b.purpose.extensions().join("/"))).small().color(crate::theme::TEXT_DIM));
+                        ui.label(RichText::new(format!("No {} files here. Copy files into Android/data/com.cbravo.retromusiclab/files/ with a file manager or adb.", b.purpose.extensions().join("/"))).small().color(crate::theme::TEXT_DIM));
                     }
                 });
                 ui.separator();

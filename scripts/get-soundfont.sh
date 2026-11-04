@@ -1,5 +1,5 @@
 #!/bin/sh
-# Put a General MIDI SoundFont where Chipsmith finds it (assets/*.sf2).
+# Put a General MIDI SoundFont where Retro Music Lab finds it (assets/*.sf2).
 # Prefers the system FluidR3 (MIT licensed, package fluid-soundfont-gm).
 set -e
 cd "$(dirname "$0")/.."
@@ -14,5 +14,5 @@ done
 echo "No system SoundFont found. Install one, e.g.:"
 echo "  sudo apt install fluid-soundfont-gm      # Debian/Ubuntu (MIT licensed FluidR3)"
 echo "  sudo dnf install fluid-soundfont-gm      # Fedora"
-echo "or set CHIPSMITH_SF2=/path/to/file.sf2"
+echo "or set RML_SF2=/path/to/file.sf2"
 exit 1

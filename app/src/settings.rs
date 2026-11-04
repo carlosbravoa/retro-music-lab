@@ -1,4 +1,4 @@
-//! Persistent settings: `~/.config/chipsmith/settings` as `key=value` lines.
+//! Persistent settings: `~/.config/retromusiclab/settings` as `key=value` lines.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -94,7 +94,7 @@ pub fn output_from_id(v: &str) -> engine::Output {
 
 fn path() -> Option<PathBuf> {
     let base = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
-    Some(base.join("chipsmith").join("settings"))
+    Some(base.join("retromusiclab").join("settings"))
 }
 
 impl Settings {

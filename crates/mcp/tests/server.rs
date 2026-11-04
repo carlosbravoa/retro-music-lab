@@ -88,7 +88,7 @@ async fn tools_and_resources_over_streamable_http() -> anyhow::Result<()> {
     let peer_info = client.peer_info().expect("server info after initialize");
     assert_eq!(
         peer_info.server_info.as_ref().map(|s| s.name.as_str()),
-        Some("chipsmith")
+        Some("retromusiclab")
     );
     let instructions = peer_info.instructions.clone().unwrap_or_default();
     assert!(
@@ -181,12 +181,12 @@ async fn tools_and_resources_over_streamable_http() -> anyhow::Result<()> {
     let resources = client.list_all_resources().await?;
     let uris: Vec<&str> = resources.iter().map(|r| r.uri.as_str()).collect();
     assert!(
-        uris.contains(&"chipsmith://song") && uris.contains(&"chipsmith://info"),
+        uris.contains(&"retromusiclab://song") && uris.contains(&"retromusiclab://info"),
         "{uris:?}"
     );
 
     let read = client
-        .read_resource(ReadResourceRequestParams::new("chipsmith://song"))
+        .read_resource(ReadResourceRequestParams::new("retromusiclab://song"))
         .await?;
     match &read.contents[0] {
         ResourceContents::TextResourceContents {
@@ -195,7 +195,7 @@ async fn tools_and_resources_over_streamable_http() -> anyhow::Result<()> {
             text,
             ..
         } => {
-            assert_eq!(uri, "chipsmith://song");
+            assert_eq!(uri, "retromusiclab://song");
             assert_eq!(mime_type.as_deref(), Some("text/plain"));
             let echoed: serde_json::Value = serde_json::from_str(text)?;
             assert_eq!(

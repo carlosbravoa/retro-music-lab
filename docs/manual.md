@@ -1,6 +1,6 @@
-# Chipsmith manual
+# Retro Music Lab manual
 
-Chipsmith is a retro music maker: you jam on the PC keyboard, a MIDI
+Retro Music Lab is a retro music maker: you jam on the PC keyboard, a MIDI
 controller or on-screen pads, the app keeps you in time and in key, and the
 song plays on emulated sound chips (NES, Game Boy, C64 SID, Atari POKEY)
 mixed with General MIDI SoundFont instruments. This manual follows the order
@@ -22,7 +22,7 @@ Contents: [Getting started](#getting-started) ·
 
 ![The start page](img/welcome.png)
 
-Chipsmith opens on the start page (also File > New):
+Retro Music Lab opens on the start page (also File > New):
 
 - **Start a new song with** a chip: NES (2A03), Game Boy, C64 (SID), Atari
   (POKEY) or General MIDI. Every new song has three tracks, Lead, Bass and
@@ -35,16 +35,16 @@ Chipsmith opens on the start page (also File > New):
   first beat, recording a melody, bass and chords with Assist, shaping a
   sound, arranging and exporting. Each step ticks itself off when you have
   done it, and the last step links to the matching section of this manual.
-  `chipsmith --tutorial first-beat` starts one from the command line.
+  `retromusiclab --tutorial first-beat` starts one from the command line.
 
 F1 lists every shortcut. With View > Hints on, the status bar suggests what
 to do next when nothing else is going on.
 
 Installing: the snap bundles a SoundFont and fonts (`snapcraft`, then `sudo
-snap install --dangerous chipsmith_*.snap`; `sudo snap connect
-chipsmith:alsa` for hardware MIDI). From source: `cargo build --release`
+snap install --dangerous retro-music-lab_*.snap`; `sudo snap connect
+retro-music-lab:alsa` for hardware MIDI). From source: `cargo build --release`
 with the SDL2 and OpenGL development libraries; the app looks for a GM
-SoundFont in `$CHIPSMITH_SF2`, then `assets/*.sf2` (`scripts/get-soundfont.sh`
+SoundFont in `$RML_SF2`, then `assets/*.sf2` (`scripts/get-soundfont.sh`
 links a system one there), then `/usr/share/sounds/sf2/`. It loads after the
 window opens: chip tracks play at once, General MIDI tracks are silent while
 the status bar says *Loading SoundFont…*. File > Load SoundFont… loads
@@ -91,9 +91,9 @@ another one the same way, without a restart.
   on that note.
 - **MIDI input**: Setup tab > Input picks a port, `all inputs`, or none
   (`--midi-in name` or `--midi-in all` for one run); the choice is
-  remembered. The desktop build also opens a virtual ALSA port, `Chipsmith
-  in`, that any program can send to (`aconnect 'Arturia KeyStep' 'Chipsmith
-  in'`, `aplaymidi -p 'Chipsmith in' song.mid`). Notes play the selected
+  remembered. The desktop build also opens a virtual ALSA port, `Retro Music Lab
+  in`, that any program can send to (`aconnect 'Arturia KeyStep' 'Retro Music Lab
+  in'`, `aplaymidi -p 'Retro Music Lab in' song.mid`). Notes play the selected
   track at the controller's velocity, with scale lock and chord mode. With
   *Channel 10 plays the drum track* on (the default), channel 10 goes to the
   drum track whatever is selected. The sustain pedal holds notes, CC 120/123
@@ -103,7 +103,7 @@ another one the same way, without a restart.
   volume and CC 11 expression play live on the track the notes go to; they
   are not saved, and Esc puts them back at rest. A program change on a
   General MIDI track sets its program as an undoable edit; chip and drum
-  tracks ignore it. `CHIPSMITH_MIDI_LOG=1` prints every message to stderr.
+  tracks ignore it. `RML_MIDI_LOG=1` prints every message to stderr.
 - **Wheels** (View > Wheels; on by default on touch screens): a pitch bend
   ribbon that springs back when let go and a mod wheel left of the
   on-screen piano. Drag them with the mouse or a finger while another
@@ -363,7 +363,7 @@ exports write what they sound like, and the checker counts them):
   to each finding's track and notes; click the verdict again to collapse
   the dock. The dock's tab row shows the verdict too, whichever tab is open.
 
-`skills/chipsmith-score/examples/song-building.score` uses all of them.
+`skills/retromusiclab-score/examples/song-building.score` uses all of them.
 
 ## Saving and exporting
 
@@ -371,21 +371,21 @@ exports write what they sound like, and the checker counts them):
   hand or hand to a coding agent (format: `docs/score-format-v2.md`). The app
   autosaves a backup every two minutes while you work, when it goes to the
   background on Android, and if it ever crashes (the last edit is kept);
-  the start page then offers to recover it (`~/.config/chipsmith/autosave.score`,
+  the start page then offers to recover it (`~/.config/retromusiclab/autosave.score`,
   the app's private storage on Android).
 - **File > Export > MIDI file** writes a standard MIDI file as the song
   plays (repeats, echoes, transposed sections and swing included); chip
   effects travel as CC hints (CC1 vibrato, CC70 duty, CC65/5 slide).
 - **File > Export > WAV audio** renders the song to 16-bit stereo in the
   background; the status bar counts the percent, then shows the length and
-  peak. `chipsmith song.score --render out.wav` does the same headless.
+  peak. `retromusiclab song.score --render out.wav` does the same headless.
 - **File > Export > NSF (NES music)** writes the NES tracks as an NSF file
   for NES music players and the console, looping from the start. It plays
   what Hardware accurate plays (echoes, section sounds and transpose,
   swing, volume automation, tempo changes and repeats included) and
   carries DPCM samples when they fit in 16 KB at `$C000`. General MIDI
   tracks, other chips and 7-bit PCM are left out; the status bar names what
-  was. `chipsmith song.score --nsf out.nsf` does the same headless.
+  was. `retromusiclab song.score --nsf out.nsf` does the same headless.
 
 ## Sound output and MIDI out
 
@@ -447,7 +447,7 @@ again. On Linux the app hears devices come and go from the ALSA sequencer
 at once (and refreshes the port lists, reopening a chosen MIDI input that
 returns); where that is not available it looks every two seconds. `--midi-out NAME` makes a
 device the output for one run without changing the saved choice
-(`chipsmith --demo gm --midi-out DOREMiDi`).
+(`retromusiclab --demo gm --midi-out DOREMiDi`).
 
 Songs made before this keep their `midi=out` sounds: the track plays on the
 channel and program they name when a device is the output, and on the
@@ -466,7 +466,7 @@ accurate, plus the chips in use and the edit history.
 
 ## Settings and display
 
-Settings live in `~/.config/chipsmith/settings` (sound output and MIDI ports, grid,
+Settings live in `~/.config/retromusiclab/settings` (sound output and MIDI ports, grid,
 metronome, velocity, octave, SoundFont path, recent files, pad banks, which
 dock tab is open). The UI follows the screen's DPI; `--scale 2`, `--size
 1920x1080` and Ctrl+= / Ctrl+- / Ctrl+0 change it. The View menu holds the
@@ -509,34 +509,34 @@ AAudio cannot open. The Output section names the engine in use.
 
 ## Coding agents
 
-`skills/chipsmith-score/` is a Claude Code skill that teaches an agent the
+`skills/retromusiclab-score/` is a Claude Code skill that teaches an agent the
 `.score` format, each chip's parameters and kits, the `--check` validator
 and the MCP workflow; `scripts/install-skill.sh` installs it. While the app
 runs it serves MCP at `http://127.0.0.1:7878/mcp` (Help > About shows the
 address; `--no-mcp` turns it off): `claude mcp add --transport http
-chipsmith http://127.0.0.1:7878/mcp` lets the agent read and edit the open
+retromusiclab http://127.0.0.1:7878/mcp` lets the agent read and edit the open
 song, with every change on the undo stack (tools: `docs/mcp-tools.md`).
 
 ## Command line
 
 ```sh
-chipsmith song.score                    # or song.mid; --play starts playing
-chipsmith --demo nes                    # a demo per chip: nes gameboy c64 atari gm
-chipsmith --tutorial melody             # start a tutorial
-chipsmith --midi-in all --midi-out NAME  # MIDI in from every port, sound to a device (this run)
-chipsmith --scale 2 --size 1920x1080    # UI scale and window size (points)
-chipsmith --pads --grid                 # open with the pads / the grid
-chipsmith --no-mcp                      # without the MCP server
+retromusiclab song.score                # or song.mid; --play starts playing
+retromusiclab --demo nes                # a demo per chip: nes gameboy c64 atari gm
+retromusiclab --tutorial melody         # start a tutorial
+retromusiclab --midi-in all --midi-out NAME  # MIDI in from every port, sound to a device (this run)
+retromusiclab --scale 2 --size 1920x1080    # UI scale and window size (points)
+retromusiclab --pads --grid             # open with the pads / the grid
+retromusiclab --no-mcp                  # without the MCP server
 ```
 
 Headless, no window or audio device:
 
 ```sh
-chipsmith song.score --check            # validate; exit 1 on errors
-chipsmith song.score --render out.wav [--seconds N]
-chipsmith song.score --nsf out.nsf      # NES tracks as an NSF
-chipsmith song.mid --save song.score    # convert
-chipsmith --demo c64 --save demo.score  # write a demo to study
+retromusiclab song.score --check        # validate; exit 1 on errors
+retromusiclab song.score --render out.wav [--seconds N]
+retromusiclab song.score --nsf out.nsf  # NES tracks as an NSF
+retromusiclab song.mid --save song.score    # convert
+retromusiclab --demo c64 --save demo.score  # write a demo to study
 ```
 
 `--screenshot out.ppm [--frames N]` renders N frames (default 30), writes
@@ -558,7 +558,7 @@ docs/           format, tool and plan documents
 
 `cargo test` runs the tests; `scripts/ci.sh` runs what CI runs (tests,
 clippy, the release build, `--check` on the example scores, the Android lib
-check). `CHIPSMITH_FRAME_STATS=1` prints the UI's CPU time per frame
+check). `RML_FRAME_STATS=1` prints the UI's CPU time per frame
 (building the shapes, of which the piano roll, tessellating, painting, and
 the number of meshes, each one GL draw) every second and at exit, with vsync
 off; `--frames N` without `--screenshot` quits after N frames. Every run

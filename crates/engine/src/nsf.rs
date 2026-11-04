@@ -151,7 +151,7 @@ pub fn export(song: &Song, score: Option<&Path>) -> Result<NsfExport, String> {
         })
         .collect();
     let title = if song.title.trim().is_empty() { score.and_then(|p| p.file_stem()).map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "Untitled".into()) } else { song.title.clone() };
-    let nsf = nsf::build(&title, "Chipsmith", &frames_w, &lay.blob)?;
+    let nsf = nsf::build(&title, "Retro Music Lab", &frames_w, &lay.blob)?;
     Ok(NsfExport { nsf, frames, warnings })
 }
 
@@ -233,7 +233,7 @@ mod tests {
 
     #[test]
     fn dpcm_hits_start_the_dmc_on_a_sample_at_c000_and_pcm_is_left_out() {
-        let dir = std::env::temp_dir().join(format!("chipsmith-nsf-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("retromusiclab-nsf-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let wave: Vec<i16> = (0..3000).map(|i| ((i as f32 * 0.05).sin() * 20000.0) as i16).collect();
         std::fs::write(dir.join("k.wav"), crate::document::tests::wav_bytes(&wave, 22050)).unwrap();

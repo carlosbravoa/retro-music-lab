@@ -1,6 +1,6 @@
-# Chipsmith — scope (v1)
+# Retro Music Lab — scope (v1)
 
-*Working title: **Chipsmith** (binary `chipsmith`). Veto freely; it only needs to
+*Working title: **Retro Music Lab** (binary `retromusiclab`). Veto freely; it only needs to
 not collide with the existing Python engine, also named `retro-music-maker`.*
 
 Scoped 2026-10-27 with Carlos. Decisions below are locked unless he says otherwise.
@@ -10,7 +10,7 @@ yaml ready, build pending disk space (`snap/snapcraft.yaml` bundles the FluidR3
 GM SoundFont and fonts; procedure in `docs/packaging.md`, licenses in
 `docs/licenses.md`). See README.md for what works today, `docs/manual.md` for
 the user manual and docs/mcp-tools.md for the agent API.
-2026-11-01: MIDI-in is built (ports, a virtual "Chipsmith in" port, channel 10 to drums, sustain, Start/Stop), with keypad / touch pads.
+2026-11-01: MIDI-in is built (ports, a virtual "Retro Music Lab in" port, channel 10 to drums, sustain, Start/Stop), with keypad / touch pads.
 
 2026-11-02, overnight roadmap run (waves A to E, `docs/plans/wave-*.md`): song
 building got tempo markers, echo, volume automation, per-section sound swaps,
@@ -79,7 +79,7 @@ instruments (short looped BRR-flavored samples) in a later preset pack.
 Cargo workspace, one binary, library crates:
 
 ```
-chipsmith/
+retromusiclab/
   crates/score      .score v2 model, parser, writer, MIDI import/export (no deps beyond midly)
   crates/chips      Synth trait + pokey, sid, apu2a03, gbapu cores; per-chip drum kits
   crates/sf2        rustysynth wrapper + GM bank, kit mapping
@@ -202,11 +202,11 @@ itself, which it probably is.
 ## 7. MCP server
 
 Transport: streamable HTTP, `http://127.0.0.1:7878/mcp`, bearer token printed in
-the app and written to `$XDG_RUNTIME_DIR/chipsmith/mcp.token`. Registered in
+the app and written to `$XDG_RUNTIME_DIR/retromusiclab/mcp.token`. Registered in
 Claude Code once:
 
 ```
-claude mcp add --transport http chipsmith http://127.0.0.1:7878/mcp
+claude mcp add --transport http retromusiclab http://127.0.0.1:7878/mcp
 ```
 
 Tools (all edits are undoable transactions, visible in the UI history):
@@ -224,8 +224,8 @@ Tools (all edits are undoable transactions, visible in the UI history):
 | `export.midi` / `file.save` / `file.open` | Files |
 | `ui.selection` | What the user has selected right now (track, bars, notes), so the agent works where they are looking |
 
-Resources: `chipsmith://song` (live text, subscribable so the agent sees user
-edits), `chipsmith://presets`, `chipsmith://keyboard-map`.
+Resources: `retromusiclab://song` (live text, subscribable so the agent sees user
+edits), `retromusiclab://presets`, `retromusiclab://keyboard-map`.
 
 Collaboration rules: agent edits land as a named undo step and flash the
 affected bars in the UI; if the user has unsaved edits in the same bars since
@@ -238,7 +238,7 @@ current text so the agent re-bases. No file watching in v1.
 generation, refine pass) is **not ported**. It keeps living in Python; the bridge
 is the `.score` file plus MCP: an agent can run `rmm.py homage ... -o x.score`,
 then `file.open` or `song.replace` it into the live app, listen, and edit.
-Chipsmith's own accompaniment generators (M3) are smaller, real-time, preset-
+Retro Music Lab's own accompaniment generators (M3) are smaller, real-time, preset-
 aware, and written in Rust. If the Python generators prove essential inside the
 app later, port the needed pieces then.
 

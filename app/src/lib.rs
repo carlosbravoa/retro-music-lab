@@ -1,4 +1,4 @@
-//! Chipsmith: retro music maker. SDL2 window, egui UI, audio callback into the
+//! Retro Music Lab: retro music maker. SDL2 window, egui UI, audio callback into the
 //! engine. See SCOPE.md for the milestones.
 //!
 //! This is a library so the desktop binary (`main.rs`) and the Android port
@@ -229,7 +229,7 @@ pub struct App {
     midi_rescan_at: Instant,
     /// The platform can do MIDI at all (false on an Android device without the feature).
     pub midi_available: bool,
-    /// Open MIDI inputs: the virtual "Chipsmith in" port and the chosen device(s).
+    /// Open MIDI inputs: the virtual "Retro Music Lab in" port and the chosen device(s).
     pub midi_in: Vec<midi::MidiIn>,
     /// Shared ring the inputs push into (None until [`App::init_midi_in`]).
     pub midi_in_sink: Option<std::sync::Arc<midi::MidiInSink>>,
@@ -245,7 +245,7 @@ pub struct App {
     pub midi_in_activity: Option<Instant>,
     /// MIDI channel 10 plays the drum track (Song tab checkbox).
     pub midi_ch10_drums: bool,
-    /// CHIPSMITH_MIDI_LOG is set: print every MIDI message to stderr.
+    /// RML_MIDI_LOG is set: print every MIDI message to stderr.
     pub midi_log: bool,
     /// Last event message; read it, but write it with [`App::set_status`].
     pub status_line: String,
@@ -267,7 +267,7 @@ pub struct App {
     /// File > Export > WAV audio running in the background.
     pub wav_job: Option<render::WavJob>,
     /// Time the piano roll took to build its shapes this frame
-    /// (`CHIPSMITH_FRAME_STATS=1`).
+    /// (`RML_FRAME_STATS=1`).
     pub roll_time: std::time::Duration,
     /// A running NSF export: its file and the worker's result.
     pub nsf_job: Option<(PathBuf, std::sync::mpsc::Receiver<Result<engine::nsf::NsfExport, String>>)>,
@@ -343,7 +343,7 @@ impl App {
             midi_virtual_err: None,
             midi_in_activity: None,
             midi_ch10_drums: true,
-            midi_log: std::env::var_os("CHIPSMITH_MIDI_LOG").is_some(),
+            midi_log: std::env::var_os("RML_MIDI_LOG").is_some(),
             status_line: if platform::touch_first() { "New or Demo to start, or open a .score/.mid. Tap the piano to play, ● records.".into() } else { "New or Demo to start, or open a .score/.mid. Space plays, Z-/ and Q-] play notes, Ctrl+R records.".into() },
             status_set_at: Instant::now(),
             sf2_name,
@@ -573,7 +573,7 @@ impl App {
 
     /// Create the MIDI input ring; `wake` is called (on midir's thread) after
     /// every message so an idle main loop wakes at once. On the desktop this
-    /// also opens the virtual "Chipsmith in" port (a failure is only shown in
+    /// also opens the virtual "Retro Music Lab in" port (a failure is only shown in
     /// the Song tab).
     pub fn init_midi_in(&mut self, wake: Box<dyn Fn() + Send + Sync>, open_virtual: bool) {
         let (sink, rx) = midi::MidiInSink::new(1024, wake);
@@ -807,7 +807,7 @@ impl App {
         let rate = self.handle.status.sample_rate.load(Ordering::Relaxed).max(8000);
         let (tx, rx) = std::sync::mpsc::channel();
         let wake = self.wake.clone();
-        let spawned = std::thread::Builder::new().name("chipsmith-sf2".into()).spawn(move || {
+        let spawned = std::thread::Builder::new().name("retromusiclab-sf2".into()).spawn(move || {
             let t0 = Instant::now();
             let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             let r = sf2::load_soundfont(&path).and_then(|sf| sf2::GmSynth::new(&sf, &path, rate)).map(|g| (Box::new(g), name)).map_err(|e| e.to_string());
@@ -2152,7 +2152,7 @@ fn parse_cli() -> Result<Cli> {
             "--midi-in" => cli.midi_in = Some(args.next().context("--midi-in needs a port name substring or all")?),
             "--demo" => cli.demo = Some(args.next().context("--demo needs a chip: nes|gameboy|c64|atari|gm")?),
             "-h" | "--help" => {
-                println!("chipsmith [song.score|song.mid] [--demo nes|gameboy|c64|atari|gm] [--play] [--check] [--save out.score] [--render out.wav [--seconds N]] [--nsf out.nsf] [--grid] [--pads] [--tutorial id] [--picker song|gm|chips|samples|presets] [--tab sound|assist|song|setup] [--no-mcp] [--midi-out name (every track to that MIDI device, this run only)] [--midi-in name|all] [--scale N] [--size WxH (UI points)] [--screenshot out.ppm [--frames N]]");
+                println!("retromusiclab [song.score|song.mid] [--demo nes|gameboy|c64|atari|gm] [--play] [--check] [--save out.score] [--render out.wav [--seconds N]] [--nsf out.nsf] [--grid] [--pads] [--tutorial id] [--picker song|gm|chips|samples|presets] [--tab sound|assist|song|setup] [--no-mcp] [--midi-out name (every track to that MIDI device, this run only)] [--midi-in name|all] [--scale N] [--size WxH (UI points)] [--screenshot out.ppm [--frames N]]");
                 std::process::exit(0);
             }
             other if !other.starts_with('-') => cli.path = Some(PathBuf::from(other)),
@@ -2266,7 +2266,7 @@ pub fn run() -> Result<()> {
         gl_attr.set_context_profile(GLProfile::Core);
     }
     gl_attr.set_double_buffer(true);
-    let mut builder = video.window("Chipsmith", cli.size.0, cli.size.1);
+    let mut builder = video.window("Retro Music Lab", cli.size.0, cli.size.1);
     builder.opengl().allow_highdpi();
     if platform::ANDROID {
         builder.fullscreen(); // immersive: no status / navigation bar
@@ -2277,7 +2277,7 @@ pub fn run() -> Result<()> {
     eprintln!("startup: window after {:.0} ms", boot.elapsed().as_secs_f64() * 1000.0);
     let _gl_ctx = window.gl_create_context().map_err(anyhow::Error::msg)?;
     // frame stats measure the UI's own cost: no waiting for the display
-    let vsync = if std::env::var_os("CHIPSMITH_FRAME_STATS").is_some() { SwapInterval::Immediate } else { SwapInterval::VSync };
+    let vsync = if std::env::var_os("RML_FRAME_STATS").is_some() { SwapInterval::Immediate } else { SwapInterval::VSync };
     let _ = window.subsystem().gl_set_swap_interval(vsync);
     // GLSL 150 on the desktop; the adaptive shaders also compile as GLSL ES 1.00
     // inside the GLES 3.0 context Android gives us.
@@ -2291,7 +2291,7 @@ pub fn run() -> Result<()> {
         sf2::find_soundfont()
     };
     if sf_path.is_none() {
-        eprintln!("no SoundFont found (set CHIPSMITH_SF2=/path/to/file.sf2)");
+        eprintln!("no SoundFont found (set RML_SF2=/path/to/file.sf2)");
     }
     // `_device` keeps the playback device (and the engine inside its callback) alive
     let (audio, _device, handle) = match open_audio(&sdl) {
@@ -2346,7 +2346,7 @@ pub fn run() -> Result<()> {
     app.midi_available = midi::available();
     app.midi_ports = midi::list_ports();
     if platform::ANDROID {
-        // logcat: shows the JNI path to ChipsmithMidi works before any device is plugged in
+        // logcat: shows the JNI path to RetroMusicLabMidi works before any device is plugged in
         eprintln!("MIDI: {}, {} input(s), {} output(s)", if app.midi_available { "available" } else { "not supported" }, midi::list_input_ports().len(), app.midi_ports.len());
     }
     // MIDI input wakes the idle loop like an MCP call does
@@ -2420,7 +2420,7 @@ pub fn run() -> Result<()> {
         let (tx_ui, rx_ui) = std::sync::mpsc::channel::<mcp::Call>();
         let wake = UiWaker::new(&sdl);
         std::thread::Builder::new()
-            .name("chipsmith-mcp-wake".into())
+            .name("retromusiclab-mcp-wake".into())
             .spawn(move || {
                 while let Ok(c) = rx.recv() {
                     if tx_ui.send(c).is_err() {
@@ -2442,15 +2442,15 @@ pub fn run() -> Result<()> {
         }
     }
     let mut frame_no: u32 = 0;
-    // CHIPSMITH_FPS_LOG=1 prints frames per second every 5 s (idle pacing
+    // RML_FPS_LOG=1 prints frames per second every 5 s (idle pacing
     // check); always on under Android, where it goes to logcat.
-    let fps_log = platform::ANDROID || std::env::var_os("CHIPSMITH_FPS_LOG").is_some();
+    let fps_log = platform::ANDROID || std::env::var_os("RML_FPS_LOG").is_some();
     let mut fps_t = Instant::now();
     let mut fps_n = 0u32;
     let mut text_active = false;
-    // CHIPSMITH_FRAME_STATS=1 prints the UI's CPU time per frame every second:
+    // RML_FRAME_STATS=1 prints the UI's CPU time per frame every second:
     // building the shapes (of which the piano roll), tessellating, painting
-    let mut stats = std::env::var_os("CHIPSMITH_FRAME_STATS").map(|_| FrameStats::default());
+    let mut stats = std::env::var_os("RML_FRAME_STATS").map(|_| FrameStats::default());
     // An event picked up while idling (see the end of the loop) is handled first.
     let mut pending: Vec<Event> = Vec::new();
 
@@ -2617,7 +2617,7 @@ pub fn run() -> Result<()> {
     Ok(())
 }
 
-/// UI frame timings for `CHIPSMITH_FRAME_STATS=1`: a line per second of
+/// UI frame timings for `RML_FRAME_STATS=1`: a line per second of
 /// averages per frame, and one for the whole run at exit.
 #[derive(Default)]
 struct FrameStats {

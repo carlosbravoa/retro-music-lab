@@ -1,8 +1,8 @@
-# Chipsmith chips, instruments and kits
+# Retro Music Lab chips, instruments and kits
 
-Everything here is read from the Chipsmith source (`crates/chips`,
+Everything here is read from the Retro Music Lab source (`crates/chips`,
 `crates/engine`). Parameter names are exactly what goes on an `## INSTRUMENT`
-line. `chipsmith --check` flags unknown keys and bad values.
+line. `retromusiclab --check` flags unknown keys and bad values.
 
 ## Chips at a glance
 
@@ -15,7 +15,7 @@ line. `chipsmith --check` flags unknown keys and bad values.
 | `sampler` (or just `sample=`) | 8 per unit | WAV playback | none | not hardware: your own WAV files, see Sampler |
 
 A song may use several chips and SoundFont tracks at once. By default it is
-not bound to the hardware: when one chip's voices are all busy, Chipsmith
+not bound to the hardware: when one chip's voices are all busy, Retro Music Lab
 starts another copy of that chip (up to 16), and drum hits ring out side by
 side. Put `strict: 1` in the header for hardware accuracy: one real chip per
 type (extra notes steal voices, the checker reports overflow as an error) and
@@ -173,7 +173,7 @@ Plays WAV files (PCM 8/16/24/32-bit or float, mono or stereo, any rate). No
 ## INSTRUMENT 8 "kit"  kit=sample Kick="kick.wav" Snare="snare.wav" HiHatC="hat.wav"
 ```
 
-Only reference files the user has. `chipsmith --check` warns about missing
+Only reference files the user has. `retromusiclab --check` warns about missing
 or unreadable files; those notes are silent. The app copies samples into
 `<song>.samples/` when it saves a song.
 

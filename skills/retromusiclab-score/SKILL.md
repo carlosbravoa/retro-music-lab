@@ -1,11 +1,11 @@
 ---
-name: chipsmith-score
-description: Write, edit and validate music for Chipsmith, the Linux chiptune/GM music maker, in its plain-text `.score` v2 format (NES, Game Boy, C64 SID, Atari POKEY and General MIDI instruments, sections, per-note chip effects). Use when the user asks for a song, theme, jingle, loop, bass line, drum part or arrangement for Chipsmith or for one of those chips, wants a `.score` file written or fixed, or wants an agent to edit the song open in the running app through its MCP server. Covers the format, chip constraints, the headless validator (`chipsmith --check`) and the MCP workflow.
+name: retromusiclab-score
+description: Write, edit and validate music for Retro Music Lab, the Linux chiptune/GM music maker, in its plain-text `.score` v2 format (NES, Game Boy, C64 SID, Atari POKEY and General MIDI instruments, sections, per-note chip effects). Use when the user asks for a song, theme, jingle, loop, bass line, drum part or arrangement for Retro Music Lab or for one of those chips, wants a `.score` file written or fixed, or wants an agent to edit the song open in the running app through its MCP server. Covers the format, chip constraints, the headless validator (`retromusiclab --check`) and the MCP workflow.
 ---
 
-# chipsmith-score — compose for Chipsmith
+# retromusiclab-score — compose for Retro Music Lab
 
-Chipsmith plays `.score` v2 files: one note per line, instruments defined in the
+Retro Music Lab plays `.score` v2 files: one note per line, instruments defined in the
 same file, four emulated chips plus a SoundFont. An agent can write a complete
 song as text, validate it without a window or audio, and hand it to the app or
 push it into the running app over MCP.
@@ -15,11 +15,11 @@ push it into the running app over MCP.
 - "Write an NES boss theme / a Game Boy title loop / a SID bass line."
 - "Add drums / a counter melody / a B section to this .score."
 - "Fix this score, it sounds wrong" (run the checker first).
-- Editing the song a user has open in Chipsmith (use the MCP tools).
+- Editing the song a user has open in Retro Music Lab (use the MCP tools).
 
 For plain MIDI ⇆ text conversion with no instruments, the `midi-score` skill is
 enough. For generating in the style of an existing MIDI corpus, `game-music`
-produces v1 scores that Chipsmith opens directly; add `## INSTRUMENT` blocks to
+produces v1 scores that Retro Music Lab opens directly; add `## INSTRUMENT` blocks to
 give them chip sounds.
 
 ## Workflow
@@ -34,12 +34,12 @@ give them chip sounds.
 3. **Write the song.** Header, instruments, `## SECTION`s, then one `## TRACK`
    per part. Keep it 8–32 bars; use sections with `repeat=` instead of pasting
    bars. Write notes in bar order.
-4. **Validate.** `scripts/chipsmith.sh --check song.score` (finds the binary;
+4. **Validate.** `scripts/retromusiclab.sh --check song.score` (finds the binary;
    see below). Fix every `error`, read every `warning`; `OK` or `OK with N
    warning(s)` means it will play. Exit code 1 on errors. A warning about an
    unknown block or attribute means the file is from a newer build (or has a
    typo): it is kept on save but does nothing here. Then, if useful,
-   `scripts/chipsmith.sh song.score --render out.wav --seconds 20` to listen
+   `scripts/retromusiclab.sh song.score --render out.wav --seconds 20` to listen
    or inspect the WAV.
 5. **Deliver.** Save the `.score` next to the user's files, or if the app is
    running push it with the MCP `song_replace` tool, then `song_check` and
@@ -47,19 +47,19 @@ give them chip sounds.
 
 ## Finding the binary
 
-`scripts/chipsmith.sh` tries, in order: `chipsmith` on PATH, the snap,
-`~/.cargo/bin/chipsmith`, then a `target/release` or `target/debug` build in
-`$CHIPSMITH_REPO` (default `~/extended/devel/retro-music-maker`). If none exists:
+`scripts/retromusiclab.sh` tries, in order: `retromusiclab` on PATH, the snap,
+`~/.cargo/bin/retromusiclab`, then a `target/release` or `target/debug` build in
+`$RML_REPO` (default `~/extended/devel/retro-music-maker`). If none exists:
 `cd <repo> && cargo install --path app --locked`.
 
 Headless flags, no window or audio device needed:
 
 ```
-chipsmith song.score --check                       # validate, exit 1 on errors
-chipsmith song.score --render out.wav --seconds 20 # offline render
-chipsmith song.score --nsf out.nsf                 # NES tracks as a looping NSF
-chipsmith --demo nes --save nes.score              # write a demo to study
-chipsmith song.mid --save song.score               # MIDI -> .score (GM tracks)
+retromusiclab song.score --check                   # validate, exit 1 on errors
+retromusiclab song.score --render out.wav --seconds 20 # offline render
+retromusiclab song.score --nsf out.nsf             # NES tracks as a looping NSF
+retromusiclab --demo nes --save nes.score          # write a demo to study
+retromusiclab song.mid --save song.score           # MIDI -> .score (GM tracks)
 ```
 
 ## Composition rules that matter on these chips
@@ -74,7 +74,7 @@ chipsmith song.mid --save song.score               # MIDI -> .score (GM tracks)
 - **Voice budget is optional.** A real NES has 2 pulse + 1 triangle + 1 noise
   (+ the DMC sample channel),
   a Game Boy 2 pulse + 1 wave + 1 noise, a C64 3 voices of any waveform, a
-  POKEY 4 channels (a 16-bit `pair=1` instrument takes 2). By default Chipsmith
+  POKEY 4 channels (a 16-bit `pair=1` instrument takes 2). By default Retro Music Lab
   adds another copy of the chip when a song needs more, and drums ring
   together; the checker only mentions it as info. Only when the user asks for
   hardware accuracy put `strict: 1` in the header: then one chip's limits
@@ -149,8 +149,8 @@ preset: nes
 
 ## Editing the open song over MCP
 
-When Chipsmith is running it serves MCP at `http://127.0.0.1:7878/mcp`
-(register once: `claude mcp add --transport http chipsmith http://127.0.0.1:7878/mcp`).
+When Retro Music Lab is running it serves MCP at `http://127.0.0.1:7878/mcp`
+(register once: `claude mcp add --transport http retromusiclab http://127.0.0.1:7878/mcp`).
 The tools are listed in `mcp.md`. Typical loop: `song_info` → `song_get` →
 `instrument_list` / `instrument_add` → `track_add` / `track_replace` /
 `notes_add` → `song_check` → `transport_loop` + `transport_play` → `file_save`.
@@ -164,14 +164,14 @@ note lines; use them for scaffolding, then refine by hand.
 
 | File | Content |
 |---|---|
-| `score-format-v2.md` | the format, verbatim from the Chipsmith repo (`docs/score-format-v2.md`) |
+| `score-format-v2.md` | the format, verbatim from the Retro Music Lab repo (`docs/score-format-v2.md`) |
 | `chips.md` | per-chip voices, instrument parameters, templates, kits, drum names, GM programs, assist style names |
 | `mcp.md` | MCP endpoint and tool table (`docs/mcp-tools.md`) |
-| `scripts/chipsmith.sh` | locates the binary and runs it |
-| `examples/demo-*.score` | one 8-bar demo per chip and one GM, generated by `chipsmith --demo <chip> --save` |
+| `scripts/retromusiclab.sh` | locates the binary and runs it |
+| `examples/demo-*.score` | one 8-bar demo per chip and one GM, generated by `retromusiclab --demo <chip> --save` |
 | `examples/song-building.score` | a 16-bar NES song built from one 4-bar idea with the playback settings: tempo change, echo, volume automation, a section sound swap and a transposed section |
 | `examples/midi-device.score` | four Game Boy bars written to sound right on a hardware GM synth too: an arpeggio chord sound with `gm=`, a noise track at pitches (the drum ladder), a noise snare with `gmkey=Snare`, a SoundFont pad with a volume swell and a pan lane |
 | `examples/dpcm-kit.score` | an 8-bar NES song with a DPCM kick and snare on the DMC channel (`kit=sample`, per-key `Snare_rate=`) under noise hats; the WAVs are not in the repo, so `--check` warns until you add `dpcm-kit.samples/kick.wav` and `snare.wav` |
 
-The repo copy lives at `skills/chipsmith-score/` in the Chipsmith repo;
+The repo copy lives at `skills/retromusiclab-score/` in the Retro Music Lab repo;
 `scripts/install-skill.sh` there copies it to `~/.claude/skills/`.

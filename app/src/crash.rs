@@ -18,7 +18,7 @@ pub fn install(slot: RecoverySlot, path: Option<PathBuf>) {
     std::panic::set_hook(Box::new(move |info| {
         if let Some(p) = &path {
             if write_recovery(&slot, p) {
-                eprintln!("chipsmith: the song was saved to {} before the crash", p.display());
+                eprintln!("retromusiclab: the song was saved to {} before the crash", p.display());
             }
         }
         prev(info);
@@ -47,7 +47,7 @@ mod tests {
 
     #[test]
     fn a_panic_in_a_thread_writes_the_latest_song() {
-        let dir = std::env::temp_dir().join(format!("chipsmith-crash-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("retromusiclab-crash-{}", std::process::id()));
         let path = dir.join("autosave.score");
         let _ = std::fs::remove_file(&path);
         let (eng, handle) = engine::create(48000, 256, None);
@@ -70,7 +70,7 @@ mod tests {
     #[test]
     fn nothing_is_written_without_unsaved_work() {
         let slot: RecoverySlot = Arc::new(Mutex::new(None));
-        let p = std::env::temp_dir().join(format!("chipsmith-crash-none-{}.score", std::process::id()));
+        let p = std::env::temp_dir().join(format!("retromusiclab-crash-none-{}.score", std::process::id()));
         assert!(!write_recovery(&slot, &p));
         assert!(!p.exists());
     }

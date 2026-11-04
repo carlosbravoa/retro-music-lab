@@ -1,4 +1,4 @@
-# Chipsmith
+# Retro Music Lab
 
 A retro music maker for Linux and Android tablets. Jam on the PC keyboard, a
 MIDI controller or on-screen pads, let the app snap your timing and keep you
@@ -7,7 +7,7 @@ Game Boy, C64 SID, Atari POKEY) mixed with General MIDI SoundFont
 instruments and your own WAV samples, and let a coding agent co-edit the
 open song over MCP.
 
-![Chipsmith with the NES demo](docs/img/main.png)
+![Retro Music Lab with the NES demo](docs/img/main.png)
 
 Songs are plain text (`.score` v2, see `docs/score-format-v2.md`) and export
 to MIDI, WAV and, for NES songs, NSF. **The manual, with every feature in
@@ -21,19 +21,19 @@ procedure, disk needs and checks in `docs/packaging.md`, licenses in
 `docs/licenses.md`):
 
 ```sh
-snapcraft pack --use-lxd       # builds chipsmith_<version>_amd64.snap (needs ~15 GB free)
-sudo snap install --dangerous chipsmith_*.snap
-sudo snap connect chipsmith:alsa             # hardware MIDI in and out
-sudo snap connect chipsmith:removable-media  # songs on USB drives
+snapcraft pack --use-lxd       # builds retro-music-lab_<version>_amd64.snap (needs ~15 GB free)
+sudo snap install --dangerous retro-music-lab_*.snap
+sudo snap connect retro-music-lab:alsa             # hardware MIDI in and out
+sudo snap connect retro-music-lab:removable-media  # songs on USB drives
 ```
 
 From source, with the SDL2 and OpenGL development libraries and a GM
-SoundFont (`$CHIPSMITH_SF2`, `assets/*.sf2` via `scripts/get-soundfont.sh`,
+SoundFont (`$RML_SF2`, `assets/*.sf2` via `scripts/get-soundfont.sh`,
 or `/usr/share/sounds/sf2/`):
 
 ```sh
 cargo build --release
-cargo install --path app --locked     # puts chipsmith in ~/.cargo/bin
+cargo install --path app --locked     # puts retromusiclab in ~/.cargo/bin
 ```
 
 The Android port lives next to this repo in `../chipsmith-android` (Gradle,
@@ -43,13 +43,13 @@ build and the touch gestures.
 ## Run
 
 ```sh
-chipsmith                              # the start page: new song, Start jamming, demos, tutorials
-chipsmith song.score --play            # or song.mid
-chipsmith --demo nes                   # a demo per chip: nes gameboy c64 atari gm
-chipsmith song.score --check           # validate (headless; exit 1 on errors)
-chipsmith song.score --render out.wav  # headless WAV render
-chipsmith song.score --nsf out.nsf     # the NES tracks as an NSF
-chipsmith --midi-out DOREMiDi          # every track and the keys to a hardware synth (this run)
+retromusiclab                          # the start page: new song, Start jamming, demos, tutorials
+retromusiclab song.score --play        # or song.mid
+retromusiclab --demo nes               # a demo per chip: nes gameboy c64 atari gm
+retromusiclab song.score --check       # validate (headless; exit 1 on errors)
+retromusiclab song.score --render out.wav  # headless WAV render
+retromusiclab song.score --nsf out.nsf # the NES tracks as an NSF
+retromusiclab --midi-out DOREMiDi      # every track and the keys to a hardware synth (this run)
 ```
 
 Where sound goes is an app setting: the Setup tab's Output picks the
@@ -59,7 +59,7 @@ up by delaying the device one audio buffer. The roll's Vol and Pan lanes
 automate a track's volume and pan.
 
 F1 in the app lists every shortcut; Help > Tutorials has five short guided
-tours. For coding agents: `skills/chipsmith-score/` (a Claude Code skill)
+tours. For coding agents: `skills/retromusiclab-score/` (a Claude Code skill)
 and `docs/mcp-tools.md`.
 
 ## Develop

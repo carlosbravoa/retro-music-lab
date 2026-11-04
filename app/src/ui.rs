@@ -69,7 +69,7 @@ pub struct UiState {
 
 #[cfg(not(target_os = "android"))]
 fn song_filter() -> rfd::FileDialog {
-    rfd::FileDialog::new().add_filter("Chipsmith song / MIDI", &["score", "mid", "midi"]).add_filter("All files", &["*"])
+    rfd::FileDialog::new().add_filter("Retro Music Lab song / MIDI", &["score", "mid", "midi"]).add_filter("All files", &["*"])
 }
 
 /// Whether the transport bar takes two rows: always on touch screens, and
@@ -207,7 +207,7 @@ impl App {
     pub fn save_as_dialog(&mut self) {
         #[cfg(not(target_os = "android"))]
         {
-            let mut d = rfd::FileDialog::new().add_filter("Chipsmith song", &["score"]).set_file_name(self.doc.path.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "song.score".into()));
+            let mut d = rfd::FileDialog::new().add_filter("Retro Music Lab song", &["score"]).set_file_name(self.doc.path.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "song.score".into()));
             if let Some(p) = self.doc.path.as_ref().and_then(|p| p.parent()) {
                 d = d.set_directory(p);
             }
@@ -664,7 +664,7 @@ impl App {
                         self.uist.show_help = !self.uist.show_help;
                         ui.close();
                     }
-                    if ui.button("About Chipsmith").clicked() {
+                    if ui.button("About Retro Music Lab").clicked() {
                         self.uist.about = true;
                         ui.close();
                     }
@@ -1007,7 +1007,7 @@ impl App {
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
         ui.add_space(top);
         ui.vertical_centered(|ui| {
-            ui.label(RichText::new("Chipsmith").size(34.0).strong());
+            ui.label(RichText::new("Retro Music Lab").size(34.0).strong());
             ui.add_space(2.0);
             ui.label(RichText::new("Retro music, made easy.").size(15.0).color(TEXT_DIM));
             ui.add_space(22.0);
@@ -1107,7 +1107,7 @@ impl App {
             }
 
             ui.add_space(28.0);
-            let hint = if crate::platform::touch_first() { "Tap the piano at the bottom to play (several fingers for chords; swipe with two fingers or tap ◀ ▶ for other octaves), ▶ plays, ● records. Songs live in Android/data/com.cbravo.chipsmith/files." } else { "Play with the computer keyboard (Z–M and Q–P rows), Space plays, Ctrl+R records, F1 lists every shortcut." };
+            let hint = if crate::platform::touch_first() { "Tap the piano at the bottom to play (several fingers for chords; swipe with two fingers or tap ◀ ▶ for other octaves), ▶ plays, ● records. Songs live in Android/data/com.cbravo.retromusiclab/files." } else { "Play with the computer keyboard (Z–M and Q–P rows), Space plays, Ctrl+R records, F1 lists every shortcut." };
             ui.label(RichText::new(hint).small().color(TEXT_DIM));
             ui.add_space(16.0);
         });
@@ -1314,7 +1314,7 @@ impl App {
                 if let Some(v) = want.filter(|v| *v != opensles) {
                     self.settings.audio_opensles = v;
                     self.settings.save();
-                    self.set_status("Audio engine changes when Chipsmith starts next");
+                    self.set_status("Audio engine changes when Retro Music Lab starts next");
                 }
             });
             let chosen = if self.settings.audio_opensles { "openslES" } else { "AAudio" };
@@ -1387,7 +1387,7 @@ impl App {
             ui.label(RichText::new("server not running (started with --no-mcp)").small().color(TEXT_DIM));
         } else {
             ui.label(RichText::new(&self.uist.mcp_url).monospace().small());
-            ui.label(RichText::new("claude mcp add --transport http chipsmith <url>").small().color(TEXT_DIM));
+            ui.label(RichText::new("claude mcp add --transport http retromusiclab <url>").small().color(TEXT_DIM));
         }
     }
 
@@ -1604,7 +1604,7 @@ impl App {
                             ("File > Export > NSF", "the NES tracks as an NSF for NES players and the console (hardware accurate; GM and other chips are left out and the status bar says so)"),
                             ("Pads: Samples bank", "the song's sample sounds, one per pad; a pad's menu also has Sample and Note…"),
                             ("Setup tab > Output", "where sound goes: the speakers or a MIDI device (every track, the keys and pads, each track on its own channel); \"also play on the speakers\" for both; → MIDI in the status bar while a device plays"),
-                            ("Setup tab > Input", "MIDI in port (or all); virtual port \"Chipsmith in\"; channel 10 plays the drum track; pitch bend range"),
+                            ("Setup tab > Input", "MIDI in port (or all); virtual port \"Retro Music Lab in\"; channel 10 plays the drum track; pitch bend range"),
                             ("View > Wheels", "pitch bend ribbon (springs back) and mod wheel (vibrato) left of the piano; a MIDI keyboard's bend, mod wheel, aftertouch, CC 7 / CC 11 and program change work too"),
                             ("PageUp / PageDown", "octave up / down"),
                             ("F2 / F3", "key velocity down / up"),
@@ -1659,7 +1659,7 @@ impl App {
         if self.uist.about {
             let mut open = true;
             egui::Window::new("About").open(&mut open).collapsible(false).resizable(false).show(ctx, |ui| {
-                ui.heading("Chipsmith");
+                ui.heading("Retro Music Lab");
                 ui.label("Retro music maker: NES, Game Boy, C64 SID and Atari POKEY chips, SoundFont instruments, smart assist, MCP for coding agents.");
                 ui.label(RichText::new(format!("version {}", env!("CARGO_PKG_VERSION"))).small().color(TEXT_DIM));
                 ui.hyperlink("https://github.com/carlosbravoa/chipsmith");

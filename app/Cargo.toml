@@ -1,17 +1,17 @@
 [package]
-name = "chipsmith"
+name = "retromusiclab"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 description = "Retro music maker: chip synths, SoundFont, smart assist, MCP"
-default-run = "chipsmith"
+default-run = "retromusiclab"
 
 [lib]
-name = "chipsmith"
+name = "retromusiclab"
 path = "src/lib.rs"
 
 [[bin]]
-name = "chipsmith"
+name = "retromusiclab"
 path = "src/main.rs"
 
 [dependencies]

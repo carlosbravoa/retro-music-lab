@@ -236,7 +236,7 @@ fn play_writes_every_frame_in_order_and_loops() {
     let mut f = frames(40, 7);
     f.extend(std::iter::repeat_n(Vec::new(), 300)); // a long silence: two wait commands
     f.push(vec![(0x15, 0x0f)]);
-    let nsf = nsf::build("t", "Chipsmith", &f, &[]).unwrap();
+    let nsf = nsf::build("t", "Retro Music Lab", &f, &[]).unwrap();
     assert!(!nsf.bankswitched);
     let (_, got) = run(&nsf.bytes, f.len() * 2 + 5);
     for (i, want) in f.iter().chain(f.iter()).enumerate() {
@@ -248,7 +248,7 @@ fn play_writes_every_frame_in_order_and_loops() {
 #[test]
 fn a_long_stream_is_bankswitched_and_still_plays_in_order() {
     let f = frames(6000, 99);
-    let nsf = nsf::build("long", "Chipsmith", &f, &[]).unwrap();
+    let nsf = nsf::build("long", "Retro Music Lab", &f, &[]).unwrap();
     assert!(nsf.bankswitched, "{} bytes of stream", nsf.stream_len);
     assert!(nsf.stream_len > 32 * 1024);
     let (_, got) = run(&nsf.bytes, f.len() + 10);
@@ -265,7 +265,7 @@ fn dpcm_samples_sit_at_c000_beside_the_stream() {
     let lay = nsf::place_samples(&[&s1, &s2]);
     let (a2, l2) = lay.regs[1].unwrap();
     let f = vec![vec![(0x15, 0x0f)], vec![(0x12, a2), (0x13, l2), (0x15, 0x1f)]];
-    let nsf = nsf::build("dmc", "Chipsmith", &f, &lay.blob).unwrap();
+    let nsf = nsf::build("dmc", "Retro Music Lab", &f, &lay.blob).unwrap();
     assert!(!nsf.bankswitched);
     let (m, got) = run(&nsf.bytes, 2);
     assert_eq!(got, f);
@@ -277,7 +277,7 @@ fn dpcm_samples_sit_at_c000_beside_the_stream() {
     // bankswitched with samples: they stay mapped at $C000
     let mut long = frames(6000, 5);
     long.extend(f.iter().cloned());
-    let nsf = nsf::build("dmc", "Chipsmith", &long, &lay.blob).unwrap();
+    let nsf = nsf::build("dmc", "Retro Music Lab", &long, &lay.blob).unwrap();
     assert!(nsf.bankswitched);
     let (m, got) = run(&nsf.bytes, long.len());
     assert_eq!(got, long);

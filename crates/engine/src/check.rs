@@ -1,5 +1,5 @@
 //! Static checks on a song: things the parser accepts but that will not sound
-//! the way the author expects. Used by `chipsmith --check` and the `song_check`
+//! the way the author expects. Used by `retromusiclab --check` and the `song_check`
 //! MCP tool so an agent writing `.score` files gets a fast feedback loop
 //! without rendering audio.
 

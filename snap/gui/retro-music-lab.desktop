@@ -1,8 +1,8 @@
 [Desktop Entry]
-Name=Chipsmith
+Name=Retro Music Lab
 Comment=Retro music maker: NES, Game Boy, C64 SID and Atari POKEY chips, SoundFont, smart assist, MCP
-Exec=chipsmith %f
-Icon=${SNAP}/meta/gui/chipsmith.png
+Exec=retro-music-lab %f
+Icon=${SNAP}/meta/gui/retro-music-lab.png
 Terminal=false
 Type=Application
 Categories=AudioVideo;Audio;Music;

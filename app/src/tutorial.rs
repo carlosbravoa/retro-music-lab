@@ -264,7 +264,7 @@ pub fn tutorials() -> Vec<Tutorial> {
                 },
                 Step {
                     title: "Check the harmony",
-                    text: "Under Harmony click Detect key. Chipsmith names the key, labels the chord of every bar above the roll and outlines notes that are outside the key. Snap strong beats moves notes on beats 1 and 3 of the selected track onto chord tones.",
+                    text: "Under Harmony click Detect key. Retro Music Lab names the key, labels the chord of every bar above the roll and outlines notes that are outside the key. Snap strong beats moves notes on beats 1 and 3 of the selected track onto chord tones.",
                     prepare: nop,
                     done: |a| a.assist.harmony.is_some(),
                 },

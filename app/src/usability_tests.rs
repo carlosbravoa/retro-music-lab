@@ -245,7 +245,7 @@ fn nsf_export_writes_the_file_and_names_what_was_left_out() {
         piano.notes.push(Note::new(0, q, 60, 100));
         s.tracks.push(piano);
     });
-    let path = std::env::temp_dir().join(format!("chipsmith-nsf-ui-{}.nsf", std::process::id()));
+    let path = std::env::temp_dir().join(format!("retromusiclab-nsf-ui-{}.nsf", std::process::id()));
     app.export_nsf_to(path.clone());
     let ctx = egui::Context::default();
     let t0 = std::time::Instant::now();
@@ -280,7 +280,7 @@ fn repeats_map_the_playhead_recording_and_midi_export_to_written_bars() {
     let (_, n) = app.take.last().unwrap().clone();
     assert_eq!((n.start, n.dur), (2 * q, q));
     // the MIDI export plays the repeat: two extra bars
-    let path = std::env::temp_dir().join(format!("chipsmith-repeat-{}.mid", std::process::id()));
+    let path = std::env::temp_dir().join(format!("retromusiclab-repeat-{}.mid", std::process::id()));
     app.export_midi_to(path.clone());
     let back = score::midi::import_midi(&std::fs::read(&path).unwrap()).unwrap();
     let _ = std::fs::remove_file(&path);

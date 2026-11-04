@@ -1,12 +1,12 @@
-//! User library: instrument presets (`~/.config/chipsmith/instruments/*.inst`)
-//! and song templates (`~/.config/chipsmith/templates/*.score`).
+//! User library: instrument presets (`~/.config/retromusiclab/instruments/*.inst`)
+//! and song templates (`~/.config/retromusiclab/templates/*.score`).
 
 use anyhow::{Context, Result};
 use score::{Instrument, Song};
 use std::path::PathBuf;
 
 fn base() -> Option<PathBuf> {
-    std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config"))).map(|p| p.join("chipsmith"))
+    std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config"))).map(|p| p.join("retromusiclab"))
 }
 
 pub fn autosave_path() -> Option<PathBuf> {

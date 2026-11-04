@@ -336,13 +336,13 @@ mod tests {
     #[test]
     fn missing_file_is_an_error_not_a_panic() {
         let mut bank = SampleBank::new();
-        let e = bank.get(Path::new("/nonexistent/chipsmith/kick.wav")).unwrap_err();
+        let e = bank.get(Path::new("/nonexistent/retromusiclab/kick.wav")).unwrap_err();
         assert!(e.contains("cannot read"), "{e}");
     }
 
     #[test]
     fn probe_reads_only_the_header() {
-        let dir = std::env::temp_dir().join(format!("chipsmith-probe-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("retromusiclab-probe-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let ok = dir.join("ok.wav");
         std::fs::write(&ok, wav(1, 1, 8000, 16, &[0; 20000])).unwrap();

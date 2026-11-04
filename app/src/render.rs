@@ -1,5 +1,5 @@
 //! Offline rendering: the same engine, driven without an audio device. Used by
-//! `chipsmith --render out.wav song.score`, the MCP `export_wav` tool and
+//! `retromusiclab --render out.wav song.score`, the MCP `export_wav` tool and
 //! File > Export > WAV audio (on a worker thread, see [`WavJob`]).
 
 use anyhow::{Context, Result};
@@ -20,7 +20,7 @@ pub fn render_song(song: &Song, seconds: Option<f64>, score: Option<&Path>) -> R
 
 /// Like [`render_song`], storing progress in permille into `progress`.
 pub fn render_song_with(song: &Song, seconds: Option<f64>, progress: Option<&AtomicU32>, score: Option<&Path>) -> Result<Vec<f32>> {
-    let sf_path = sf2::find_soundfont().context("no SoundFont found (set CHIPSMITH_SF2)")?;
+    let sf_path = sf2::find_soundfont().context("no SoundFont found (set RML_SF2)")?;
     let sf = sf2::load_soundfont(&sf_path)?;
     let gm = sf2::GmSynth::new(&sf, &sf_path, SAMPLE_RATE)?;
     let (mut eng, mut handle) = engine::create(SAMPLE_RATE, 512, Some(gm));
@@ -156,7 +156,7 @@ mod tests {
         }
         let mut song = engine::presets::new_song("nes");
         song.tracks[0].notes.push(score::Note::new(0, score::PPQ as score::Tick, 69, 100));
-        let path = std::env::temp_dir().join(format!("chipsmith-wavjob-{}.wav", std::process::id()));
+        let path = std::env::temp_dir().join(format!("retromusiclab-wavjob-{}.wav", std::process::id()));
         let job = WavJob::start(song, path.clone(), None);
         let t0 = std::time::Instant::now();
         let res = loop {

@@ -19,15 +19,15 @@ step "release build"
 cargo build --release
 
 step "example scores"
-for f in skills/chipsmith-score/examples/*.score; do
-  out=$(./target/release/chipsmith "$f" --check) || { echo "$out"; echo "FAILED: $f"; exit 1; }
+for f in skills/retromusiclab-score/examples/*.score; do
+  out=$(./target/release/retromusiclab "$f" --check) || { echo "$out"; echo "FAILED: $f"; exit 1; }
   echo "$f: $(echo "$out" | tail -n 1)"
 done
 
 step "android (lib check, no NDK needed)"
 if rustup target list --installed 2>/dev/null | grep -qx aarch64-linux-android; then
-  cargo check -p chipsmith --lib --target aarch64-linux-android
-  cargo clippy -p chipsmith --lib --target aarch64-linux-android -- -D warnings
+  cargo check -p retromusiclab --lib --target aarch64-linux-android
+  cargo clippy -p retromusiclab --lib --target aarch64-linux-android -- -D warnings
 else
   echo "skipped: rustup target add aarch64-linux-android"
 fi

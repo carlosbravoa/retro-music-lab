@@ -309,7 +309,7 @@ impl App {
                 let out = match path {
                     Some(p) => PathBuf::from(p),
                     None => {
-                        let dir = std::env::var("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_else(|_| std::env::temp_dir()).join("chipsmith");
+                        let dir = std::env::var("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_else(|_| std::env::temp_dir()).join("retromusiclab");
                         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
                         dir.join("preview.wav")
                     }

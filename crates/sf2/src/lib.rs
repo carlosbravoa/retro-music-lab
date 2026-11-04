@@ -6,10 +6,10 @@ use rustysynth::{SoundFont, Synthesizer, SynthesizerSettings};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-/// Candidate SoundFont locations, first match wins. `CHIPSMITH_SF2` overrides.
+/// Candidate SoundFont locations, first match wins. `RML_SF2` overrides.
 pub fn candidate_paths() -> Vec<PathBuf> {
     let mut v = Vec::new();
-    if let Ok(p) = std::env::var("CHIPSMITH_SF2") {
+    if let Ok(p) = std::env::var("RML_SF2") {
         v.push(PathBuf::from(p));
     }
     for dir in ["assets", "../assets"] {

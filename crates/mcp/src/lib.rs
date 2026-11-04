@@ -1,10 +1,10 @@
-//! MCP server for Chipsmith. The server runs on its own thread (tokio) and
+//! MCP server for Retro Music Lab. The server runs on its own thread (tokio) and
 //! talks to the UI thread through a channel of [`Call`]s: every tool
 //! invocation becomes one [`Request`], the app answers with JSON.
 //!
-//! Transport: streamable HTTP on 127.0.0.1:7878/mcp (set with `CHIPSMITH_MCP_PORT`).
+//! Transport: streamable HTTP on 127.0.0.1:7878/mcp (set with `RML_MCP_PORT`).
 //! Register in Claude Code once:
-//! `claude mcp add --transport http chipsmith http://127.0.0.1:7878/mcp`
+//! `claude mcp add --transport http retromusiclab http://127.0.0.1:7878/mcp`
 
 use serde::{Deserialize, Serialize};
 use std::sync::mpsc;

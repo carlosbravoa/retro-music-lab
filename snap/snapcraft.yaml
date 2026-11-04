@@ -1,9 +1,9 @@
-name: chipsmith
+name: retro-music-lab
 base: core24
-adopt-info: chipsmith
+adopt-info: retro-music-lab
 summary: Retro music maker with real chip sound (NES, Game Boy, C64, Atari)
 description: |
-  Chipsmith lets you make retro game music on a PC keyboard: play over a loop,
+  Retro Music Lab lets you make retro game music on a PC keyboard: play over a loop,
   let it snap your timing and keep you in key, fill in drums and accompaniment,
   and arrange sections. Instruments are clean-room emulations of the NES 2A03,
   Game Boy APU, C64 SID and Atari POKEY chips plus General MIDI SoundFont
@@ -17,8 +17,8 @@ platforms:
   amd64:
 
 apps:
-  chipsmith:
-    command: bin/chipsmith
+  retro-music-lab:
+    command: bin/retromusiclab
     # gnome adds desktop, desktop-legacy, gsettings, opengl, wayland, x11 and
     # the portals rfd's file dialogs use; alsa (MIDI through the ALSA
     # sequencer) and removable-media need a manual `snap connect`;
@@ -30,7 +30,7 @@ apps:
       SDL_VIDEODRIVER: x11,wayland
 
 parts:
-  chipsmith:
+  retro-music-lab:
     plugin: rust
     source: .
     rust-path: [app]
@@ -53,7 +53,7 @@ parts:
       craftctl set version="$(grep -m1 '^version = ' Cargo.toml | cut -d'"' -f2)"
     override-build: |
       craftctl default
-      install -Dm644 docs/licenses.md "$CRAFT_PART_INSTALL/usr/share/doc/chipsmith/licenses.md"
+      install -Dm644 docs/licenses.md "$CRAFT_PART_INSTALL/usr/share/doc/retromusiclab/licenses.md"
     prime:
       # keep usr/share/doc/*/copyright: the SoundFont's MIT notice and the
       # font licences must ship with the snap

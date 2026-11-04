@@ -32,7 +32,7 @@ fn corpus_roundtrips() {
 /// through text, and the MIDI export carries at least every written note.
 #[test]
 fn skill_examples_roundtrip() {
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/chipsmith-score/examples");
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/retromusiclab-score/examples");
     let mut n = 0;
     for p in std::fs::read_dir(dir).unwrap().flatten().map(|e| e.path()).filter(|p| p.extension().map(|e| e == "score").unwrap_or(false)) {
         let song = load_path(&p).unwrap_or_else(|e| panic!("{}: {e}", p.display()));

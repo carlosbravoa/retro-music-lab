@@ -1,20 +1,20 @@
 # Licenses
 
-Chipsmith itself is MIT licensed (`license = "MIT"` in `Cargo.toml`). The
+Retro Music Lab itself is MIT licensed (`license = "MIT"` in `Cargo.toml`). The
 Rust crates it links are listed in `Cargo.lock`; their licenses are the ones
 each crate declares on crates.io.
 
 The snap (`snap/snapcraft.yaml`) also bundles third-party data from Ubuntu
 24.04 packages. Each package's full Debian copyright file ships inside the
 snap at `$SNAP/usr/share/doc/<package>/copyright`, and this file at
-`$SNAP/usr/share/doc/chipsmith/licenses.md`. The source tree bundles no
+`$SNAP/usr/share/doc/retromusiclab/licenses.md`. The source tree bundles no
 fonts and no SoundFont; `scripts/get-soundfont.sh` downloads one into
 `assets/` (git-ignored) for development.
 
 ## FluidR3 GM SoundFont (`fluid-soundfont-gm`)
 
 File: `$SNAP/usr/share/sounds/sf2/FluidR3_GM.sf2`. Used for every General
-MIDI track when no other SoundFont is set (`$CHIPSMITH_SF2` overrides it).
+MIDI track when no other SoundFont is set (`$RML_SF2` overrides it).
 
     Copyright (c) 2000-2002, 2008 Frank Wen
     Copyright (c) 2008 Toby Smithe
@@ -67,5 +67,5 @@ ship next to the others. GTK, Mesa, PulseAudio and the rest of the desktop
 stack come from the `gnome-46-2404` content snap through the `gnome`
 extension, not from this snap.
 
-The app icon (`snap/gui/chipsmith.png`) is original artwork for this
+The app icon (`snap/gui/retro-music-lab.png`) is original artwork for this
 project: a generic chip outline with piano-roll notes, no third-party marks.

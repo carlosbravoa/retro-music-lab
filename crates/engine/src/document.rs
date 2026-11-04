@@ -412,7 +412,7 @@ pub(crate) mod tests {
     }
 
     fn scratch(name: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("chipsmith-doc-{name}-{}", std::process::id()));
+        let d = std::env::temp_dir().join(format!("retromusiclab-doc-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d

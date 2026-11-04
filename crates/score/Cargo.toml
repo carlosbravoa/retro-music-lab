@@ -3,7 +3,7 @@ name = "score"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Chipsmith .score v2 model, text parser/writer and MIDI import/export"
+description = "Retro Music Lab .score v2 model, text parser/writer and MIDI import/export"
 
 [dependencies]
 midly = { workspace = true }

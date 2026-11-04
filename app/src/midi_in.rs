@@ -24,7 +24,7 @@ pub enum MidiEvent {
 }
 
 impl MidiEvent {
-    /// Short name for the CHIPSMITH_MIDI_LOG output.
+    /// Short name for the RML_MIDI_LOG output.
     pub fn kind(&self) -> &'static str {
         match self {
             MidiEvent::NoteOn { .. } => "note-on",

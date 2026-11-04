@@ -1,6 +1,6 @@
 //! Streamable-HTTP MCP server built on `rmcp` + `axum`.
 //!
-//! [`start`] reads `CHIPSMITH_MCP_PORT` / `CHIPSMITH_MCP_TOKEN`, binds
+//! [`start`] reads `RML_MCP_PORT` / `RML_MCP_TOKEN`, binds
 //! `127.0.0.1:<port>`, and runs the server on a dedicated std thread that owns
 //! its own tokio runtime, so the caller (the UI thread) never blocks.
 
@@ -19,26 +19,26 @@ use rmcp::transport::streamable_http_server::{
     session::local::LocalSessionManager, StreamableHttpServerConfig, StreamableHttpService,
 };
 
-use crate::tools::ChipsmithServer;
+use crate::tools::RetroMusicLabServer;
 use crate::{Bridge, ServerInfo};
 
-/// Default TCP port (`CHIPSMITH_MCP_PORT` overrides it).
+/// Default TCP port (`RML_MCP_PORT` overrides it).
 pub const DEFAULT_PORT: u16 = 7878;
 /// HTTP path the MCP endpoint lives at.
 pub const MCP_PATH: &str = "/mcp";
 
 /// Start the server using the environment for configuration:
-/// `CHIPSMITH_MCP_PORT` (default 7878) and `CHIPSMITH_MCP_TOKEN` (optional
+/// `RML_MCP_PORT` (default 7878) and `RML_MCP_TOKEN` (optional
 /// bearer token; when unset the server is open to localhost).
 pub fn start(bridge: Bridge) -> anyhow::Result<ServerInfo> {
-    let port = match std::env::var("CHIPSMITH_MCP_PORT") {
+    let port = match std::env::var("RML_MCP_PORT") {
         Ok(s) => s
             .trim()
             .parse::<u16>()
-            .map_err(|e| anyhow::anyhow!("CHIPSMITH_MCP_PORT={s:?} is not a port number: {e}"))?,
+            .map_err(|e| anyhow::anyhow!("RML_MCP_PORT={s:?} is not a port number: {e}"))?,
         Err(_) => DEFAULT_PORT,
     };
-    let token = std::env::var("CHIPSMITH_MCP_TOKEN")
+    let token = std::env::var("RML_MCP_TOKEN")
         .ok()
         .map(|t| t.trim().to_string())
         .filter(|t| !t.is_empty());
@@ -58,23 +58,23 @@ pub fn start_with(bridge: Bridge, port: u16, token: Option<String>) -> anyhow::R
 
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
-        .thread_name("chipsmith-mcp-blocking")
+        .thread_name("retromusiclab-mcp-blocking")
         .build()?;
 
     std::thread::Builder::new()
-        .name("chipsmith-mcp".into())
+        .name("retromusiclab-mcp".into())
         .spawn(move || {
             runtime.block_on(async move {
                 let listener = match tokio::net::TcpListener::from_std(listener) {
                     Ok(l) => l,
                     Err(e) => {
-                        eprintln!("chipsmith-mcp: listener error: {e}");
+                        eprintln!("retromusiclab-mcp: listener error: {e}");
                         return;
                     }
                 };
                 let router = build_router(bridge, token);
                 if let Err(e) = axum::serve(listener, router).await {
-                    eprintln!("chipsmith-mcp: server stopped: {e}");
+                    eprintln!("retromusiclab-mcp: server stopped: {e}");
                 }
             });
         })?;
@@ -85,9 +85,9 @@ pub fn start_with(bridge: Bridge, port: u16, token: Option<String>) -> anyhow::R
 /// The axum router: `/mcp` served by rmcp's streamable-HTTP tower service,
 /// wrapped in the bearer-token check when a token is configured.
 fn build_router(bridge: Bridge, token: Option<String>) -> Router {
-    let service: StreamableHttpService<ChipsmithServer, LocalSessionManager> =
+    let service: StreamableHttpService<RetroMusicLabServer, LocalSessionManager> =
         StreamableHttpService::new(
-            move || Ok(ChipsmithServer::new(bridge.clone())),
+            move || Ok(RetroMusicLabServer::new(bridge.clone())),
             Default::default(),
             StreamableHttpServerConfig::default(),
         );
@@ -120,8 +120,8 @@ async fn require_bearer(
     } else {
         (
             StatusCode::UNAUTHORIZED,
-            [(header::WWW_AUTHENTICATE, "Bearer realm=\"chipsmith\"")],
-            "unauthorized: set Authorization: Bearer <CHIPSMITH_MCP_TOKEN>",
+            [(header::WWW_AUTHENTICATE, "Bearer realm=\"retromusiclab\"")],
+            "unauthorized: set Authorization: Bearer <RML_MCP_TOKEN>",
         )
             .into_response()
     }

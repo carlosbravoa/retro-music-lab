@@ -150,7 +150,7 @@ pub fn instrument_editor(ui: &mut egui::Ui, app: &mut App, id: u32) {
         if ui.button("▶ Audition").on_hover_text("Play C4 on this track").clicked() {
             app.audition(track, if inst.get("kit").is_some() { 36 } else { 60 });
         }
-        if ui.button("Save preset").on_hover_text("Store in your library (~/.config/chipsmith/instruments)").clicked() {
+        if ui.button("Save preset").on_hover_text("Store in your library (~/.config/retromusiclab/instruments)").clicked() {
             let name = if app.editor.preset_name.trim().is_empty() { inst.name.clone() } else { app.editor.preset_name.trim().to_string() };
             match crate::library::save_preset(&name, &inst.params) {
                 Ok(p) => {
