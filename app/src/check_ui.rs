@@ -92,9 +92,14 @@ pub fn check_panel(ui: &mut egui::Ui, app: &mut App) {
     let report = app.check_report().clone();
     let touch = crate::platform::touch_first();
     let mut go: Option<Finding> = None;
+    // where each row ends below the top of the list, so a capped panel can
+    // stop at a whole row
+    let mut row_ends: Vec<f32> = Vec::with_capacity(report.findings.len() + 2);
     let out = egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+        let top = ui.cursor().top();
         if report.findings.is_empty() {
-            ui.label(RichText::new("✓ Nothing to report: the song plays as written.").color(theme::OK));
+            let r = ui.label(RichText::new("✓ Nothing to report: the song plays as written.").color(theme::OK));
+            row_ends.push(r.rect.bottom() - top);
         }
         let mut sorted: Vec<&Finding> = report.findings.iter().collect();
         sorted.sort_by_key(|f| match f.level {
@@ -103,7 +108,7 @@ pub fn check_panel(ui: &mut egui::Ui, app: &mut App) {
             Level::Info => 2,
         });
         for f in sorted {
-            ui.horizontal(|ui| {
+            let row = ui.horizontal(|ui| {
                 let (mark, c) = level_mark(&f.level);
                 ui.label(RichText::new(mark).color(c).strong());
                 let jumps = f.track.is_some() || f.tick.is_some() || f.instrument.is_some();
@@ -112,19 +117,91 @@ pub fn check_panel(ui: &mut egui::Ui, app: &mut App) {
                 }
                 ui.add(egui::Label::new(RichText::new(&f.text).color(if f.level == Level::Info { TEXT_DIM } else { theme::TEXT })).wrap());
             });
+            row_ends.push(row.response.rect.bottom() - top);
         }
-        ui.label(RichText::new(&report.summary).small().color(TEXT_DIM));
+        let r = ui.label(RichText::new(&report.summary).small().color(TEXT_DIM));
+        row_ends.push(r.rect.bottom() - top);
     });
-    // the panel sizes to the list next frame (up to its maximum)
-    app.uist.check_content_h = Some(out.content_size.y + 2.0);
+    // the panel's body: the whole list, or at the cap as many whole rows as
+    // fit (the last one never half visible), measured at this frame's width
+    let body = fit_rows(out.content_size.y + 2.0, &row_ends);
+    let used = app.uist.check_content_h.map(|h| h.clamp(MIN_HEIGHT, HEIGHT));
+    app.uist.check_content_h = Some(body);
+    if used.is_none_or(|u| (u - body).abs() > 0.5) {
+        // the panel was sized from the last frame's list (another width, other
+        // findings): lay this frame out again at the right height rather than
+        // showing it cut until the next repaint
+        ui.ctx().request_discard("check panel height");
+    }
     if let Some(f) = go {
         app.goto_finding(&f);
     }
 }
 
+/// Body height for a list `content` tall whose rows end at `row_ends`
+/// (from the list's top): all of it up to [`HEIGHT`], else down to the end
+/// of the last row that fits.
+pub fn fit_rows(content: f32, row_ends: &[f32]) -> f32 {
+    if content <= HEIGHT {
+        return content.max(MIN_HEIGHT);
+    }
+    let whole = row_ends.iter().copied().filter(|e| *e + 2.0 <= HEIGHT).fold(0.0f32, f32::max);
+    if whole > 0.0 { (whole + 2.0).max(MIN_HEIGHT) } else { HEIGHT }
+}
+
 #[cfg(test)]
 mod tests {
     use crate::*;
+
+    /// One egui frame of the dock alone, `w` points wide; the Check tab's
+    /// body height the frame ended with, and how many passes it took.
+    fn dock_frame(ctx: &egui::Context, app: &mut App, w: f32) -> (f32, usize) {
+        let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(w, 800.0))), ..Default::default() };
+        let mut passes = 0;
+        let _ = ctx.run(input, |ctx| {
+            passes += 1;
+            crate::dock::dock_panel(ctx, app);
+        });
+        (app.uist.check_content_h.unwrap(), passes)
+    }
+
+    #[test]
+    fn the_check_panel_fits_wrapped_findings_in_the_first_frame_after_a_resize() {
+        let (_eng, handle) = engine::create(48000, 256, None);
+        let mut app = App::new(handle, "none".into());
+        app.load_song(engine::presets::new_song("nes"), None, String::new());
+        let long = "A track name long enough that its finding wraps when the window is narrow".to_string();
+        app.doc.edit("setup", |s| {
+            s.key = Some("A minor".into());
+            s.tracks[1].name = long.clone();
+            s.tracks[1].notes.clear();
+        });
+        app.uist.show_check = true;
+        app.uist.dock_open = true;
+        app.uist.dock_tab = crate::dock::Tab::Check;
+        let ctx = egui::Context::default();
+        for _ in 0..3 {
+            dock_frame(&ctx, &mut app, 1600.0);
+        }
+        let wide = dock_frame(&ctx, &mut app, 1600.0);
+        assert_eq!(wide.1, 1, "settled: one pass a frame");
+        // narrower: the finding wraps; the frame lays out again at once
+        let narrow = dock_frame(&ctx, &mut app, 420.0);
+        assert!(narrow.0 > wide.0, "taller when wrapped ({} -> {})", wide.0, narrow.0);
+        assert!(narrow.1 > 1, "the resized frame was laid out again");
+        let next = dock_frame(&ctx, &mut app, 420.0);
+        assert_eq!((next.0, next.1), (narrow.0, 1), "and that was already the right height");
+    }
+
+    #[test]
+    fn a_capped_check_panel_ends_at_a_whole_row() {
+        use super::fit_rows;
+        assert_eq!(fit_rows(60.0, &[29.0, 58.0]), 60.0, "fits: all of it");
+        assert_eq!(fit_rows(10.0, &[8.0]), super::MIN_HEIGHT);
+        // rows of 29: the fifth ends at 145, past the cap; four end at 116
+        assert_eq!(fit_rows(160.0, &[29.0, 58.0, 87.0, 116.0, 145.0, 158.0]), 118.0);
+        assert_eq!(fit_rows(400.0, &[300.0]), super::HEIGHT, "one row taller than the cap: scroll it");
+    }
 
     #[test]
     fn go_selects_the_track_and_the_notes_of_a_finding() {

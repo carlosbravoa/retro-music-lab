@@ -30,4 +30,3 @@ and delete items as they land. (NES DPCM landed in wave B.)
 ## Platform and UI
 
 - **Bluetooth MIDI on Android.**
-- **The Check section clips a two-line finding when compact.**
