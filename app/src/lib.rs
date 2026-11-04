@@ -372,7 +372,7 @@ impl App {
         self.quant = Quant { div: s.quant_div.max(1), triplet: s.quant_triplet };
         self.metronome = s.metronome;
         self.handle.send(Command::SetMetronome(s.metronome));
-        self.set_device_delay_off(s.device_delay_off);
+        self.set_device_delay(s.device_delay);
         self.keymap.velocity = s.velocity.clamp(1, 127);
         self.keymap.octave = s.octave.clamp(-4, 4);
         self.tut.completed = s.tutorials_done.clone();
@@ -510,11 +510,12 @@ impl App {
     }
 
     /// Setup > Output > Device delay: with the device and the speakers both
-    /// playing, the device waits one audio buffer so the two line up
-    /// (`off`: it plays at once, a buffer ahead of the speakers).
-    pub fn set_device_delay_off(&mut self, off: bool) {
-        self.settings.device_delay_off = off;
-        self.handle.send(Command::SetDeviceDelay(off.then_some(0)));
+    /// playing, the device waits one audio buffer (None, auto) or `ms`
+    /// milliseconds so the two line up.
+    pub fn set_device_delay(&mut self, ms: Option<u32>) {
+        let ms = ms.map(|v| v.min(crate::settings::MAX_DEVICE_DELAY_MS));
+        self.settings.device_delay = ms;
+        self.handle.send(Command::SetDeviceDelay(ms));
     }
 
     /// The audio buffer in milliseconds (the automatic device delay).

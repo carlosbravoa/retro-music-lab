@@ -3,6 +3,9 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
+/// The longest device delay Setup > Output offers, in milliseconds.
+pub const MAX_DEVICE_DELAY_MS: u32 = 250;
+
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Settings {
     /// Where sound goes (Setup tab > Output): `output=speakers` (the
@@ -12,10 +15,11 @@ pub struct Settings {
     /// The MIDI device chosen as the output, remembered while the output is
     /// the speakers so choosing it again is one tap.
     pub midi_port: String,
-    /// With the device and the speakers both playing, delay the device by
-    /// the audio buffer so they line up (`device_delay=auto`, the default),
-    /// or not at all (`device_delay=0`). Setup tab > Output.
-    pub device_delay_off: bool,
+    /// With the device and the speakers both playing, how long the device
+    /// waits so they line up: None is the audio buffer (`device_delay=auto`,
+    /// the default), Some(ms) a fixed delay of 0..=250 ms (`device_delay=12`;
+    /// `0`, the old "off", keeps meaning 0 ms). Setup tab > Output.
+    pub device_delay: Option<u32>,
     /// MIDI input: "" none, "all" every input, otherwise a port name.
     pub midi_in_port: String,
     /// MIDI channel 10 plays the song's drum track whatever track is selected.
@@ -123,7 +127,7 @@ impl Settings {
             s.output = output_from_id(v);
         }
         if let Some(v) = get("device_delay") {
-            s.device_delay_off = v == "0";
+            s.device_delay = v.trim().parse::<u32>().ok().map(|ms| ms.min(MAX_DEVICE_DELAY_MS));
         }
         if let Some(v) = get("midi_in_port") {
             s.midi_in_port = v.to_string();
@@ -236,7 +240,7 @@ impl Settings {
             "output={}\nmidi_port={}\ndevice_delay={}\nmidi_in_port={}\nmidi_ch10_drums={}\nquant_div={}\nquant_triplet={}\nmetronome={}\nvelocity={}\noctave={}\nsoundfont={}\nlast_file={}\nui_scale={}\nrecent={}\nshow_keys={}\nshow_scope={}\nbig_keys={}\nkey_rows={}\nhints={}\nshow_pads={}\npads={}\npads_track={}\nshow_channels={}\nroll_row_h={}\nvolume_lane={}\npan_lane={}\nshow_check={}\ndock_tab={}\ndock_open={}\nshow_ghosts={}\nshow_wheels={}\nbend_range={}\naudio_backend={}\ntutorials={}\n",
             output_id(self.output),
             self.midi_port,
-            if self.device_delay_off { "0" } else { "auto" },
+            self.device_delay.map(|ms| ms.to_string()).unwrap_or_else(|| "auto".to_string()),
             self.midi_in_port,
             self.midi_ch10_drums as u8,
             self.quant_div,
@@ -325,10 +329,18 @@ mod tests {
         assert_eq!((s.output, s.midi_port.as_str()), (engine::Output::Local, "DOREMiDi-FFA4 MIDI 1"));
         s.parse("output=loud\n");
         assert_eq!(s.output, engine::Output::Local);
-        assert!(!s.device_delay_off, "old files: the device is delayed in Both");
-        s.device_delay_off = true;
-        let mut back = Settings::defaults();
-        back.parse(&s.to_text());
-        assert!(back.device_delay_off);
+        assert_eq!(s.device_delay, None, "old files: the device is delayed a buffer in Both");
+        s.parse("device_delay=0\n");
+        assert_eq!(s.device_delay, Some(0), "the old 0 ms keeps its meaning");
+        for d in [None, Some(0), Some(37), Some(250)] {
+            s.device_delay = d;
+            let mut back = Settings::defaults();
+            back.parse(&s.to_text());
+            assert_eq!(back.device_delay, d);
+        }
+        s.parse("device_delay=900\n");
+        assert_eq!(s.device_delay, Some(MAX_DEVICE_DELAY_MS), "clamped");
+        s.parse("device_delay=auto\n");
+        assert_eq!(s.device_delay, None);
     }
 }

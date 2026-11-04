@@ -1423,21 +1423,33 @@ impl App {
                     }
                 });
                 if both {
-                    let off = self.settings.device_delay_off;
+                    let cur = self.settings.device_delay;
+                    let buffer_ms = self.buffer_ms();
                     let mut set = None;
                     ui.horizontal(|ui| {
                         ui.add_space(16.0);
-                        ui.label("Device delay");
-                        let auto = format!("auto ({:.0} ms)", self.buffer_ms());
-                        if ui.add(egui::Button::selectable(!off, auto).min_size(Vec2::new(0.0, h))).on_hover_text("The device waits one audio buffer so it lines up with the speakers").clicked() {
-                            set = Some(false);
+                        ui.label("Device delay").on_hover_text(DEVICE_DELAY_HELP);
+                        let auto = format!("auto ({buffer_ms:.0} ms)");
+                        if ui.add(egui::Button::selectable(cur.is_none(), auto).min_size(Vec2::new(0.0, h))).on_hover_text(DEVICE_DELAY_HELP).clicked() && cur.is_some() {
+                            set = Some(None);
                         }
-                        if ui.add(egui::Button::selectable(off, "0 ms").min_size(Vec2::new(0.0, h))).on_hover_text("The device plays at once, a buffer ahead of the speakers").clicked() {
-                            set = Some(true);
+                        if ui.add(egui::Button::selectable(cur.is_some(), "custom").min_size(Vec2::new(0.0, h))).on_hover_text(DEVICE_DELAY_HELP).clicked() && cur.is_none() {
+                            set = Some(Some(buffer_ms.round() as u32));
                         }
                     });
+                    if let Some(mut ms) = cur {
+                        ui.horizontal(|ui| {
+                            ui.add_space(16.0);
+                            ui.label(RichText::new("the device waits").color(TEXT_DIM));
+                            let max = crate::settings::MAX_DEVICE_DELAY_MS;
+                            let r = ui.add_sized(Vec2::new(72.0, h), egui::DragValue::new(&mut ms).range(0..=max).suffix(" ms").speed(0.5)).on_hover_text(DEVICE_DELAY_HELP);
+                            if r.changed() {
+                                set = Some(Some(ms));
+                            }
+                        });
+                    }
                     if let Some(v) = set {
-                        self.set_device_delay_off(v);
+                        self.set_device_delay(v);
                     }
                 }
             }
@@ -1631,7 +1643,7 @@ impl App {
                             ("Vol (roll, left of the velocity lane)", "volume automation lane: click adds a point, drag moves, right-click removes, double-click clears (touch: tap, drag, long-press, double-tap)"),
                             ("Pan (roll, under Vol)", "pan automation lane, edited like the volume lane: up is right, down is left (every track follows it; chip tracks stay centred when the song is strict)"),
                             ("Sound tab > On a MIDI device", "the GM program (gm=) and drum (gmkey=) the sound plays on a MIDI device"),
-                            ("Setup > Output > Device delay", "with a device and the speakers: auto waits one audio buffer so both line up, 0 ms sends at once"),
+                            ("Setup > Output > Device delay", "with a device and the speakers: auto waits one audio buffer so both line up; custom sets the wait in ms (0-250, 0 sends at once)"),
                             ("Sections > Key…", "with a section selected: play it transposed (badge in the bar header), modulate its notes to another key, or move them ±1 / ±12"),
                             ("Sections > Sounds…", "with a section selected: give tracks another sound inside it"),
                             ("Sound tab > Echo", "delayed, quieter copies of a track's notes (also the track's right-click menu); Freeze writes them as notes"),
@@ -1825,3 +1837,6 @@ impl App {
         self.uist.template_dialog = if close { None } else { Some((name, notes)) };
     }
 }
+
+/// Hover text of Setup > Output > Device delay.
+const DEVICE_DELAY_HELP: &str = "How long the device waits so it lines up with the speakers. Auto is the audio buffer; a larger value helps when the speakers add their own latency (PipeWire, Bluetooth).";

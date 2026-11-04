@@ -438,7 +438,10 @@ How tracks map onto the device:
 - **Timing with both**: with *Also play on the speakers* on, the device
   waits one audio buffer (Setup > Output > Device delay: *auto*, a few
   milliseconds) so it lines up with the speakers, which hear every block
-  a buffer after it is computed; *0 ms* sends at once. The device alone
+  a buffer after it is computed. *custom* sets the wait in milliseconds
+  (0 to 250; 0 sends at once): raise it when the speakers add latency of
+  their own (PipeWire, Bluetooth) and the synth still plays first. Saved
+  as `device_delay=auto|<ms>` in the settings. The device alone
   is never delayed. Notes inside a block go out at their own moment, not
   all at the block's start.
 

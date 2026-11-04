@@ -34,9 +34,9 @@ use std::sync::Arc;
 pub enum Command {
     /// Attach (or detach with None) the ring to the MIDI output thread.
     SetMidiOut(Option<rtrb::Producer<MidiEvent>>),
-    /// How late the MIDI device plays in [`Output::Both`], in frames, so it
-    /// lines up with the speakers (None: one audio buffer, the default).
-    /// In [`Output::Midi`] the device is never delayed.
+    /// How late the MIDI device plays in [`Output::Both`], in milliseconds,
+    /// so it lines up with the speakers (None: one audio buffer, the
+    /// default). In [`Output::Midi`] the device is never delayed.
     SetDeviceDelay(Option<u32>),
     /// Where sound goes: the speakers, the MIDI output, or both (see [`Output`]).
     SetOutput(Output),
@@ -775,7 +775,10 @@ impl Synths {
     /// Frames the device waits for in [`Output::Both`] (0 otherwise).
     pub fn device_delay(&self) -> u32 {
         if self.output == Output::Both {
-            self.delay_override.unwrap_or(self.buffer_frames)
+            match self.delay_override {
+                Some(ms) => (ms as f64 * self.sample_rate / 1000.0).round() as u32,
+                None => self.buffer_frames,
+            }
         } else {
             0
         }
@@ -1611,6 +1614,17 @@ mod tests {
         let after = std::time::Instant::now();
         let on = drain_timed(&mut rx).into_iter().find(|e| e.msg[0] & 0xF0 == 0x90).unwrap();
         (on.due.saturating_duration_since(after), on.due.saturating_duration_since(before))
+    }
+
+    #[test]
+    fn a_device_delay_in_milliseconds_is_converted_at_the_sample_rate() {
+        let (lo, hi) = live_key_due(Output::Both, Some(100));
+        let ms = std::time::Duration::from_millis(100);
+        assert!(hi >= ms && lo <= ms, "100 ms later ({lo:?}..{hi:?})");
+        let (mut eng, mut h, _rx) = device_engine(crate::presets::demo_song("nes"), Output::Both);
+        h.send(Command::SetDeviceDelay(Some(25)));
+        eng.render(&mut [0f32; 2]);
+        assert_eq!(eng.synths.device_delay(), 1200, "25 ms at 48 kHz");
     }
 
     #[test]
