@@ -515,3 +515,35 @@ fn roll_ctrl_click_toggles_and_ctrl_drag_adds_then_moves() {
     assert!(matches!(act, crate::roll::RollAction::MoveSelected { dt: 0, dp: 1 }), "{act:?}");
     assert_eq!(sel(&rig), vec![0]);
 }
+
+#[test]
+fn roll_ctrl_wheel_notch_zooms_time_about_the_pointer() {
+    let mut rig = RollRig::new(&[]);
+    rig.roll.scroll_x = 4.0 * PPQ as f32;
+    rig.pos = egui::pos2(344.0, 300.0);
+    rig.frame(vec![egui::Event::PointerMoved(rig.pos)]);
+    let tick_under = |rig: &RollRig| rig.roll.scroll_x + (rig.pos.x - 44.0) / rig.roll.px_per_beat * PPQ as f32;
+    let (ppb, t0) = (rig.roll.px_per_beat, tick_under(&rig));
+    rig.mods = egui::Modifiers::COMMAND;
+    // SDL's notch as egui_sdl2_gl reports it: 8 points
+    let wheel = |m| egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: egui::vec2(0.0, 8.0), modifiers: m };
+    rig.frame(vec![wheel(rig.mods)]);
+    for _ in 0..40 {
+        rig.frame(Vec::new());
+    }
+    let f = rig.roll.px_per_beat / ppb;
+    assert!((f - crate::roll::WHEEL_ZOOM_STEP).abs() < 1e-3, "one notch scaled time by {f}");
+    assert!((tick_under(&rig) - t0).abs() < 0.5, "the tick under the pointer moved from {t0} to {}", tick_under(&rig));
+    // Ctrl+Shift+wheel: the rows, the pitch under the pointer stays
+    let (rh, ppb) = (rig.roll.row_h, rig.roll.px_per_beat);
+    let pitch_under = |rig: &RollRig| rig.roll.scroll_pitch - (rig.pos.y - 18.0) / rig.roll.row_h;
+    let p0 = pitch_under(&rig);
+    rig.mods = egui::Modifiers::COMMAND | egui::Modifiers::SHIFT;
+    rig.frame(vec![wheel(rig.mods)]);
+    for _ in 0..40 {
+        rig.frame(Vec::new());
+    }
+    assert!((rig.roll.row_h / rh - crate::roll::WHEEL_ZOOM_STEP).abs() < 1e-3, "rows scaled by {}", rig.roll.row_h / rh);
+    assert_eq!(rig.roll.px_per_beat, ppb, "Ctrl+Shift leaves time alone");
+    assert!((pitch_under(&rig) - p0).abs() < 0.05);
+}

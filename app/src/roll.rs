@@ -1,14 +1,18 @@
 //! Piano roll: time on X (ticks), pitch on Y. Mouse: click empty space adds a
-//! note on the selected track, click a note selects it (Shift adds), drag
-//! moves, drag the right edge resizes, click the bar header seeks. Drag on
-//! empty space draws a selection box (Shift adds, Ctrl toggles); middle-drag
-//! or Alt+drag pans. On a touch screen one finger on empty space pans unless
-//! the Select toggle in the header is on, which makes it draw the box.
+//! note on the selected track, click a note selects it (Shift or Ctrl toggles
+//! it in the selection), drag moves every selected note, drag the right edge
+//! resizes them, click the bar header seeks. A drag is decided where the
+//! button went down (not where egui's drag threshold is crossed); Ctrl+drag
+//! on an unselected note adds it first. Drag on empty space draws a
+//! selection box (Shift adds, Ctrl toggles); middle-drag or Alt+drag pans.
+//! On a touch screen one finger on empty space pans unless the Select toggle
+//! in the header is on, which makes it draw the box.
 //!
-//! Zoom: Ctrl+wheel scales time, Ctrl+Shift+wheel or Alt+wheel scales the
-//! rows about the pointer's pitch. A two-finger pinch scales time with its
-//! horizontal spread and rows with its vertical spread while it pans, and
-//! touch builds have − / + / Fit buttons in the header.
+//! Zoom: Ctrl+wheel scales time about the pointer (`WHEEL_ZOOM_STEP` a
+//! notch), Ctrl+Shift+wheel or Alt+wheel scales the rows about the pointer's
+//! pitch. A two-finger pinch scales time with its horizontal spread and rows
+//! with its vertical spread while it pans, and touch builds have − / + / Fit
+//! buttons in the header.
 
 use egui::{Align2, Color32, CornerRadius, FontId, Pos2, Rect, Sense, Stroke, Vec2};
 use engine::theory::Key;
@@ -85,6 +89,8 @@ struct AutoDrag {
 /// Row height range in points (View > Zoom rows, pinch, the touch buttons).
 pub const ROW_H_MIN: f32 = 6.0;
 pub const ROW_H_MAX: f32 = 40.0;
+/// Time (Ctrl+wheel) or rows (Ctrl+Shift+wheel) scale by this per wheel notch.
+pub const WHEEL_ZOOM_STEP: f32 = 1.15;
 /// Rows the touch Fit button sets: a fingertip.
 pub const FIT_ROW_H: f32 = 36.0;
 /// Narrowest grid step after Fit, in points.
@@ -270,6 +276,31 @@ fn apply_auto_drag(points: &[(Tick, f32)], d: Option<AutoDrag>) -> Vec<(Tick, f3
     pts
 }
 
+/// This frame's zoom from the raw input: wheel notches with Ctrl for time
+/// and with Ctrl+Shift for rows (8 points, a line or a page is a notch), and
+/// a trackpad pinch's factor.
+fn wheel_zoom(ui: &egui::Ui) -> (f32, f32, f32) {
+    ui.input(|i| {
+        let (mut time, mut rows, mut pinch) = (0.0, 0.0, 1.0);
+        for e in &i.events {
+            match e {
+                egui::Event::MouseWheel { unit, delta, modifiers } if modifiers.ctrl || modifiers.command => {
+                    let d = delta.x + delta.y;
+                    let n = if *unit == egui::MouseWheelUnit::Point { d / 8.0 } else { d };
+                    if modifiers.shift {
+                        rows += n;
+                    } else {
+                        time += n;
+                    }
+                }
+                egui::Event::Zoom(f) => pinch *= f,
+                _ => {}
+            }
+        }
+        (time, rows, pinch)
+    })
+}
+
 impl RollView {
     /// Scale the row height by `f`, keeping the pitch at `anchor_y` points
     /// below the top of the note area where it is.
@@ -350,7 +381,7 @@ impl RollView {
         let perc = selected.and_then(|t| song.tracks.get(t)).map(|t| t.is_percussion()).unwrap_or(false);
 
         // input: scroll / zoom
-        let (scroll, zoom, ctrl, shift) = ui.input(|i| (i.smooth_scroll_delta, i.zoom_delta(), i.modifiers.ctrl, i.modifiers.shift));
+        let (scroll, ctrl, shift) = ui.input(|i| (i.smooth_scroll_delta, i.modifiers.ctrl || i.modifiers.command, i.modifiers.shift));
         let (alt, middle) = ui.input(|i| (i.modifiers.alt, i.pointer.middle_down()));
         // two fingers on the roll: pinch zooms each axis by its own spread and
         // pans with the fingers' mean motion, as one gesture
@@ -371,22 +402,31 @@ impl RollView {
             }
         } else if resp.hovered() {
             let anchor = ui.input(|i| i.pointer.hover_pos()).map(|p| p - grid.min).unwrap_or(Vec2::ZERO);
-            if ctrl && shift && zoom != 1.0 {
-                // Ctrl+Shift+wheel: rows (egui turns Ctrl+wheel into zoom)
-                self.zoom_rows(zoom, anchor.y);
+            // Ctrl+wheel zooms time, Ctrl+Shift+wheel the rows, a notch a
+            // WHEEL_ZOOM_STEP, about the pointer; a desktop trackpad pinch
+            // zooms time. Read from the raw events: egui turns a Ctrl+wheel
+            // notch (8 points from SDL) into exp(8 / 200) = 1.04 spread over
+            // several frames, which is a fraction of a step and not anchored.
+            let (time_notches, row_notches, pinch) = wheel_zoom(ui);
+            if time_notches != 0.0 {
+                self.zoom_time(WHEEL_ZOOM_STEP.powf(time_notches), anchor.x);
+            }
+            if row_notches != 0.0 {
+                self.zoom_rows(WHEEL_ZOOM_STEP.powf(row_notches), anchor.y);
+            }
+            if pinch != 1.0 {
+                self.zoom_time(pinch, anchor.x);
+            }
+            if ctrl {
+                // the wheel is zooming: egui reports no scroll with Ctrl held
             } else if alt && scroll.y != 0.0 {
                 self.zoom_rows(1.0 + scroll.y * 0.01, anchor.y);
-            } else if ctrl && scroll.y != 0.0 {
-                self.px_per_beat = (self.px_per_beat * (1.0 + scroll.y * 0.01)).clamp(8.0, 400.0);
             } else if scroll.x != 0.0 || (shift && scroll.y != 0.0) {
                 let dx = if scroll.x != 0.0 { scroll.x } else { scroll.y };
                 self.scroll_x = (self.scroll_x - dx / self.px_per_beat * PPQ as f32).max(0.0);
                 self.follow = false;
             } else if scroll.y != 0.0 {
                 self.scroll_pitch = (self.scroll_pitch + scroll.y / self.row_h).clamp(12.0, 127.0);
-            }
-            if zoom != 1.0 && !(ctrl && shift) {
-                self.px_per_beat = (self.px_per_beat * zoom).clamp(8.0, 400.0);
             }
         }
 
