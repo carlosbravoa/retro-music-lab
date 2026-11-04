@@ -429,7 +429,7 @@ How tracks map onto the device:
   again.
 - **Arpeggios** (`arp=` on a note or on the sound, as in *Arp chord*) step
   on the device as on the chip: each step's key is released and the next
-  one played, at the sound's arpeggio speed.
+  one played, at the note's `arpspeed=` or else the sound's.
 - **Volume and pan**: notes keep the velocity they are written with; the
   track's volume slider is CC 7 (100 at the default) and its volume lane
   moves CC 7 while it plays; the track's pan is CC 10 and its pan lane

@@ -223,6 +223,7 @@ bar:beat  note  dur  vNN  [effect=value ...]   # comment
 | effect | meaning |
 |---|---|
 | `arp=0,3,7` | fast arpeggio over these semitone offsets (chip style) |
+| `arpspeed=1` | frames of 60 Hz per arpeggio step for this note (over the sound's `arpspeed=`) |
 | `slide=+2` | portamento by semitones over the note |
 | `duty=25` | pulse duty for this note (12, 25, 50, 75) |
 | `vib=4/0.3` | vibrato rate Hz / depth semitones |

@@ -21,13 +21,11 @@ and delete items as they land. (NES DPCM landed in wave B.)
   outlines); the ghost passes show only the notes.
 - **Bend on drum kits.**
 
-## MIDI device output (left out of wave I)
+## MIDI device output
 
 - **Device delay is the nominal buffer** in auto. PipeWire/Pulse add
   their own latency on top; the custom millisecond field (wave K) covers
   it by hand, a measured value would do it automatically.
-- **`arpspeed=` as a note effect** is listed by the checker but neither
-  the chips nor the device read it (both use the sound's `arpspeed=`).
 
 ## Platform and UI
 

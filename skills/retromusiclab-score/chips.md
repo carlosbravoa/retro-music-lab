@@ -237,6 +237,7 @@ On C64 and POKEY kicks and toms are pitched sweeps and need a free voice each.
 | effect | chips | meaning |
 |---|---|---|
 | `arp=0,4,7` | all chips | arpeggio for this note only |
+| `arpspeed=1` | all chips | 60 Hz frames per arpeggio step for this note (the note's `arp=` or the sound's), over the sound's `arpspeed=`; a MIDI device steps at the same speed |
 | `slide=+2` / `slide=-5` | all chips | portamento of that many semitones over the note |
 | `duty=25` | nes, gameboy | duty for this note |
 | `wave=saw` / `dist=poly4` | c64 / atari | waveform or distortion for this note |

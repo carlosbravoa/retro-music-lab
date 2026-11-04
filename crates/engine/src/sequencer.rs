@@ -1673,6 +1673,20 @@ mod tests {
     }
 
     #[test]
+    fn a_note_arpspeed_steps_every_frame_on_the_device() {
+        let text = "# SCORE v2\ntempo: 120 bpm\n## INSTRUMENT 0 \"sq\" chip=nes voice=pulse arp=0,12 arpspeed=3\n## TRACK 0 \"L\" channel=0 program=80 instrument=0\n001:01.00 C4 0.25 v100 arpspeed=1\n";
+        let (mut eng, mut h, mut rx) = device_engine(score::parse_score(text).unwrap(), Output::Midi);
+        h.send(Command::Play);
+        eng.render(&mut vec![0f32; 2 * 48000]);
+        let ons: Vec<std::time::Instant> = drain_timed(&mut rx).into_iter().filter(|e| e.msg[0] == 0x90).map(|e| e.due).collect();
+        assert!(ons.len() >= 6, "a sixteenth at 120 bpm is 7.5 frames: {} steps", ons.len());
+        for w in ons.windows(2) {
+            let gap = w[1].duration_since(w[0]).as_secs_f64();
+            assert!((gap - 1.0 / 60.0).abs() < 0.0002, "step gap {gap}");
+        }
+    }
+
+    #[test]
     fn an_arp_note_steps_its_keys_on_the_device() {
         // arpspeed=3: a step every 3 frames of 60 Hz (50 ms); the note lasts
         // a quarter at 120 bpm (0.5 s), so 10 steps: C E G C E G C E G C

@@ -86,9 +86,11 @@ impl Arp {
         if def.kit.is_some() || def.fixed_hz.is_some() || gm_for_sound(def).1 {
             return None;
         }
+        // the note's `arpspeed=` over the sound's
+        let speed = score::attr(effects, "arpspeed").and_then(|v| v.trim().parse::<u8>().ok()).unwrap_or(def.arp_speed);
         match score::attr(effects, "arp") {
-            Some(v) => Arp::new(v.split(',').filter_map(|x| x.trim().parse::<i8>().ok()), def.arp_speed),
-            None => Arp::new(def.arp.iter().copied(), def.arp_speed),
+            Some(v) => Arp::new(v.split(',').filter_map(|x| x.trim().parse::<i8>().ok()), speed),
+            None => Arp::new(def.arp.iter().copied(), speed),
         }
     }
 }

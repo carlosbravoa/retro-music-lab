@@ -572,6 +572,8 @@ pub struct NoteEffects {
     /// Arpeggio steps and how many are used (at most 16; a fixed array so a
     /// note-on on the audio thread does not allocate).
     pub arp: Option<([i8; 16], u8)>,
+    /// Frames per arpeggio step for this note (`arpspeed=`), over the sound's.
+    pub arp_speed: Option<u8>,
     pub slide_semis: Option<f32>,
     pub timbre: Option<u8>,
     pub vib: Option<Vibrato>,
@@ -592,6 +594,7 @@ impl NoteEffects {
                     }
                     e.arp = Some((steps, n));
                 }
+                "arpspeed" => e.arp_speed = v.trim().parse::<u8>().ok().map(|s| s.max(1)),
                 "slide" => e.slide_semis = v.trim_start_matches('+').parse().ok(),
                 "duty" | "wave" | "dist" | "timbre" => e.timbre = parse_timbre(chip, kind, v),
                 "vib" => e.vib = Vibrato::parse(v),
@@ -648,7 +651,8 @@ impl ActiveNote {
                 None => &def.arp,
             };
             if !arp.is_empty() {
-                let step = (self.frame / def.arp_speed.max(1) as u32) as usize % arp.len();
+                let speed = self.effects.arp_speed.unwrap_or(def.arp_speed).max(1);
+                let step = (self.frame / speed as u32) as usize % arp.len();
                 semis += arp[step] as f32;
             }
             if let Some(v) = self.effects.vib.or(def.vib) {
@@ -709,6 +713,18 @@ impl ActiveNote {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_note_arpspeed_overrides_the_sounds() {
+        let p = |s: &str| s.split_once('=').map(|(a, b)| (a.to_string(), b.to_string())).unwrap();
+        let d = InstrumentDef::from_params(0, "a", &[p("chip=nes"), p("voice=pulse"), p("arp=0,12"), p("arpspeed=3")]).unwrap();
+        let hz = |effects: &[(String, String)]| {
+            let mut n = ActiveNote { inst: 0, key: 60, vel: 100, gate: true, env: EnvState::new(), frame: 0, age: 0, fresh: false, effects: NoteEffects::parse("nes", VoiceKind::Pulse, effects), kit: false, state: VoiceState::default(), track: 0 };
+            (0..4).map(|_| n.frame(&d).freq_hz.round() as u32).collect::<Vec<u32>>()
+        };
+        assert_eq!(hz(&[]), vec![262, 262, 262, 523], "the sound's speed: a step every 3 frames");
+        assert_eq!(hz(&[p("arpspeed=1")]), vec![262, 523, 262, 523], "the note's: every frame");
+    }
 
     #[test]
     fn parses_instrument() {
