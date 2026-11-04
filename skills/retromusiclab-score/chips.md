@@ -249,7 +249,8 @@ GM tracks ignore chip effects except `cut`.
 ## Track attributes
 
 `## TRACK` lines accept `mute=1`, `solo=1`, `vol=0..150` (percent), `pan=-100..100`
-(GM/MIDI tracks). `channel=9` or the word `Percussion` marks a drum track.
+(every track; a panned chip track gets chip units of its own, except with
+`strict: 1`, where chip tracks stay centred on the speakers). `channel=9` or the word `Percussion` marks a drum track.
 
 ## Assist vocabulary (MCP tools and the app's Assist tab)
 

@@ -23,11 +23,6 @@ and delete items as they land. (NES DPCM landed in wave B.)
 
 ## MIDI device output (left out of wave I)
 
-- **Chip tracks' pan on the speakers.** The pan lane moves SoundFont
-  tracks and every track on a MIDI device, but the chip rack mixes each
-  chip unit in mono and shares units between tracks, so a chip track's
-  pan (and its lane) is not heard on the speakers. It would need a
-  per-voice pan in the cores or one unit per panned track.
 - **Device delay is the nominal buffer.** In Both the device waits the
   SDL buffer (e.g. 5 ms at 256 frames); PipeWire/Pulse add their own
   latency on top, so the speakers may still trail the synth a little.

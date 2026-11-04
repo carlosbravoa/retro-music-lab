@@ -526,6 +526,20 @@ pub fn check(song: &Song) -> Report {
         }
     }
 
+    // ---- chip tracks panned in strict mode ---------------------------------
+    if strict {
+        for (ti, tr) in song.tracks.iter().enumerate() {
+            let chip = song.instrument_for_track(tr).is_some_and(|i| i.chip().is_some());
+            let lane = song.automation_points(ti, "pan");
+            let pan = crate::playable::track_pan(tr);
+            let panned = if lane.is_empty() { pan != 0.0 } else { lane.iter().any(|(_, v)| *v != 0.0) };
+            if chip && panned {
+                r.push(Level::Info, format!("track {ti} \"{}\": strict: 1 plays one real chip with one mono mix, so its pan is not applied on the speakers (a MIDI device still gets it)", tr.name));
+                r.at(Some(ti), None, Vec::new());
+            }
+        }
+    }
+
     // ---- section sound swaps -------------------------------------------------
     for s in &song.sections {
         for &(t, id) in &s.instruments {
@@ -727,6 +741,17 @@ mod tests {
         assert_eq!(r.errors(), 0, "{}", r.to_text());
         assert!(r.findings.iter().any(|f| f.text.contains("unknown block '## LYRICS'")), "{}", r.to_text());
         assert!(r.findings.iter().any(|f| f.text.contains("'colour'")), "{}", r.to_text());
+    }
+
+    #[test]
+    fn a_panned_chip_track_in_a_strict_song_is_told_pan_is_not_heard() {
+        let text = "# SCORE v2\ntempo: 120 bpm\nstrict: 1\n\n## INSTRUMENT 0 \"lead\" chip=nes voice=pulse\n## TRACK 0 \"Lead\" channel=0 program=80 instrument=0 pan=-40\n001:01.00 C4 1 v100\n## TRACK 1 \"Pad\" channel=1 program=89 pan=40\n001:01.00 C4 1 v100\n";
+        let r = check(&score::parse_score(text).unwrap());
+        let hits: Vec<&Finding> = r.findings.iter().filter(|f| f.text.contains("pan is not applied")).collect();
+        assert_eq!(hits.len(), 1, "{}", r.to_text());
+        assert_eq!((hits[0].level.clone(), hits[0].track), (Level::Info, Some(0)));
+        let loose = check(&score::parse_score(&text.replace("strict: 1\n", "")).unwrap());
+        assert!(!loose.to_text().contains("pan is not applied"));
     }
 
     #[test]

@@ -144,9 +144,12 @@ the checker apply them the same way.
 - **Pan automation** — the same block with `param=pan`, values −100 (left)
   .. 0 (centre) .. 100 (right). While the lane exists it is the track's pan
   (the TRACK line's `pan=` applies to tracks without one). It moves
-  SoundFont tracks while they play, and every track on a MIDI device (CC 10);
-  the chips mix in mono (their notes share chip units across tracks), so a
-  chip track's pan lane is heard on a MIDI device only. The MIDI export
+  SoundFont tracks while they play, every track on a MIDI device (CC 10),
+  and chip tracks on the speakers: a chip track that is not centred (`pan=`
+  not 0, or a lane with a point off centre) plays on chip units of its own,
+  panned with an equal-power law (a centred track sounds exactly as without
+  pan). With `strict: 1` (one real chip, one mono mix) a chip track's pan
+  is heard on a MIDI device only, and the checker says so. The MIDI export
   writes CC 10. Files without a pan lane are unchanged.
 
   ```

@@ -624,7 +624,7 @@ impl App {
                     ui.checkbox(&mut self.uist.hints, "Hints").on_hover_text("When the last message is a few seconds old, the status bar suggests what to do next");
                     ui.checkbox(&mut self.roll.show_ghosts, "Ghost notes").on_hover_text("The other tracks' notes, faint, behind the selected track's (drum tracks only with drums)");
                     ui.checkbox(&mut self.roll.show_volume, "Volume lane").on_hover_text("Volume automation of the selected track, under the velocity lane (also the Vol button there)");
-                    ui.checkbox(&mut self.roll.show_pan, "Pan lane").on_hover_text("Pan automation of the selected track, left to right: SoundFont tracks and a MIDI device follow it (also the Pan button by the velocity lane)");
+                    ui.checkbox(&mut self.roll.show_pan, "Pan lane").on_hover_text("Pan automation of the selected track, left to right: every track follows it, chip tracks unless the song is strict (also the Pan button by the velocity lane)");
                     ui.checkbox(&mut self.uist.key_rows, "Shade scale rows").on_hover_text("Tint the roll rows of the notes in the song key; the tonic is a little stronger");
                     if ui.checkbox(&mut self.roll.follow_pref, "Follow playhead").changed() {
                         self.roll.follow = self.roll.follow_pref;
@@ -1629,7 +1629,7 @@ impl App {
                             ("Right-click empty roll", "Paste here / Select all in this bar"),
                             ("View > Ghost notes", "the other tracks' notes, faint, behind the selected track's (drums only with drums); on by default"),
                             ("Vol (roll, left of the velocity lane)", "volume automation lane: click adds a point, drag moves, right-click removes, double-click clears (touch: tap, drag, long-press, double-tap)"),
-                            ("Pan (roll, under Vol)", "pan automation lane, edited like the volume lane: up is right, down is left (SoundFont tracks and a MIDI device follow it)"),
+                            ("Pan (roll, under Vol)", "pan automation lane, edited like the volume lane: up is right, down is left (every track follows it; chip tracks stay centred when the song is strict)"),
                             ("Sound tab > On a MIDI device", "the GM program (gm=) and drum (gmkey=) the sound plays on a MIDI device"),
                             ("Setup > Output > Device delay", "with a device and the speakers: auto waits one audio buffer so both line up, 0 ms sends at once"),
                             ("Sections > Key…", "with a section selected: play it transposed (badge in the bar header), modulate its notes to another key, or move them ±1 / ±12"),

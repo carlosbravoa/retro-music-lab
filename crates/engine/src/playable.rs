@@ -40,8 +40,13 @@ pub struct Route {
     /// Track volume 0..1 (from `vol=0..100`), applied to velocity (on a
     /// MIDI device it is CC 7 instead, see [`Playable::device_volume`]).
     pub gain: f32,
-    /// -1..1 (from `pan=-100..100`); the SoundFont and a MIDI device.
+    /// -1..1 (from `pan=-100..100`); the SoundFont, a MIDI device and,
+    /// for chip notes, the rack (see `panned`).
     pub pan: f32,
+    /// The track is not centred (`pan=` not 0, or a pan lane with a point
+    /// off centre): its chip notes get rack units of their own, panned on
+    /// the speakers (`Rack::set_track_pan`). Set by [`Playable::with_samples`].
+    pub panned: bool,
     /// How a MIDI device plays the track's keys (as written, one drum key,
     /// or a noise sound's pitches on the drum ladder).
     pub dev_keys: DevKeys,
@@ -214,6 +219,11 @@ impl Playable {
         let volume = (0..song.tracks.len()).map(|ti| song.automation_points(ti, "volume").to_vec()).collect();
         let pan = (0..song.tracks.len()).map(|ti| song.automation_points(ti, "pan").to_vec()).collect();
         let rack_defs = Arc::new(chips::rack::def_map(defs.clone()));
+        let mut routes = routes;
+        for (r, lane) in routes.iter_mut().zip(&pan) {
+            let lane: &Vec<(Tick, f32)> = lane;
+            r.panned = if lane.is_empty() { r.pan != 0.0 } else { lane.iter().any(|(_, v)| *v != 0.0) };
+        }
         Playable { song, events, routes, end_tick, volume, pan, defs, rack_defs }
     }
 
@@ -401,13 +411,13 @@ fn allocate_routes(song: &Song, defs: &[InstrumentDef]) -> Vec<Route> {
                 let program = def.and_then(|d| d.gm).unwrap_or(if tr.program != 0 { tr.program } else { table });
                 let dev_keys = def.map(|d| device_keys(d, tr.is_percussion())).unwrap_or_default();
                 let arp = def.and_then(|d| Arp::for_note(d, &[]));
-                return Route { kind: RouteKind::Inst(i.id), channel: if perc { 9 } else { 255 }, program: program & 127, bank: if perc { 128 } else { 0 }, modulation: modulation_for(def), muted, gain, pan, dev_keys, shares_channel: false, arp };
+                return Route { kind: RouteKind::Inst(i.id), channel: if perc { 9 } else { 255 }, program: program & 127, bank: if perc { 128 } else { 0 }, modulation: modulation_for(def), muted, gain, pan, dev_keys, shares_channel: false, panned: false, arp };
             }
             if let Some(i) = inst.filter(|i| i.get("midi").is_some()) {
                 let ch = i.get("channel").and_then(|c| c.parse::<u8>().ok()).unwrap_or(tr.channel) & 15;
                 let program = i.get("program").and_then(|p| p.parse::<u8>().ok()).unwrap_or(tr.program) & 127;
                 let bank = i.get("bank").and_then(|b| b.parse::<u8>().ok()).unwrap_or(0);
-                return Route { kind: RouteKind::Midi, channel: ch, program, bank, modulation: 0, muted, gain, pan, dev_keys: DevKeys::Written, shares_channel: false, arp: None };
+                return Route { kind: RouteKind::Midi, channel: ch, program, bank, modulation: 0, muted, gain, pan, dev_keys: DevKeys::Written, shares_channel: false, panned: false, arp: None };
             }
             let is_perc = tr.is_percussion()
                 || inst.map(|i| i.get("bank") == Some("128") || i.get("kit").is_some()).unwrap_or(false);
@@ -415,7 +425,7 @@ fn allocate_routes(song: &Song, defs: &[InstrumentDef]) -> Vec<Route> {
                 .and_then(|i| i.get("program"))
                 .and_then(|p| p.parse::<u8>().ok())
                 .unwrap_or(tr.program);
-            Route { kind: RouteKind::Gm, channel: if is_perc { 9 } else { 255 }, program: program & 127, bank: if is_perc { 128 } else { 0 }, modulation: 0, muted, gain, pan, dev_keys: DevKeys::Written, shares_channel: false, arp: None }
+            Route { kind: RouteKind::Gm, channel: if is_perc { 9 } else { 255 }, program: program & 127, bank: if is_perc { 128 } else { 0 }, modulation: 0, muted, gain, pan, dev_keys: DevKeys::Written, shares_channel: false, panned: false, arp: None }
         })
         .collect();
     // channels: midi=out sounds first (they name theirs), then each melodic

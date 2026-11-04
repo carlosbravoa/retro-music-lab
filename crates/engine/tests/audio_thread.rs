@@ -75,7 +75,7 @@ time_signature: 4/4
 001:01.00 G4 1 v100
 001:01.00 B4 1 v100 duty=50
 001:03.00 C5 2 v100 vib=6/0.3
-## TRACK 1 "gb" channel=1 program=80 instrument=1
+## TRACK 1 "gb" channel=1 program=80 instrument=1 pan=-60
 001:01.00 C3 4 v100
 ## TRACK 2 "sid" channel=2 program=80 instrument=2
 001:01.00 C2 2 v100
@@ -83,7 +83,7 @@ time_signature: 4/4
 ## TRACK 3 "pokey" channel=3 program=80 instrument=3
 001:01.00 E5 1 v100
 001:02.00 F5 1 v100
-## TRACK 4 "drums" channel=9 program=0 instrument=4
+## TRACK 4 "drums" channel=9 program=0 instrument=4 pan=30
 001:01.00 Kick 1 v110
 001:02.00 Snare 1 v100
 001:02.00 HiHatC 1 v80

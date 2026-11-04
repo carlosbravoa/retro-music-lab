@@ -95,7 +95,8 @@ retromusiclab song.mid --save song.score           # MIDI -> .score (GM tracks)
   `score-format-v2.md`, "Playback settings"): `echo=0.75 echo_n=2` on a TRACK
   line for a dotted-eighth echo on the lead; an `## AUTOMATION track=N
   param=volume` block (after the tracks) for fades and a quieter verse, and
-  `param=pan` (-100..100) to move a SoundFont track across the stereo field;
+  `param=pan` (-100..100) to move a track across the stereo field (chip
+  tracks too, unless `strict: 1`);
   `inst=0:2` on a SECTION line so the lead switches sound in the chorus;
   `transpose=+2` on the last chorus's SECTION line for the key change.
 - **On a hardware synth.** When the user plays songs on a MIDI device, a chip

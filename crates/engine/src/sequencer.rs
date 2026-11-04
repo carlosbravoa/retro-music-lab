@@ -274,6 +274,7 @@ impl Sequencer {
         synths.rack.accurate = accurate;
         synths.rack.max_units = if accurate { 1 } else { chips::rack::MAX_UNITS };
         let old_defs = synths.rack.set_defs(p.rack_defs.clone());
+        self.rack_pans(&p, synths);
         // the mutes buffer was sized at creation; songs with more tracks than
         // that never mute the extra ones (no allocation here)
         self.mutes.clear();
@@ -301,6 +302,14 @@ impl Sequencer {
                     synths.gm_pan(r.channel, pan_cc(p.pan_at(ti, self.pos as Tick)));
                 }
             }
+        }
+    }
+
+    /// Which tracks' chip notes the rack pans on the speakers, and where.
+    fn rack_pans(&self, p: &Playable, synths: &mut Synths) {
+        synths.rack.clear_track_pans();
+        for (ti, _) in p.routes.iter().enumerate().filter(|(_, r)| r.panned) {
+            synths.rack.set_track_pan(ti as u16, Some(p.pan_at(ti, self.pos as Tick)));
         }
     }
 
@@ -451,10 +460,14 @@ impl Sequencer {
         let tick = self.pos as Tick;
         let (device, local) = (synths.device(), synths.local());
         for (ti, r) in p.routes.iter().enumerate() {
+            let (vol, pan) = p.has_lanes(ti);
+            if pan && r.panned {
+                // the rack pans the track's own chip units on the speakers
+                synths.rack.set_track_pan(ti as u16, Some(p.pan_at(ti, tick)));
+            }
             if r.shares_channel {
                 continue;
             }
-            let (vol, pan) = p.has_lanes(ti);
             let ch = r.channel & 15;
             if pan {
                 let v = pan_cc(p.pan_at(ti, tick));
@@ -1453,6 +1466,80 @@ mod tests {
             peak = buf.iter().fold(peak, |p, s| p.max(s.abs()));
         }
         peak
+    }
+
+    /// FNV-1a of a render's sample bits.
+    fn render_hash(song: score::Song, secs: f64) -> u64 {
+        let (mut eng, mut h) = create(48000, 256, None);
+        h.send(Command::SetSong(Arc::new(Playable::new(Arc::new(song)))));
+        h.send(Command::Play);
+        let mut buf = vec![0f32; 512];
+        let mut hash = 0xcbf2_9ce4_8422_2325u64;
+        let mut peak = 0f32;
+        for _ in 0..(secs * 48000.0 / 256.0) as usize {
+            eng.render(&mut buf);
+            peak = buf.iter().fold(peak, |p, s| p.max(s.abs()));
+            for s in &buf {
+                hash = (hash ^ s.to_bits() as u64).wrapping_mul(0x100_0000_01b3);
+            }
+        }
+        assert!(peak > 0.05, "the render sounds");
+        hash
+    }
+
+    #[test]
+    fn centred_chip_songs_render_bit_identical_to_before_track_pan() {
+        // hashes taken with the rack as it was before chip tracks could be
+        // panned (wave K): a song whose tracks are all centred must not change
+        let got: Vec<u64> = ["nes", "gameboy", "c64", "atari"].iter().map(|c| render_hash(crate::presets::demo_song(c), 3.0)).collect();
+        assert_eq!(got, [3945544754899157681, 6616455152067382817, 3625082956922142847, 11154877370101891833]);
+    }
+
+    /// Left and right RMS of `secs` seconds of `text` played from the start.
+    fn lr_rms(text: &str, secs: f64) -> Vec<(f32, f32)> {
+        let (mut eng, mut h) = create(48000, 256, None);
+        h.send(Command::SetSong(Arc::new(Playable::new(Arc::new(score::parse_score(text).unwrap())))));
+        h.send(Command::Play);
+        let mut buf = vec![0f32; 512];
+        let mut out = Vec::new();
+        // one (left, right) pair per half second
+        for _ in 0..(secs * 2.0) as usize {
+            let (mut l, mut r) = (0f64, 0f64);
+            for _ in 0..(24000 / 256) {
+                eng.render(&mut buf);
+                for f in buf.chunks_exact(2) {
+                    l += (f[0] as f64).powi(2);
+                    r += (f[1] as f64).powi(2);
+                }
+            }
+            out.push((l.sqrt() as f32, r.sqrt() as f32));
+        }
+        out
+    }
+
+    #[test]
+    fn a_chip_track_panned_left_is_silent_on_the_right_and_the_others_stay_centred() {
+        let text = "# SCORE v2\ntempo: 120 bpm\n## INSTRUMENT 0 \"sq\" chip=nes voice=pulse duty=50\n## INSTRUMENT 1 \"tri\" chip=nes voice=tri\n## TRACK 0 \"L\" channel=0 instrument=0 pan=-100\n001:01.00 C4 4 v100\n## TRACK 1 \"B\" channel=1 instrument=1\n002:01.00 C3 4 v100\n";
+        let rms = lr_rms(text, 4.0);
+        let (l, r) = rms[1];
+        assert!(l > 1.0 && r < l * 0.001, "bar 1, the panned pulse alone: left {l} right {r}");
+        let (l, r) = rms[5];
+        assert!(r > 1.0, "bar 2: the centred triangle on both sides ({l}, {r})");
+        assert!((l - r).abs() < r * 0.01, "and evenly: left {l} right {r}");
+        // the same song strict: one real chip, pan is not applied
+        let rms = lr_rms(&text.replace("tempo: 120 bpm\n", "tempo: 120 bpm\nstrict: 1\n"), 1.0);
+        let (l, r) = rms[1];
+        assert!(l > 1.0 && (l - r).abs() < l * 0.01, "strict: centred ({l}, {r})");
+    }
+
+    #[test]
+    fn a_pan_lane_moves_a_chip_track_across() {
+        let text = "# SCORE v2\ntempo: 120 bpm\n## INSTRUMENT 0 \"sq\" chip=nes voice=pulse duty=50\n## TRACK 0 \"L\" channel=0 instrument=0\n001:01.00 C4 8 v100\n## AUTOMATION track=0 param=pan\n001:01.00 -100\n001:04.00 -100\n002:01.00 100\n";
+        let rms = lr_rms(text, 4.0);
+        let (l, r) = rms[1];
+        assert!(l > 1.0 && r < l * 0.001, "left in bar 1: {l} {r}");
+        let (l, r) = rms[6];
+        assert!(r > 1.0 && l < r * 0.001, "right in bar 2: {l} {r}");
     }
 
     #[test]

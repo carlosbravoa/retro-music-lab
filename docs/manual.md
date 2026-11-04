@@ -350,10 +350,12 @@ exports write what they sound like, and the checker counts them):
 - **Pan lane**: Pan, under Vol (or View > Pan lane), edited the same way:
   up is right, down is left, the middle line is the centre. While a track
   has points they are its pan; without, the faint line shows the track's
-  own pan. SoundFont tracks follow it while they play (also in the WAV
-  export), and every track does on a MIDI device; the chips mix in mono,
-  so a chip track's pan lane is heard only on a device. Each point is one
-  undo step, as on the volume lane.
+  own pan. Every track follows it while it plays (also in the WAV export)
+  and on a MIDI device. A chip track that is not centred (its `pan=` or
+  its lane) plays on chip units of its own, panned on the speakers; the
+  Game Boy's per-voice `pan=l|r|c` still applies inside. With `strict: 1`
+  (one real chip, mono) chip tracks stay centred on the speakers. Each
+  point is one undo step, as on the volume lane.
 - **Swing**: the Song tab's slider (0-60 %) plays every second grid note
   late.
 - **Ghost notes**: View > Ghost notes draws the other tracks faintly behind

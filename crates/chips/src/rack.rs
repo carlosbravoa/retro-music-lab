@@ -20,6 +20,12 @@ struct Unit {
     /// core is not rendered: every voice has been set silent, so running the
     /// cycle-exact emulation would only burn battery.
     idle_ticks: u32,
+    /// The panned track this unit plays alone (None: shared by the centred
+    /// tracks and mixed as it comes). See [`Rack::set_track_pan`].
+    owner: Option<u16>,
+    /// Left and right gains an owned unit's mix got at the end of the last
+    /// rendered chunk (each chunk ramps from here to the owner's pan).
+    gain: [f32; 2],
 }
 
 /// Ticks a unit stays rendered after its last voice ends: one for the silent
@@ -70,6 +76,12 @@ pub struct Rack {
     live: Vec<LiveCtl>,
     /// Pitch bend range in semitones (a full bend moves this far).
     pub bend_range: f32,
+    /// Speaker pan per track (index = track, up to [`LIVE_TRACKS`]), -1..1;
+    /// None: the track is centred and shares units. A panned track's notes
+    /// get units of their own, mixed with an equal-power law.
+    pans: Vec<Option<f32>>,
+    /// Scratch for one owned unit's chunk before it is panned into `mix`.
+    scratch: Vec<f32>,
 }
 
 /// Tracks the rack keeps live controller state for; notes of later tracks
@@ -159,7 +171,7 @@ impl Rack {
     pub fn new(sample_rate: u32) -> Self {
         let pool: Vec<Unit> = POOL_CHIPS.iter().flat_map(|c| (0..MAX_UNITS).filter_map(move |_| Unit::new(c, sample_rate))).collect();
         let spf = (sample_rate as f64 / FRAME_HZ as f64).ceil() as usize + 1;
-        Rack { sample_rate, units: Vec::with_capacity(pool.len()), pool, defs: Arc::new(HashMap::new()), max_units: 16, accurate: false, frame_acc: 0.0, age: 0, silent: VoiceState::default(), mix: vec![0.0; spf * 2], dc: [(0.0, 0.0); 2], limit: true, env: 0.0, env_release: (-1.0 / (LIMIT_RELEASE_S * sample_rate.max(1) as f32)).exp(), live: vec![LiveCtl::default(); LIVE_TRACKS], bend_range: 2.0 }
+        Rack { sample_rate, units: Vec::with_capacity(pool.len()), pool, defs: Arc::new(HashMap::new()), max_units: 16, accurate: false, frame_acc: 0.0, age: 0, silent: VoiceState::default(), mix: vec![0.0; spf * 2], dc: [(0.0, 0.0); 2], limit: true, env: 0.0, env_release: (-1.0 / (LIMIT_RELEASE_S * sample_rate.max(1) as f32)).exp(), live: vec![LiveCtl::default(); LIVE_TRACKS], bend_range: 2.0, pans: vec![None; LIVE_TRACKS], scratch: vec![0.0; spf * 2] }
     }
 
     /// Replace the instrument set. Units stay (and keep sounding notes).
@@ -238,6 +250,11 @@ impl Rack {
 
     /// Add a unit of `chip`, taken from the pool (no allocation).
     fn spawn_unit(&mut self, chip: &str) -> Option<usize> {
+        self.spawn_unit_for(chip, None)
+    }
+
+    /// Add a unit of `chip` owned by `owner` (see [`Unit::owner`]).
+    fn spawn_unit_for(&mut self, chip: &str, owner: Option<u16>) -> Option<usize> {
         // a sampler is not hardware: it may always grow to 16 units
         let max = if chip == "sampler" { self.max_units.max(MAX_UNITS) } else { self.max_units };
         if self.unit_count(chip) >= max {
@@ -253,6 +270,8 @@ impl Rack {
         if self.units.len() == self.units.capacity() {
             return None; // cannot happen: capacity is the whole pool
         }
+        unit.owner = owner;
+        unit.gain = Self::unit_gain(&self.pans, self.accurate, owner);
         self.units.push(unit);
         Some(self.units.len() - 1)
     }
@@ -262,7 +281,10 @@ impl Rack {
     }
 
     /// Find (unit, voice) for a new note, stealing or spawning as needed.
-    fn allocate(&mut self, def: &InstrumentDef, kind: VoiceKind, paired: bool) -> Option<(usize, usize)> {
+    /// `owner`: the panned track the note belongs to (None: a centred one);
+    /// only units with the same owner are used, an empty unit of another
+    /// owner is taken over before a new one is spawned.
+    fn allocate(&mut self, def: &InstrumentDef, kind: VoiceKind, paired: bool, owner: Option<u16>) -> Option<(usize, usize)> {
         let fits = |u: &Unit, v: usize| -> bool {
             Self::voice_fits(u.core.voices()[v], kind)
                 && u.partner_of[v].is_none()
@@ -270,7 +292,7 @@ impl Rack {
         };
         // 1. free voice in an existing unit
         for (ui, u) in self.units.iter().enumerate() {
-            if u.chip != def.chip {
+            if u.chip != def.chip || u.owner != owner {
                 continue;
             }
             for v in 0..u.slots.len() {
@@ -279,8 +301,22 @@ impl Rack {
                 }
             }
         }
+        // 1b. a silent unit another track owned (only when some track is
+        // panned: with every track centred all units are shared)
+        let silent = self.units.iter().position(|u| u.chip == def.chip && u.owner != owner && u.slots.iter().all(Option::is_none));
+        if let Some(ui) = silent {
+            let gain = Self::unit_gain(&self.pans, self.accurate, owner);
+            let u = &mut self.units[ui];
+            u.owner = owner;
+            u.gain = gain;
+            for v in 0..u.slots.len() {
+                if fits(u, v) {
+                    return Some((ui, v));
+                }
+            }
+        }
         // 2. spawn another unit (escape hatch)
-        if let Some(ui) = self.spawn_unit(&def.chip) {
+        if let Some(ui) = self.spawn_unit_for(&def.chip, owner) {
             let u = &self.units[ui];
             for v in 0..u.slots.len() {
                 if fits(u, v) {
@@ -291,7 +327,7 @@ impl Rack {
         // 3. steal: released notes first, then the oldest
         let mut best: Option<(usize, usize, u64, bool)> = None;
         for (ui, u) in self.units.iter().enumerate() {
-            if u.chip != def.chip {
+            if u.chip != def.chip || u.owner != owner {
                 continue;
             }
             for v in 0..u.slots.len() {
@@ -346,6 +382,40 @@ impl Rack {
             if !self.live[t].is_neutral() {
                 self.set_live(t as u16, |c| *c = LiveCtl::default());
             }
+        }
+    }
+
+    /// Pan `track`'s chip notes on the speakers: Some(-1..1) gives the
+    /// track units of its own (never shared with another track) whose mix
+    /// is panned with an equal-power law; None (the default) shares units
+    /// and leaves them centred, exactly as without pan. Ignored when
+    /// `accurate` (one real chip has one mono mix). Allocation-free.
+    pub fn set_track_pan(&mut self, track: u16, pan: Option<f32>) {
+        if let Some(p) = self.pans.get_mut(track as usize) {
+            *p = pan.map(|v| if v.is_finite() { v.clamp(-1.0, 1.0) } else { 0.0 });
+        }
+    }
+
+    /// The pan [`Rack::set_track_pan`] gave `track`.
+    pub fn track_pan(&self, track: u16) -> Option<f32> {
+        self.pans.get(track as usize).copied().flatten()
+    }
+
+    /// Every track centred and sharing units again (a song swap).
+    pub fn clear_track_pans(&mut self) {
+        self.pans.fill(None);
+    }
+
+    /// The unit owner a note of `track` needs: the track when it is panned.
+    fn owner_for(&self, track: u16) -> Option<u16> {
+        (!self.accurate && self.track_pan(track).is_some()).then_some(track)
+    }
+
+    /// Target left/right gains of a unit owned by `owner`.
+    fn unit_gain(pans: &[Option<f32>], accurate: bool, owner: Option<u16>) -> [f32; 2] {
+        match owner.and_then(|t| pans.get(t as usize).copied().flatten()) {
+            Some(p) if !accurate => pan_gains(p),
+            _ => [1.0, 1.0],
         }
     }
 
@@ -430,7 +500,8 @@ impl Rack {
                 self.free(ui, vi);
             }
         }
-        let Some((ui, v)) = self.allocate(&def, kind, paired) else { return };
+        let owner = self.owner_for(track);
+        let Some((ui, v)) = self.allocate(&def, kind, paired, owner) else { return };
         self.free(ui, v);
         let unit = &mut self.units[ui];
         for (k, val) in &def.voice_params {
@@ -562,10 +633,28 @@ impl Rack {
             }
             let mix = &mut self.mix[..n * 2];
             mix.fill(0.0);
+            let scratch = &mut self.scratch[..n * 2];
             for u in &mut self.units {
-                if u.idle_ticks <= IDLE_TICKS {
-                    u.core.render_add(mix);
+                if u.idle_ticks > IDLE_TICKS {
+                    continue;
                 }
+                if u.owner.is_none() {
+                    u.core.render_add(mix);
+                    continue;
+                }
+                // a panned track's own unit: its mix ramps from the last
+                // chunk's gains to the track's pan now
+                scratch.fill(0.0);
+                u.core.render_add(scratch);
+                let to = Self::unit_gain(&self.pans, self.accurate, u.owner);
+                let from = u.gain;
+                let step = 1.0 / n as f32;
+                for (i, (m, s)) in mix.chunks_exact_mut(2).zip(scratch.chunks_exact(2)).enumerate() {
+                    let t = (i + 1) as f32 * step;
+                    m[0] += s[0] * (from[0] + (to[0] - from[0]) * t);
+                    m[1] += s[1] * (from[1] + (to[1] - from[1]) * t);
+                }
+                u.gain = to;
             }
             for (i, f) in mix.chunks_exact(2).enumerate() {
                 let mut y = [0.0f32; 2];
@@ -600,8 +689,20 @@ impl Unit {
     fn new(chip: &'static str, sample_rate: u32) -> Option<Unit> {
         let core = new_core(chip, sample_rate)?;
         let n = core.voices().len();
-        Some(Unit { chip, core, slots: (0..n).map(|_| None).collect(), partner_of: vec![None; n], idle_ticks: 0 })
+        Some(Unit { chip, core, slots: (0..n).map(|_| None).collect(), partner_of: vec![None; n], idle_ticks: 0, owner: None, gain: [1.0, 1.0] })
     }
+}
+
+/// Left and right gains for pan `p` (-1..1) with an equal-power law,
+/// relative to the centre: centre is exactly 1 on both sides (a centred
+/// track sounds as unpanned), hard left is sqrt 2 on the left and 0 on the
+/// right (the same power).
+pub fn pan_gains(p: f32) -> [f32; 2] {
+    if p == 0.0 {
+        return [1.0, 1.0];
+    }
+    let a = (p.clamp(-1.0, 1.0) + 1.0) * std::f32::consts::FRAC_PI_4;
+    [a.cos() * std::f32::consts::SQRT_2, a.sin() * std::f32::consts::SQRT_2]
 }
 
 /// The instrument map for [`Rack::set_defs`], built on the main thread.
@@ -707,6 +808,46 @@ mod tests {
     fn def(id: u32, params: &[(&str, &str)]) -> InstrumentDef {
         let p: Vec<(String, String)> = params.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
         InstrumentDef::from_params(id, "t", &p).unwrap()
+    }
+
+    #[test]
+    fn a_panned_track_gets_units_of_its_own() {
+        let mut r = Rack::new(48000);
+        r.configure(vec![def(0, &[("chip", "nes"), ("voice", "pulse")])]);
+        r.set_track_pan(1, Some(-1.0));
+        r.note_on_track(0, 0, 60, 100, &[]);
+        r.note_on_track(1, 0, 64, 100, &[]); // a free pulse on unit 0, but track 1 is panned
+        assert_eq!(r.unit_count("nes"), 2);
+        assert_eq!((r.units[0].owner, r.units[1].owner), (None, Some(1)));
+        r.note_on_track(1, 0, 67, 100, &[]); // its own unit's second pulse
+        r.note_on_track(0, 0, 72, 100, &[]);
+        assert_eq!(r.unit_count("nes"), 2);
+        assert_eq!(r.units[1].slots.iter().flatten().map(|n| n.track).collect::<Vec<_>>(), vec![1, 1]);
+        // hard left: the right channel of the panned unit is silent
+        r.all_notes_off();
+        r.note_on_track(1, 0, 60, 100, &[]);
+        let y = render(&mut r, 4800);
+        let (l, rt) = y.chunks_exact(2).skip(800).fold((0f32, 0f32), |(a, b), f| (a.max(f[0].abs()), b.max(f[1].abs())));
+        assert!(l > 0.05 && rt < 1e-4, "left {l} right {rt}");
+        // a silent unit of another track is taken over before a new one is spawned
+        r.set_track_pan(1, None);
+        r.all_notes_off();
+        r.set_track_pan(2, Some(0.5));
+        r.note_on_track(2, 0, 60, 100, &[]);
+        assert_eq!(r.unit_count("nes"), 2);
+        // strict: one chip, no owners
+        r.accurate = true;
+        assert_eq!(r.owner_for(2), None);
+    }
+
+    #[test]
+    fn pan_gains_are_equal_power_and_unity_at_centre() {
+        assert_eq!(pan_gains(0.0), [1.0, 1.0]);
+        for p in [-1.0f32, -0.4, 0.3, 1.0] {
+            let [l, r] = pan_gains(p);
+            assert!((l * l + r * r - 2.0).abs() < 1e-5, "{p}: {l} {r}");
+        }
+        assert!(pan_gains(-1.0)[1].abs() < 1e-6 && pan_gains(1.0)[0].abs() < 1e-6);
     }
 
     #[test]
