@@ -135,3 +135,142 @@ His design (2026-11-04), verbatim where it matters:
 - Snap time on by default, Snap key off by default, both persisted.
 - Recording snaps once, at Stop, over everything recorded since Record
   was pressed.
+
+## Report
+
+Commits, in order:
+
+1. `app: playing never snaps; Snap time and Snap key apply when notes are
+   written` (items 1-9: `pitches_for_raw` without the snap, the two
+   toggles and their settings keys, raw takes, the snap at Stop, the
+   roll / step / grid entry, the highlight, Start jamming, the tutorial,
+   the hint, the F1 list, the tests).
+2. `docs: the manual says what you hear is what you press, and how Snap
+   time and Snap key work` (item 10; also the skill's SKILL.md line).
+3. `app: roll test for Snap time off (click and drag at the pointer, resize
+   on the grid) and the fading highlight`.
+4. This report.
+
+Tests: app lib tests 110 (103 before). New: `settings` round trip and
+defaults of `snap_time` / `snap_key` (old files keep time on, key off);
+`input_tests::snap_key_never_changes_what_sounds` (the black-key probe: S
+sounds C#3 with Snap key on in A minor, also MIDI in and a finger, and
+nothing is written); in `state_tests`
+`snap_time_off_keeps_recorded_notes_where_they_were_played` (also the 1/64
+minimum and "(nothing to snap)"),
+`snap_key_moves_a_recorded_c_sharp_to_d_on_stop_and_leaves_drums_alone`
+(also both snaps at once, the status lines, the marks and their expiry),
+`both_snaps_off_edit_nothing_after_the_record_step`,
+`a_note_drawn_or_stepped_on_a_c_sharp_row_lands_on_d_with_snap_key`
+(roll click, drum track untouched, step entry);
+`usability_tests::roll_with_snap_time_off_places_and_moves_notes_at_the_pointer`
+(egui rig: click and drag at the exact tick, resize still on the grid, the
+highlight requests repaints and is gone after 3 s). Updated:
+`records_quantized_notes_over_the_loop` (raw in the take and in the
+committed pass, grid after Stop, "snap 1 notes" on top, one undo restores
+the raw note, the chord check), `records_linearly_without_a_loop`,
+`recording_counts_in_quantizes_and_commits_each_loop_pass` ("record" then
+"snap 2 notes", status, marks, undo), `recording_takes_the_swing_out_before_quantizing`
+(now through `snap_recorded_note`), the hint and Start jamming tests, the
+scale pads test. `cargo test --workspace`, clippy `-D warnings`, the
+release build, the Android `cargo check` and clippy are green.
+
+Decisions where the brief was open:
+
+- **Swing with Snap time off**: the raw note is stored at the played tick
+  (source ticks through the repeat map, no unswing). Playback swing only
+  moves a note that sits exactly on an off-beat grid tick, so a raw note
+  plays where it was played; one landing exactly on such a tick by chance
+  is swung (a few ticks). With Snap time on, Stop unswings start and end
+  before rounding, as `add_to_take` did.
+- **Chord mode**: the brief said it "does not move the pressed one", but
+  `Key::chord` snapped the root. Now the pressed key is the chord's root as
+  played, with the third and fifth of the nearest in-key chord above it
+  (C# in A minor plays C#-F-A, was D-F-A). In-key keys are unchanged.
+- **Shortcut**: Ctrl+T (free) toggles Snap time; Ctrl+K Snap key. Both
+  toggles (buttons and keys) set a status line saying what they now do.
+- **Recording**: `App::recorded` collects every note committed since
+  Record (each loop pass and the final take). Stop computes the snapped
+  copy of each; the moved ones are replaced in one `doc.edit("snap N
+  notes")` (found first, then replaced, so a note snapped onto another's
+  old place is not confused with it). "Recorded N" now counts all passes
+  (it counted only the last one, so a stop right after a loop wrap said
+  "Nothing recorded"). Statuses: `· 12 moved to 1/16, 3 into A minor`,
+  `· 12 moved to 1/16`, `· 3 moved into A minor` (alone it needs the verb),
+  `(nothing to snap)`, and `(Snap time and Snap key are off)` when both are
+  off. The take while running: start and length as played, at least
+  PPQ/16 (a 1/64 note), clipped to the loop end with the loop on.
+- **Snap time and loops at Stop**: with the loop on, a snapped end is
+  still clipped at the loop end (as before).
+- **Writing directly**: roll click and step entry snap time as before when
+  on; off, the click starts at the exact tick, a drag moves by the exact
+  ticks, step entry writes at the playhead and advances one grid value
+  from there. Resizing keeps grid steps either way (the brief said resizing
+  does not change). The Grid view is grid rows by nature: Snap time has
+  nothing to do there; Snap key applies to its note entry. Moving notes
+  by dragging up and down is not snapped to the key (only notes drawn or
+  stepped, as the brief lists).
+- **Highlight**: only for notes a snap moved. A drawn or stepped note on
+  the grid is not highlighted for its time (it was placed there, nothing
+  moved); one moved by Snap key is, and the status bar says `C#4 → D4
+  (Snap key)` (several: comma-separated). `RollView::marks` holds
+  `SnapMark { track, old, new, since }` with the document revision of the
+  snap; any other revision (an edit, undo, redo) clears them, as does
+  loading a song. The roll draws them for the selected track only, fading
+  over 3 s, and requests a repaint every 40 ms only while one is alive.
+  Accent colour (`theme::ACCENT`, orange): 2-point outline at the new
+  place, faint filled ghost with a thin outline at the old one.
+- **Labels**: "Snap time" and "Snap key" fit on one row at 1280x800 and at
+  `--scale 2 --size 1056x660` (checked in screenshots), so no short labels.
+- **The toggles are buttons** (`Button::selectable`), not `toggle_value`,
+  so a click goes through the same `toggle_snap_*` as the keys.
+- **Tutorial**: "Stay in key" teaches Snap key (`done` is `snap_key`); the
+  Record and Tidy the timing steps now say the recording is snapped on
+  Stop and that Quantize is for notes written without it.
+- **Other mentions**: the checker's "add 'key: …' so Scale lock…" info
+  line and the skill's SKILL.md now say Snap key; `theory.rs` doc comment.
+  SCOPE.md (a history of scope) still says scale lock; left alone.
+
+Left out:
+
+- MCP and bridge: nothing exposed scale lock (`grep` found only the key's
+  scale notes in `bridge.rs`), so nothing was added.
+- No screenshot of the highlight: it needs a recording or a click, which
+  the `--screenshot` runs cannot do; the egui rig test draws it.
+- No APK (per the rules).
+
+What the brief got wrong about the code:
+
+- Chord mode did move the pressed key (see above).
+- The tutorial's anchors check only looks at `## ` headings, so the new
+  manual section is `## Snapping`, not a subsection of Recording.
+- The status "Recorded N notes" counted only the last pass, not the whole
+  recording.
+
+Silent checks (scratch `XDG_CONFIG_HOME`, `SDL_AUDIODRIVER=dummy`,
+`--no-mcp`): `--demo nes --size 1280x800 --screenshot` and `--scale 2
+--size 1056x660` show "Grid 1/16 · Step · Snap time (lit) · Snap key ·
+Chord | Roll Grid Follow" on one row; `--tutorial melody` runs; the
+settings file written by the runs has `snap_time=1` and `snap_key=0`.
+
+What to try:
+
+- Open an A minor song, turn Snap key on (Ctrl+K) and play S, the black
+  key: you hear C#, not D. Turn it off and on: the status bar says what it
+  does.
+- Record a few notes a bit off the beat (Snap time on): while recording
+  the yellow notes sit exactly where you played; press Stop and they jump
+  onto the grid, outlined in orange with a faint ghost where they were,
+  fading in about 3 s. The status bar says how many moved. Ctrl+Z once:
+  your raw timing is back; again: the take is gone.
+- Same with Snap key on and a wrong note or two: they move into the key on
+  Stop; the drum track never changes.
+- Turn Snap time off (Ctrl+T): click in the roll between grid lines, the
+  note starts right there; drag it a little, it moves a little. Record
+  with it off: nothing moves on Stop.
+- Snap key on, click on a C# row in the roll: the note lands on D and the
+  status bar says `C#4 → D4 (Snap key)`. Step entry (Ctrl+E) does the same.
+- Start jamming: neither snap is turned on for you; every key sounds as
+  pressed. Restart the app: both toggles are as you left them.
+- On the tablet: the two toggles fit in the tools row; recording with the
+  on-screen piano snaps on Stop the same way.
