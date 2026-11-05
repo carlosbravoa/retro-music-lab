@@ -580,3 +580,32 @@ fn roll_ctrl_wheel_notch_zooms_time_about_the_pointer() {
     assert_eq!(rig.roll.px_per_beat, ppb, "Ctrl+Shift leaves time alone");
     assert!((pitch_under(&rig) - p0).abs() < 0.05);
 }
+
+#[test]
+fn roll_with_snap_time_off_places_and_moves_notes_at_the_pointer() {
+    let q = PPQ as Tick;
+    let mut rig = RollRig::new(&[Note::new(q, q, 60, 100)]);
+    // on: a click 5 points into a 16th starts on its grid line
+    let at = egui::pos2(rig.x(4 * q) + 5.0, rig.y(64));
+    let act = rig.click(at);
+    assert!(matches!(act, crate::roll::RollAction::AddNote { start, pitch: 64 } if start == 4 * q), "{act:?}");
+    rig.roll.snap_time = false;
+    let act = rig.click(at);
+    assert!(matches!(act, crate::roll::RollAction::AddNote { start, pitch: 64 } if start > 4 * q && start < 4 * q + RIG_QUANT), "{act:?}");
+    // a 9-point drag (three quarters of a 16th) moves by what it covers
+    let from = egui::pos2(rig.x(q) + 20.0, rig.y(60));
+    let act = rig.drag(from, from + egui::vec2(9.0, 0.0));
+    assert!(matches!(act, crate::roll::RollAction::MoveSelected { dt, dp: 0 } if dt > 0 && dt < RIG_QUANT as i64), "{act:?}");
+    // resizing keeps the grid
+    let from = egui::pos2(rig.x(2 * q) - 3.0, rig.y(60));
+    let act = rig.drag(from, from + egui::vec2(12.0, 0.0));
+    assert!(matches!(act, crate::roll::RollAction::ResizeSelected { ddur } if ddur == RIG_QUANT as i64), "{act:?}");
+    // a snap highlight is drawn while it fades and keeps the frames coming
+    rig.roll.mark_moved(vec![(0, Note::new(q + 37, q, 61, 100), Note::new(q, q, 60, 100))], 0);
+    rig.frame(Vec::new());
+    assert_eq!(rig.roll.marks.len(), 1);
+    assert!(rig.ctx.has_requested_repaint());
+    rig.roll.marks[0].since -= crate::roll::MARK_FADE;
+    rig.frame(Vec::new());
+    assert!(rig.roll.marks.is_empty(), "gone after the fade");
+}
