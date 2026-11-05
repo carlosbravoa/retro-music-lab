@@ -109,6 +109,10 @@ pub struct PadRepeat {
     pub hits: u32,
 }
 
+/// Shortest note a recording keeps while it runs (a 1/64 note), so a quick
+/// tap stays visible before Stop snaps it.
+const MIN_TAKE_LEN: Tick = PPQ as Tick / 16;
+
 /// Quantize grid: divisions per beat, optionally triplet.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Quant {
@@ -177,13 +181,22 @@ pub struct App {
     pub loop_custom: Option<(Tick, Tick)>,
     pub mcp_rx: Option<std::sync::mpsc::Receiver<mcp::Call>>,
     pub metronome: bool,
-    pub scale_lock: bool,
+    /// Snap time (Ctrl+T, on by default): notes drawn, stepped or recorded
+    /// move to the Grid value when they are written (a recording at Stop).
+    pub snap_time: bool,
+    /// Snap key (Ctrl+K, off by default): notes drawn, stepped or recorded
+    /// move to the nearest note of the song key when they are written. What
+    /// sounds while playing never changes.
+    pub snap_key: bool,
     pub chord_mode: bool,
     pub step_record: bool,
     pub quant: Quant,
     pub recording: bool,
     /// Notes recorded in the current pass (track, note), not yet committed.
     pub take: Vec<(usize, Note)>,
+    /// Every note committed since Record was pressed (all loop passes), as
+    /// played: Stop snaps these.
+    pub recorded: Vec<(usize, Note)>,
     /// (Track, pitch) -> (start tick, velocity) for keys still held while recording.
     pub pending: HashMap<(usize, u8), (Tick, u8)>,
     /// Track each held key or finger sounds on (MIDI channel 10 can play the
@@ -310,12 +323,14 @@ impl App {
             loop_custom: None,
             mcp_rx: None,
             metronome: false,
-            scale_lock: false,
+            snap_time: true,
+            snap_key: false,
             chord_mode: false,
             step_record: false,
             quant: Quant { div: 4, triplet: false },
             recording: false,
             take: Vec::new(),
+            recorded: Vec::new(),
             pending: HashMap::new(),
             held_track: HashMap::new(),
             sustain: midi_in::SustainState::default(),
@@ -378,6 +393,8 @@ impl App {
         self.quant = Quant { div: s.quant_div.max(1), triplet: s.quant_triplet };
         self.metronome = s.metronome;
         self.handle.send(Command::SetMetronome(s.metronome));
+        self.snap_time = s.snap_time;
+        self.snap_key = s.snap_key;
         self.set_device_delay(s.device_delay);
         self.keymap.velocity = s.velocity.clamp(1, 127);
         self.keymap.octave = s.octave.clamp(-4, 4);
@@ -427,6 +444,8 @@ impl App {
         self.settings.quant_div = self.quant.div;
         self.settings.quant_triplet = self.quant.triplet;
         self.settings.metronome = self.metronome;
+        self.settings.snap_time = self.snap_time;
+        self.settings.snap_key = self.snap_key;
         self.settings.velocity = self.keymap.velocity;
         self.settings.octave = self.keymap.octave;
         if !self.output_from_cli {
@@ -747,7 +766,7 @@ impl App {
                 self.sustain.note_on(key);
                 self.release(HeldKey::Midi(key));
                 let track = self.midi_track(ch);
-                let pitches = if track != self.selected.unwrap_or(0) { vec![key] } else { self.pitches_for_raw(key, true) };
+                let pitches = if track != self.selected.unwrap_or(0) { vec![key] } else { self.pitches_for_raw(key) };
                 self.press_to(HeldKey::Midi(key), pitches, vel, track);
             }
             MidiEvent::NoteOff { key, .. } => {
@@ -1045,6 +1064,8 @@ impl App {
         self.roll.selection.clear();
         self.recording = false;
         self.take.clear();
+        self.recorded.clear();
+        self.roll.clear_marks();
         self.pending.clear();
         self.handle.send(Command::Stop);
         self.handle.send(Command::Seek(0));
@@ -1083,17 +1104,35 @@ impl App {
         }
     }
 
-    /// Close held notes, commit the take, leave recording mode and report.
+    /// Close held notes, commit the take, leave recording mode, then snap
+    /// everything recorded since Record was pressed (all passes) as its own
+    /// undo step, and report.
     fn end_recording(&mut self) {
         self.finish_pending(self.handle.status.position());
-        let n = self.commit_take("record");
+        self.commit_take("record");
         self.recording = false;
         self.handle.send(Command::FreeRun(false));
-        self.set_status(if n == 0 {
-            "Nothing recorded: play the keys (Z-M, Q-P rows) while the playhead runs, then press ● again".to_string()
-        } else {
-            format!("Recorded {n} notes into track {} (Ctrl+Z undoes)", self.selected.map(|i| i + 1).unwrap_or(1))
-        });
+        let notes = std::mem::take(&mut self.recorded);
+        let n = notes.len();
+        if n == 0 {
+            self.set_status("Nothing recorded: play the keys (Z-M, Q-P rows) while the playhead runs, then press ● again");
+            return;
+        }
+        let moves: Vec<(usize, Note, Note)> = notes.into_iter().filter_map(|(ti, old)| {
+            let new = self.snap_recorded_note(ti, &old);
+            (new != old).then_some((ti, old, new))
+        }).collect();
+        let (nt, nk) = self.apply_snap(moves);
+        let head = format!("Recorded {n} notes into track {}", self.selected.map(|i| i + 1).unwrap_or(1));
+        let key = self.key().map(|k| k.name()).unwrap_or_default();
+        let msg = match (nt, nk) {
+            (0, 0) if !self.snap_time && !self.snap_key => format!("{head} (Snap time and Snap key are off)"),
+            (0, 0) => format!("{head} (nothing to snap)"),
+            (t, 0) => format!("{head} · {t} moved to {} (Ctrl+Z undoes the snap)", self.quant.label()),
+            (0, k) => format!("{head} · {k} moved into {key} (Ctrl+Z undoes the snap)"),
+            (t, k) => format!("{head} · {t} moved to {}, {k} into {key} (Ctrl+Z undoes the snap)", self.quant.label()),
+        };
+        self.set_status(msg);
     }
 
     /// Record button / Ctrl+R. With the loop on, every pass over the loop is
@@ -1112,6 +1151,7 @@ impl App {
             self.selected = Some(0);
         }
         self.recording = true;
+        self.recorded.clear();
         self.roll.follow = true;
         self.last_wraps = self.handle.status.loop_wraps.load(Ordering::Relaxed);
         let track = self.selected.unwrap_or(0) + 1;
@@ -1152,28 +1192,30 @@ impl App {
         self.selected.and_then(|i| self.doc.song().tracks.get(i)).map(|t| t.is_percussion()).unwrap_or(false)
     }
 
-    /// Pitches a physical key produces right now (scale lock, chord mode).
+    /// Pitches a physical key produces right now (chord mode).
     fn pitches_for(&self, sc: Scancode) -> Vec<u8> {
         let perc = self.selected_is_percussion();
         let Some(raw) = self.keymap.note(sc, perc) else { return vec![] };
-        self.pitches_for_raw(raw, true)
+        self.pitches_for_raw(raw)
     }
 
-    /// Pitches for a raw note: drums play as-is; otherwise scale lock (when
-    /// `snap`) and chord mode apply.
-    fn pitches_for_raw(&self, raw: u8, snap: bool) -> Vec<u8> {
+    /// Pitches for a raw note (keyboard, pads, MIDI in, fingers). The key
+    /// pressed always sounds as itself: Snap key moves notes when they are
+    /// written, never while playing. Chord mode adds the in-key third and
+    /// fifth above it; drums play as-is.
+    fn pitches_for_raw(&self, raw: u8) -> Vec<u8> {
         if self.selected_is_percussion() {
-            return vec![raw]; // drums: no scale snapping, no chords
+            return vec![raw]; // drums: no chords
         }
-        let key = self.key();
-        let p = match (snap && self.scale_lock, key) {
-            (true, Some(k)) => k.snap(raw),
-            _ => raw,
-        };
-        match (self.chord_mode, key) {
-            (true, Some(k)) => k.chord(p, false),
-            (true, None) => vec![p, p + 4, p + 7].into_iter().filter(|x| *x <= 127).collect(),
-            _ => vec![p],
+        match (self.chord_mode, self.key()) {
+            (true, Some(k)) => {
+                // the chord of the nearest in-key root, with the pressed key as its root
+                let mut c = k.chord(raw, false);
+                c[0] = raw;
+                c
+            }
+            (true, None) => vec![raw, raw + 4, raw + 7].into_iter().filter(|x| *x <= 127).collect(),
+            _ => vec![raw],
         }
     }
 
@@ -1329,7 +1371,7 @@ impl App {
             return;
         }
         self.release(HeldKey::Finger(finger));
-        let pitches = self.pitches_for_raw(raw, false);
+        let pitches = self.pitches_for_raw(raw);
         self.press(HeldKey::Finger(finger), pitches);
     }
 
@@ -1508,15 +1550,19 @@ impl App {
         }
         if self.view == View::Roll && self.step_record && !self.handle.status.is_playing() && self.selected.is_some() && ti < self.doc.song().tracks.len() {
             let step = self.quant.ticks();
-            let tick = src / step * step;
+            // Snap time off: at the playhead exactly, the next step one grid value on
+            let tick = if self.snap_time { src / step * step } else { src };
             let dur = step;
+            let written = self.snap_key_pitches(ti, &pitches);
+            let w = written.clone();
             self.doc.edit("step note", |s| {
                 let t = &mut s.tracks[ti];
-                t.notes.retain(|n| !(n.start == tick && pitches.contains(&n.pitch)));
-                for &p in &pitches {
+                t.notes.retain(|n| !(n.start == tick && w.contains(&n.pitch)));
+                for &p in &w {
                     t.notes.push(Note::new(tick, dur, p, vel));
                 }
             });
+            self.mark_written(ti, tick, dur, vel, &pitches, &written);
             self.seek_src(tick + step);
             self.roll.follow = true;
         }
@@ -1527,10 +1573,11 @@ impl App {
             let tick = row as Tick * step;
             let dur = step * self.grid.step.max(1) as Tick;
             if col < self.doc.song().tracks.len() {
+                let written = self.snap_key_pitches(col, &pitches);
                 self.doc.edit("enter note", |s| {
                     let t = &mut s.tracks[col];
-                    t.notes.retain(|n| !(n.start == tick && pitches.contains(&n.pitch)));
-                    for &p in &pitches {
+                    t.notes.retain(|n| !(n.start == tick && written.contains(&n.pitch)));
+                    for &p in &written {
                         t.notes.push(Note::new(tick, dur, p, vel));
                     }
                 });
@@ -1564,30 +1611,137 @@ impl App {
         }
     }
 
-    fn add_to_take(&mut self, track: usize, start: Tick, end: Tick, pitch: u8, vel: u8) {
-        let q = self.quant.ticks();
+    /// Add a played note to the take exactly as played (no rounding): Stop
+    /// snaps the recording ([`App::end_recording`]).
+    pub(crate) fn add_to_take(&mut self, track: usize, start: Tick, end: Tick, pitch: u8, vel: u8) {
         // the transport's ticks are played time: a note played in a repeat's
         // second pass lands in the bars it repeats, with its played length
         let map = self.repeats();
-        let (start, end) = if end >= start {
-            let s = map.to_source(start).0;
-            (s, s + (end - start))
-        } else {
-            (map.to_source(start).0, map.to_source(end).0)
-        };
-        // played against a swung song: take the swing out before quantizing,
-        // so a late off-beat lands on the straight grid (playback swings it again)
-        let song = self.doc.song();
-        let (start, end) = (score::expand::unswing_tick(song, start), if end >= start { score::expand::unswing_tick(song, end) } else { end });
-        let (loop_start, loop_end) = self.loop_range();
-        let s = (start + q / 2) / q * q;
-        let mut e = if end >= start { end } else { loop_end }; // key released after a wrap
-        e = ((e + q / 2) / q * q).max(s + q);
+        let s = map.to_source(start).0;
+        let (_, loop_end) = self.loop_range();
+        let mut e = if end >= start { s + (end - start) } else { loop_end }; // key released after a wrap
+        e = e.max(s + MIN_TAKE_LEN);
         if self.looping {
-            e = e.min(loop_end.max(s + q));
+            e = e.min(loop_end.max(s + MIN_TAKE_LEN));
         }
-        let _ = loop_start;
         self.take.push((track, Note::new(s, e - s, pitch, vel)));
+    }
+
+    /// Where Stop puts a recorded note: with Snap time its start and end on
+    /// the Grid value (the swing taken out first, so a late off-beat against
+    /// a swung song lands on the straight grid and playback swings it
+    /// again); with Snap key its pitch on the nearest note of the song key,
+    /// except on drum tracks.
+    pub(crate) fn snap_recorded_note(&self, ti: usize, n: &Note) -> Note {
+        let mut m = n.clone();
+        if self.snap_time {
+            let q = self.quant.ticks().max(1);
+            let song = self.doc.song();
+            let (us, ue) = (score::expand::unswing_tick(song, n.start), score::expand::unswing_tick(song, n.end()));
+            let s = (us + q / 2) / q * q;
+            let mut e = ((ue + q / 2) / q * q).max(s + q);
+            if self.looping {
+                let (_, loop_end) = self.loop_range();
+                e = e.min(loop_end.max(s + q));
+            }
+            m.start = s;
+            m.dur = e - s;
+        }
+        if let (true, Some(k), false) = (self.snap_key, self.key(), self.track_is_percussion(ti)) {
+            m.pitch = k.snap(n.pitch);
+        }
+        m
+    }
+
+    /// Replace `moves` (track, note as it is, note as it becomes) in the
+    /// song as one undo step, highlight them in the roll, and return how
+    /// many moved in time and how many in pitch. Nothing is edited when the
+    /// list is empty.
+    fn apply_snap(&mut self, moves: Vec<(usize, Note, Note)>) -> (usize, usize) {
+        if moves.is_empty() {
+            return (0, 0);
+        }
+        let nt = moves.iter().filter(|(_, a, b)| a.start != b.start || a.dur != b.dur).count();
+        let nk = moves.iter().filter(|(_, a, b)| a.pitch != b.pitch).count();
+        let label = format!("snap {} notes", moves.len());
+        let ms = moves.clone();
+        self.doc.edit(label, |s| {
+            // find every note first, then replace, so a snapped note is never
+            // mistaken for another one still to move
+            let mut found: Vec<(usize, usize, Note)> = Vec::new();
+            for (ti, old, new) in ms {
+                let Some(t) = s.tracks.get(ti) else { continue };
+                if let Some(i) = t.notes.iter().enumerate().position(|(i, n)| *n == old && !found.iter().any(|(ft, fi, _)| *ft == ti && *fi == i)) {
+                    found.push((ti, i, new));
+                }
+            }
+            for (ti, i, new) in found {
+                s.tracks[ti].notes[i] = new;
+            }
+        });
+        self.roll.selection.clear();
+        self.roll.mark_moved(moves, self.doc.revision);
+        (nt, nk)
+    }
+
+    /// Snap key on the pitches about to be written on track `ti` (drawn,
+    /// stepped, entered in the grid): the moved notes and a status line.
+    fn snap_key_pitches(&mut self, ti: usize, pitches: &[u8]) -> Vec<u8> {
+        let key = match (self.snap_key, self.key(), self.track_is_percussion(ti)) {
+            (true, Some(k), false) => k,
+            _ => return pitches.to_vec(),
+        };
+        let out: Vec<u8> = pitches.iter().map(|p| key.snap(*p)).collect();
+        let moved: Vec<String> = pitches.iter().zip(&out).filter(|(a, b)| a != b).map(|(a, b)| format!("{} → {}", score::notes::note_name(*a), score::notes::note_name(*b))).collect();
+        if !moved.is_empty() {
+            self.set_status(format!("{} (Snap key)", moved.join(", ")));
+        }
+        out
+    }
+
+    /// Highlight the notes Snap key just moved while writing (old pitch to
+    /// new) on track `ti`; the edit that wrote them is the undo step.
+    fn mark_written(&mut self, ti: usize, start: Tick, dur: Tick, vel: u8, played: &[u8], written: &[u8]) {
+        let moves: Vec<(usize, Note, Note)> = played.iter().zip(written).filter(|(a, b)| a != b).map(|(a, b)| (ti, Note::new(start, dur, *a, vel), Note::new(start, dur, *b, vel))).collect();
+        if !moves.is_empty() {
+            self.roll.mark_moved(moves, self.doc.revision);
+        }
+    }
+
+    /// A click on empty roll space (`RollAction::AddNote`): a note of one
+    /// grid step on the selected track, its pitch moved into the key with
+    /// Snap key; selected and auditioned.
+    pub fn roll_add_note(&mut self, start: Tick, pitch: u8) {
+        let Some(ti) = self.selected else { return };
+        if ti >= self.doc.song().tracks.len() {
+            return;
+        }
+        let dur = self.quant.ticks();
+        let vel = self.keymap.velocity;
+        let p = self.snap_key_pitches(ti, &[pitch])[0];
+        self.doc.edit("add note", |s| s.tracks[ti].notes.push(Note::new(start, dur, p, vel)));
+        self.mark_written(ti, start, dur, vel, &[pitch], &[p]);
+        let t = &self.doc.song().tracks[ti];
+        if let Some(i) = t.notes.iter().position(|n| n.start == start && n.pitch == p) {
+            self.roll.selection.insert(i);
+        }
+        self.audition(ti as u16, p);
+    }
+
+    /// Ctrl+K / the Snap key toggle.
+    pub fn toggle_snap_key(&mut self) {
+        self.snap_key = !self.snap_key;
+        self.set_status(match (self.snap_key, self.key()) {
+            (false, _) => "Snap key off: notes are written at the pitch played".to_string(),
+            (true, Some(k)) => format!("Snap key on: notes you draw or record move into {} when they are written", k.name()),
+            (true, None) => "Snap key on, but the song has no key: type one in the transport bar (e.g. A minor)".to_string(),
+        });
+    }
+
+    /// Ctrl+T / the Snap time toggle.
+    pub fn toggle_snap_time(&mut self) {
+        self.snap_time = !self.snap_time;
+        self.set_status(if self.snap_time { format!("Snap time on: notes you draw or record move to the Grid ({}) when they are written", self.quant.label()) } else { "Snap time off: notes stay where you play or draw them".to_string() });
     }
 
     /// Close notes still held (loop wrapped or recording stopped) at `at`.
@@ -1608,6 +1762,9 @@ impl App {
         }
         let notes = std::mem::take(&mut self.take);
         let n = notes.len();
+        if self.recording {
+            self.recorded.extend(notes.iter().cloned());
+        }
         // each note goes to the track it was played on (one undo step)
         self.doc.edit(format!("{label} ({n} notes)"), |s| {
             for (ti, note) in notes {
@@ -1675,7 +1832,8 @@ impl App {
     }
 
     /// One click to sound: a new NES song with a two-bar four-on-the-floor
-    /// beat looping, the lead selected, scale lock on and the piano showing.
+    /// beat looping, the lead selected and the piano showing. No snap is
+    /// switched on: what is played is what sounds.
     pub fn start_jamming(&mut self) {
         self.load_song(engine::presets::new_song("nes"), None, String::new());
         let song = self.doc.song();
@@ -1694,13 +1852,12 @@ impl App {
         self.selected = song.tracks.iter().position(|t| !t.is_percussion()).or(self.selected);
         self.looping = true;
         self.loop_custom = Some((0, song.tick_of_bar(3)));
-        self.scale_lock = true;
         self.uist.show_keys = true;
         self.metronome = false;
         self.handle.send(Command::SetMetronome(false));
         self.push_song(); // also applies the loop
         self.handle.send(Command::Play);
-        self.set_status(if platform::touch_first() { "Tap the piano over the beat. ● records a pass." } else { "Play Z-/ or Q-] over the beat. Scale keeps you in key. ● records a pass." });
+        self.set_status(if platform::touch_first() { "Tap the piano over the beat. ● records a pass." } else { "Play Z-/ or Q-] over the beat. ● records a pass." });
     }
 
     /// Undo `n` steps (Ctrl+Z, ↶, Edit > History), say where that landed and
@@ -1954,10 +2111,8 @@ impl App {
                 self.metronome = !self.metronome;
                 return self.handle.send(Command::SetMetronome(self.metronome));
             }
-            Some(Keycode::K) if ctrl => {
-                self.scale_lock = !self.scale_lock;
-                return;
-            }
+            Some(Keycode::K) if ctrl => return self.toggle_snap_key(),
+            Some(Keycode::T) if ctrl => return self.toggle_snap_time(),
             Some(Keycode::I) if ctrl => {
                 if let Some(t) = self.selected {
                     self.open_picker(t);
@@ -2758,7 +2913,7 @@ mod tests {
     use super::*;
 
     /// Drive the engine by hand (no audio device) and check the recording path:
-    /// count-in, quantized note capture, commit on loop wrap, scale lock, chords.
+    /// count-in, quantized note capture, commit on loop wrap, snap at Stop, chords.
     /// Two fingers sliding sideways on the on-screen piano pan the keys under
     /// them and stop sounding; a still two-finger chord, and the octave
     /// buttons, work.
@@ -2937,25 +3092,35 @@ mod tests {
         run(&mut eng, 24000); // half a second = one beat at 120
         app.note_up(Scancode::Z);
         assert_eq!(app.take.len(), 1);
-        let n = &app.take[0].1;
-        assert_eq!(n.pitch, 48);
-        assert_eq!(n.start, 0, "late key should snap back to the downbeat");
-        assert_eq!(n.dur, PPQ as Tick, "one beat, quantized to the 16th grid");
+        let raw = app.take[0].1.clone();
+        assert_eq!(raw.pitch, 48);
+        assert!(raw.start > 0, "kept as played while recording: {raw:?}");
 
-        // loop wraps (4 bars at 120 = 8 s): the pass is committed into track 0
+        // loop wraps (4 bars at 120 = 8 s): the pass is committed into track 0, unsnapped
         run(&mut eng, 48000 * 9);
         app.poll_recording();
         assert!(app.take.is_empty());
-        assert_eq!(app.doc.song().tracks[0].notes.len(), 1);
+        assert_eq!(app.doc.song().tracks[0].notes, vec![raw.clone()]);
         assert!(app.doc.undo_labels().next().unwrap().starts_with("record pass"));
 
-        // scale lock + chord mode in A minor: C# snaps to D, chord on D is D-F-A
-        app.scale_lock = true;
+        // Snap key + chord mode in A minor: the pressed C# still sounds (never
+        // D); chord mode adds the key's third and fifth of D above it
+        app.snap_key = true;
+        assert_eq!(app.pitches_for(Scancode::S), vec![49], "S = C#3 sounds as C#3");
         app.chord_mode = true;
-        let pitches = app.pitches_for(Scancode::S); // S = C#3 (49)
-        assert_eq!(pitches, vec![50, 53, 57]);
+        assert_eq!(app.pitches_for(Scancode::S), vec![49, 53, 57]);
+        app.chord_mode = false;
+        app.snap_key = false;
+        // Stop: the late key moves back to the downbeat, one beat long, as its own step
         app.toggle_record();
         assert!(!app.recording);
+        let n = &app.doc.song().tracks[0].notes[0];
+        assert_eq!(n.start, 0, "late key should snap back to the downbeat");
+        assert_eq!(n.dur, PPQ as Tick, "one beat, quantized to the 16th grid");
+        assert_eq!(app.doc.undo_labels().next(), Some("snap 1 notes"));
+        assert!(app.status_line.contains("1 moved to 1/16"), "{}", app.status_line);
+        app.undo_steps(1);
+        assert_eq!(app.doc.song().tracks[0].notes, vec![raw], "one undo gives back the raw take");
     }
 
     /// Fresh song, no loop: recording runs past the (empty) end and commits on stop.
@@ -2986,7 +3151,10 @@ mod tests {
         assert!(app.take[0].1.start >= 5 * 4 * PPQ as Tick, "note lands where it was played, bar 6+");
         app.toggle_record();
         assert!(!app.recording);
-        assert_eq!(app.doc.song().tracks[0].notes.len(), 1);
+        let notes = &app.doc.song().tracks[0].notes;
+        assert_eq!(notes.len(), 1);
+        let q = PPQ as Tick / 4;
+        assert!(notes[0].start.is_multiple_of(q) && notes[0].dur.is_multiple_of(q), "on the grid after Stop: {:?}", notes[0]);
         assert!(app.status_line.starts_with("Recorded 1 notes"));
         // a second start and stop with nothing played says so
         app.handle.send(Command::Stop);

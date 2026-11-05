@@ -54,8 +54,8 @@ fn recording_counts_in_quantizes_and_commits_each_loop_pass() {
     run(&mut eng, 6000);
     app.note_up(Scancode::X);
     assert_eq!(app.take.len(), 1);
-    assert_eq!(app.take[0].1.start, PPQ as Tick / 2, "snapped to the eighth");
-    assert_eq!(app.take[0].1.dur, PPQ as Tick / 2);
+    let raw = app.take[0].1.clone();
+    assert!(raw.start > PPQ as Tick / 2, "kept as played while recording: {}", raw.start);
     // the loop wraps (bar = 2 s): the pass is committed as one undo step
     let wraps = app.handle.status.loop_wraps.load(Ordering::Relaxed);
     run(&mut eng, 48000 * 2);
@@ -69,8 +69,19 @@ fn recording_counts_in_quantizes_and_commits_each_loop_pass() {
     app.note_up(Scancode::C);
     app.toggle_record();
     assert!(!app.recording);
-    assert_eq!(app.doc.song().tracks[0].notes.len(), 2);
-    assert!(app.doc.undo_labels().next().unwrap().starts_with("record"));
+    let notes = &app.doc.song().tracks[0].notes;
+    assert_eq!(notes.len(), 2);
+    // Stop snapped both passes to the eighth, as its own step after the record step
+    assert_eq!((notes[0].start, notes[0].dur), (PPQ as Tick / 2, PPQ as Tick / 2), "snapped to the eighth");
+    assert!(notes.iter().all(|n| n.start % (PPQ as Tick / 2) == 0 && n.dur % (PPQ as Tick / 2) == 0));
+    let labels: Vec<&str> = app.doc.undo_labels().take(2).collect();
+    assert_eq!(labels[0], "snap 2 notes");
+    assert!(labels[1].starts_with("record"), "{labels:?}");
+    assert!(app.status_line.starts_with("Recorded 2 notes into track 1 · 2 moved to 1/8"), "{}", app.status_line);
+    assert_eq!(app.roll.marks.len(), 2, "the moved notes are highlighted");
+    // one undo gives back the raw take
+    app.undo_steps(1);
+    assert!(app.doc.song().tracks[0].notes.contains(&raw));
 }
 
 #[test]
@@ -157,7 +168,7 @@ fn do_step(app: &mut App, eng: &mut engine::AudioEngine, tut: &str, si: usize, d
             app.note_down(Scancode::Q);
             app.note_up(Scancode::Q);
         }
-        ("melody", 2) => app.scale_lock = true,
+        ("melody", 2) => app.toggle_snap_key(),
         ("melody", 3) => record(app, eng, Scancode::W),
         ("melody", 4) => {
             app.assist.strength = 1.0;
@@ -543,4 +554,109 @@ fn old_single_autosave_moves_into_the_folder_and_untitled_slots_are_capped() {
     }
     assert_eq!(crate::autosave::list(&adir).len(), crate::autosave::MAX_UNTITLED);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Record two notes by hand (as `press_to` and `release` would) on `ti`
+/// while recording, then Stop.
+fn record_by_hand(app: &mut App, notes: &[(usize, Tick, Tick, u8)]) {
+    app.recording = true;
+    app.recorded.clear();
+    for &(ti, s, e, p) in notes {
+        app.add_to_take(ti, s, e, p, 100);
+    }
+    app.toggle_record(); // recording: this is Stop
+    assert!(!app.recording);
+}
+
+#[test]
+fn snap_time_off_keeps_recorded_notes_where_they_were_played() {
+    let (_eng, mut app) = app("nes");
+    app.selected = Some(0);
+    app.snap_time = false;
+    let q = PPQ as Tick / 4;
+    record_by_hand(&mut app, &[(0, q + 37, 2 * q + 5, 60)]);
+    let n = &app.doc.song().tracks[0].notes[0];
+    assert_eq!((n.start, n.dur), (q + 37, q - 32));
+    assert!(app.doc.undo_labels().next().unwrap().starts_with("record"));
+    assert_eq!(app.status_line, "Recorded 1 notes into track 1 (Snap time and Snap key are off)");
+    // with Snap key on but nothing out of key, the status says there was nothing to snap
+    app.snap_key = true;
+    record_by_hand(&mut app, &[(0, 12 * q + 3, 13 * q, 60)]);
+    assert_eq!(app.status_line, "Recorded 1 notes into track 1 (nothing to snap)");
+    // a tap shorter than a 1/64 note keeps a visible length
+    record_by_hand(&mut app, &[(0, 8 * q, 8 * q + 3, 62)]);
+    let n = app.doc.song().tracks[0].notes.iter().find(|n| n.pitch == 62).unwrap();
+    assert_eq!((n.start, n.dur), (8 * q, PPQ as Tick / 16));
+}
+
+#[test]
+fn snap_key_moves_a_recorded_c_sharp_to_d_on_stop_and_leaves_drums_alone() {
+    let (_eng, mut app) = app("nes");
+    app.doc.edit("key", |s| s.key = Some("A minor".into()));
+    app.selected = Some(0);
+    app.snap_key = true;
+    let drums = app.doc.song().tracks.iter().position(|t| t.is_percussion()).unwrap();
+    let q = PPQ as Tick / 4;
+    // both on the grid already: only the pitch can move
+    record_by_hand(&mut app, &[(0, 0, q, 49), (drums, 0, q, 49), (0, q, 2 * q, 57)]);
+    let song = app.doc.song();
+    assert_eq!(song.tracks[0].notes.iter().map(|n| n.pitch).collect::<Vec<_>>(), vec![50, 57], "C# became D, A stayed");
+    assert_eq!(song.tracks[drums].notes[0].pitch, 49, "the crash cymbal is not a wrong note");
+    assert_eq!(app.doc.undo_labels().next(), Some("snap 1 notes"));
+    assert_eq!(app.status_line, "Recorded 3 notes into track 1 · 1 moved into A minor (Ctrl+Z undoes the snap)");
+    let m = &app.roll.marks[0];
+    assert_eq!((m.track, m.old.pitch, m.new.pitch), (0, 49, 50));
+    // both snaps at once
+    record_by_hand(&mut app, &[(0, 4 * q + 30, 5 * q + 30, 61)]);
+    assert!(app.doc.song().tracks[0].notes.iter().any(|n| n.start == 4 * q && n.pitch == 62));
+    assert_eq!(app.status_line, "Recorded 1 notes into track 1 · 1 moved to 1/16, 1 into A minor (Ctrl+Z undoes the snap)");
+    // any other edit drops the highlight
+    app.doc.edit("other", |s| s.title = "x".into());
+    app.roll.expire_marks(app.doc.revision);
+    assert!(app.roll.marks.is_empty());
+}
+
+#[test]
+fn both_snaps_off_edit_nothing_after_the_record_step() {
+    let (_eng, mut app) = app("nes");
+    app.doc.edit("key", |s| s.key = Some("A minor".into()));
+    app.selected = Some(0);
+    app.snap_time = false;
+    app.snap_key = false;
+    record_by_hand(&mut app, &[(0, 37, 400, 49)]);
+    assert!(app.doc.undo_labels().next().unwrap().starts_with("record (1 notes)"));
+    assert_eq!(app.doc.song().tracks[0].notes[0], Note::new(37, 363, 49, 100));
+    assert_eq!(app.status_line, "Recorded 1 notes into track 1 (Snap time and Snap key are off)");
+    assert!(app.roll.marks.is_empty());
+    // nothing played: the old message
+    record_by_hand(&mut app, &[]);
+    assert!(app.status_line.starts_with("Nothing recorded"));
+}
+
+#[test]
+fn a_note_drawn_or_stepped_on_a_c_sharp_row_lands_on_d_with_snap_key() {
+    let (_eng, mut app) = app("nes");
+    app.doc.edit("key", |s| s.key = Some("A minor".into()));
+    app.selected = Some(0);
+    app.roll_add_note(0, 61);
+    assert_eq!(app.doc.song().tracks[0].notes[0].pitch, 61, "Snap key off: where it was drawn");
+    app.snap_key = true;
+    app.roll_add_note(PPQ as Tick, 61);
+    let t = &app.doc.song().tracks[0];
+    assert_eq!(t.notes[1].pitch, 62);
+    assert_eq!(app.status_line, "C#4 → D4 (Snap key)");
+    assert_eq!(app.roll.marks.len(), 1);
+    assert!(app.roll.selection.contains(&1), "the new note is selected");
+    // a drawn note on a drum track keeps its row
+    let drums = app.doc.song().tracks.iter().position(|t| t.is_percussion()).unwrap();
+    app.selected = Some(drums);
+    app.roll_add_note(0, 49);
+    assert_eq!(app.doc.song().tracks[drums].notes.iter().filter(|n| n.pitch == 49).count(), 1);
+    // step entry: S (C#3) writes D3; Snap time off writes at the playhead exactly
+    app.selected = Some(0);
+    app.step_record = true;
+    app.note_down(Scancode::S);
+    app.note_up(Scancode::S);
+    assert!(app.doc.song().tracks[0].notes.iter().any(|n| n.start == 0 && n.pitch == 50));
+    assert_eq!(app.status_line, "C#3 → D3 (Snap key)");
 }

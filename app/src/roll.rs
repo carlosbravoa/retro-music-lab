@@ -74,7 +74,29 @@ pub struct RollView {
     /// ghosted copies, and a tick under the pointer in one of them is the
     /// written tick it repeats (edits land in the written bars).
     pub repeats: engine::arrange::RepeatMap,
+    /// Snap time, set by the caller every frame: a click places a note on
+    /// the grid and a drag moves notes by whole grid steps; off, both use
+    /// the exact tick under the pointer (resizing keeps the grid).
+    pub snap_time: bool,
+    /// Notes a snap just moved (record stop, Snap key on a drawn or stepped
+    /// note): outlined in the accent colour with a ghost where they were,
+    /// fading out over [`MARK_FADE`].
+    pub marks: Vec<SnapMark>,
+    /// The document revision the marks belong to: any other edit clears them.
+    marks_rev: u64,
 }
+
+/// A note a snap moved, for the roll's highlight.
+#[derive(Clone, Debug)]
+pub struct SnapMark {
+    pub track: usize,
+    pub old: Note,
+    pub new: Note,
+    pub since: std::time::Instant,
+}
+
+/// How long a moved note stays highlighted.
+pub const MARK_FADE: std::time::Duration = std::time::Duration::from_secs(3);
 
 /// An automation point under the pointer: its lane, the point it started
 /// as (None: a new one) and where it is now.
@@ -133,7 +155,7 @@ pub fn notes_in_rect(notes: &[Note], map: &engine::arrange::RepeatMap, t0: Tick,
 
 impl Default for RollView {
     fn default() -> Self {
-        RollView { px_per_beat: 48.0, row_h: if crate::platform::touch_first() { 18.0 } else { 10.0 }, scroll_x: 0.0, scroll_pitch: 84.0, follow: true, follow_pref: true, selection: HashSet::new(), loop_range: None, drag: None, ctx_note: None, ctx_empty: None, ctx_header: None, tempo_buf: 120.0, can_paste: false, select_mode: false, key: None, shade_scale: true, reveal_at: None, view: Vec2::new(800.0, 500.0), show_volume: false, show_pan: false, auto_drag: None, vel_drag: false, hover_selected: false, show_ghosts: true, repeats: Default::default() }
+        RollView { px_per_beat: 48.0, row_h: if crate::platform::touch_first() { 18.0 } else { 10.0 }, scroll_x: 0.0, scroll_pitch: 84.0, follow: true, follow_pref: true, selection: HashSet::new(), loop_range: None, drag: None, ctx_note: None, ctx_empty: None, ctx_header: None, tempo_buf: 120.0, can_paste: false, select_mode: false, key: None, shade_scale: true, reveal_at: None, view: Vec2::new(800.0, 500.0), show_volume: false, show_pan: false, auto_drag: None, vel_drag: false, hover_selected: false, show_ghosts: true, repeats: Default::default(), snap_time: true, marks: Vec::new(), marks_rev: 0 }
     }
 }
 
@@ -349,6 +371,29 @@ impl RollView {
         if phi > self.scroll_pitch || plo < self.scroll_pitch - rows {
             self.scroll_pitch = ((plo + phi) * 0.5 + rows * 0.5).clamp(12.0, 127.0);
         }
+    }
+
+    /// Highlight `moves` (track, note before, note after), made by the edit
+    /// that left the document at revision `rev`.
+    pub fn mark_moved(&mut self, moves: Vec<(usize, Note, Note)>, rev: u64) {
+        if rev != self.marks_rev {
+            self.marks.clear();
+        }
+        let now = std::time::Instant::now();
+        self.marks.extend(moves.into_iter().map(|(track, old, new)| SnapMark { track, old, new, since: now }));
+        self.marks_rev = rev;
+    }
+
+    /// Drop the highlight when the document changed since the snap (another
+    /// edit, undo, redo).
+    pub fn expire_marks(&mut self, rev: u64) {
+        if rev != self.marks_rev {
+            self.marks.clear();
+        }
+    }
+
+    pub fn clear_marks(&mut self) {
+        self.marks.clear();
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -617,7 +662,7 @@ impl RollView {
                     DragKind::Move | DragKind::Resize => {
                         if let Some(pos) = resp.interact_pointer_pos() {
                             let raw_dt = ((pos.x - d.origin.x) / px_per_tick) as i64;
-                            d.dt = (raw_dt as f64 / quant as f64).round() as i64 * quant as i64;
+                            d.dt = if self.snap_time || matches!(d.kind, DragKind::Resize) { (raw_dt as f64 / quant as f64).round() as i64 * quant as i64 } else { raw_dt };
                             d.dp = if matches!(d.kind, DragKind::Move) { -((pos.y - d.origin.y) / self.row_h).round() as i32 } else { 0 };
                         }
                     }
@@ -819,7 +864,7 @@ impl RollView {
                     } else if track.is_some() && !ctrl {
                         // Ctrl is for the selection: Ctrl+click on empty space adds nothing
                         let t = tick_at(pos.x) as Tick;
-                        let start = t / quant * quant;
+                        let start = if self.snap_time { t / quant * quant } else { t };
                         self.selection.clear();
                         action = RollAction::AddNote { start, pitch: pitch_at(pos.y) };
                     }
@@ -1105,6 +1150,35 @@ impl RollView {
         }
         for n in extra {
             draw_note(n, Color32::from_rgb(255, 230, 60), None);
+        }
+        // notes a snap just moved: a fading ghost where each was, an accent
+        // outline where it is now
+        let now = std::time::Instant::now();
+        self.marks.retain(|m| now.duration_since(m.since) < MARK_FADE);
+        if !self.marks.is_empty() {
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(40));
+        }
+        if let Some(ti) = selected {
+            let accent = crate::theme::ACCENT;
+            let rect_of = |n: &Note| {
+                let x0 = x_of(n.start as f32);
+                let x1 = x_of(n.end() as f32).max(x0 + 2.0);
+                let y = y_of(n.pitch as f32 + 1.0);
+                Rect::from_min_max(Pos2::new(x0, y + 1.0), Pos2::new(x1 - 1.0, y + row_h - 1.0)).intersect(grid)
+            };
+            for m in self.marks.iter().filter(|m| m.track == ti) {
+                let f = 1.0 - now.duration_since(m.since).as_secs_f32() / MARK_FADE.as_secs_f32();
+                let a = |x: f32| (x * f).clamp(0.0, 255.0) as u8;
+                let old = rect_of(&m.old);
+                if old.is_positive() {
+                    painter.rect_filled(old, CornerRadius::same(1), crate::theme::faint(accent, a(45.0)));
+                    painter.rect_stroke(old, CornerRadius::same(1), Stroke::new(1.0_f32, crate::theme::faint(accent, a(140.0))), egui::StrokeKind::Inside);
+                }
+                let new = rect_of(&m.new);
+                if new.is_positive() {
+                    painter.rect_stroke(new, CornerRadius::same(1), Stroke::new(2.0_f32, crate::theme::faint(accent, a(255.0))), egui::StrokeKind::Outside);
+                }
+            }
         }
         if let Some(tr) = track {
             if self.px_per_beat >= 90.0 && self.row_h >= 10.0 && self.drag.is_none() {

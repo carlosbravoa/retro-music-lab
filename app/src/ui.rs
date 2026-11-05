@@ -864,23 +864,14 @@ impl App {
                 self.roll.key = self.key();
                 self.roll.shade_scale = self.uist.key_rows;
                 self.roll.repeats = repeats.clone();
+                self.roll.snap_time = self.snap_time;
+                self.roll.expire_marks(self.doc.revision);
                 let roll_t0 = std::time::Instant::now();
                 let roll_action = self.roll.show(ui, self.doc.song(), self.selected, played, playing, self.quant.ticks(), &extra, ann.as_ref());
                 self.roll_time = roll_t0.elapsed();
                 match roll_action {
                     RollAction::Seek(t) => self.handle.send(Command::Seek(t)),
-                    RollAction::AddNote { start, pitch } => {
-                        if let Some(ti) = self.selected {
-                            let dur = self.quant.ticks();
-                            let vel = self.keymap.velocity;
-                            self.doc.edit("add note", |s| s.tracks[ti].notes.push(Note::new(start, dur, pitch, vel)));
-                            let t = &self.doc.song().tracks[ti];
-                            if let Some(i) = t.notes.iter().position(|n| n.start == start && n.pitch == pitch) {
-                                self.roll.selection.insert(i);
-                            }
-                            self.audition(ti as u16, pitch);
-                        }
-                    }
+                    RollAction::AddNote { start, pitch } => self.roll_add_note(start, pitch),
                     RollAction::MoveSelected { dt, dp } => self.move_selected(dt, dp),
                     RollAction::ResizeSelected { ddur } => {
                         if let Some(ti) = self.selected {
@@ -1579,7 +1570,7 @@ impl App {
                     egui::Grid::new("help").num_columns(2).spacing([24.0, 4.0]).show(ui, |ui| {
                         for (k, d) in [
                             ("Space", "play / stop"),
-                            ("Ctrl+R", "record into the selected track (1-bar count-in); with Loop on, every pass adds notes"),
+                            ("Ctrl+R", "record into the selected track (1-bar count-in); with Loop on, every pass adds notes. Notes are kept as played until Stop, which snaps them (Snap time, Snap key) as its own undo step and outlines the moved ones"),
                             ("Help > Tutorials", "step-by-step guides: first beat, melody, accompaniment, sounds, arranging"),
                             ("Home / End", "to start / to the last bar with notes (the roll scrolls there)"),
                             ("Ctrl+L", "loop on/off"),
@@ -1604,7 +1595,8 @@ impl App {
                             ("View > Wheels", "pitch bend ribbon (springs back) and mod wheel (vibrato) left of the piano; a MIDI keyboard's bend, mod wheel, aftertouch, CC 7 / CC 11 and program change work too"),
                             ("PageUp / PageDown", "octave up / down"),
                             ("F2 / F3", "key velocity down / up"),
-                            ("Ctrl+K", "scale lock (keys snap to the song key)"),
+                            ("Ctrl+T", "Snap time (on by default): notes you draw, step or record move to the Grid value when written (a recording at Stop); off, they stay where played"),
+                            ("Ctrl+K", "Snap key (off by default): notes you draw, step or record move to the nearest note of the song key when written; what you hear while playing never changes; drums excluded"),
                             ("Ctrl+H", "chord mode (one key = diatonic triad)"),
                             ("Tab", "piano roll / pattern grid"),
                             ("Click", "roll: add a note on the selected track"),
@@ -1742,7 +1734,7 @@ impl App {
         }
     }
 
-    /// Transport bar, second group: grid, step entry, scale and chord, the
+    /// Transport bar, second group: grid, step entry, the two snaps and chord, the
     /// view toggles and Follow.
     fn tools_row(&mut self, ui: &mut egui::Ui) {
         egui::ComboBox::from_id_salt("quant").selected_text(format!("Grid {}", self.quant.label())).show_ui(ui, |ui| {
@@ -1754,7 +1746,12 @@ impl App {
         if self.step_record && ui.button("Rest").on_hover_text("Enter: leave a rest, one grid step").clicked() {
             self.step_rest();
         }
-        ui.toggle_value(&mut self.scale_lock, "Scale").on_hover_text("Ctrl+K: keys snap to the song key");
+        if ui.add(egui::Button::selectable(self.snap_time, "Snap time")).on_hover_text("Ctrl+T: notes you draw or record move to the Grid value when they are written (a recording when you stop it). Off: they stay exactly where you play or draw them").clicked() {
+            self.toggle_snap_time();
+        }
+        if ui.add(egui::Button::selectable(self.snap_key, "Snap key")).on_hover_text("Ctrl+K: notes you draw or record move to the nearest note of the song key when they are written (a recording when you stop it); what you hear while playing never changes. Drums are left alone").clicked() {
+            self.toggle_snap_key();
+        }
         ui.toggle_value(&mut self.chord_mode, "Chord").on_hover_text("Ctrl+H: one key plays a diatonic triad");
         ui.separator();
         let roll = self.view == View::Roll;

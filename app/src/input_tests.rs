@@ -230,7 +230,7 @@ fn scale_pads_play_in_key_and_ignore_chord_mode() {
     app.doc.edit("key", |s| s.key = Some("A minor".into()));
     app.pads.follow_track(false);
     app.chord_mode = true;
-    app.scale_lock = true;
+    app.snap_key = true;
     kp(&mut app, Scancode::Kp1, true);
     assert_eq!(app.held.get(&HeldKey::Pad(8)), Some(&vec![69]), "I = A4 above middle C");
     kp(&mut app, Scancode::Kp1, false);
@@ -358,4 +358,31 @@ fn app_nes_chip() -> (engine::AudioEngine, App) {
     let (eng, mut app) = app("nes");
     app.selected = app.doc.song().tracks.iter().position(|t| !t.is_percussion());
     (eng, app)
+}
+
+/// Carlos's black-key probe: with Snap key on in an A minor song, the S key
+/// (C#) sounds C#, never D, and so do MIDI in and a finger on the piano.
+/// Snapping is an edit when notes are written, never a change to the sound.
+#[test]
+fn snap_key_never_changes_what_sounds() {
+    let (_eng, mut app) = app("nes");
+    app.selected = Some(0);
+    app.keymap.octave = 0;
+    app.doc.edit("key", |s| s.key = Some("A minor".into()));
+    app.snap_key = true;
+    kp(&mut app, Scancode::S, true);
+    assert_eq!(app.held.get(&HeldKey::Key(Scancode::S)), Some(&vec![49]), "S = C#3 sounds as C#3");
+    kp(&mut app, Scancode::S, false);
+    app.init_midi_in(Box::new(|| {}), false);
+    let sink = app.midi_in_sink.clone().unwrap();
+    sink.push(&[0x90, 61, 100]);
+    app.poll_midi_in();
+    assert_eq!(app.held.get(&HeldKey::Midi(61)), Some(&vec![61]), "MIDI C#4 sounds as C#4");
+    sink.push(&[0x80, 61, 0]);
+    app.poll_midi_in();
+    app.touch_down(7, 61);
+    assert_eq!(app.held.get(&HeldKey::Finger(7)), Some(&vec![61]));
+    app.touch_up(7);
+    assert!(app.held.is_empty());
+    assert!(app.doc.undo_labels().all(|l| l == "key"), "playing wrote nothing");
 }

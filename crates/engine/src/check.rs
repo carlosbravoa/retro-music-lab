@@ -349,7 +349,7 @@ pub fn check(song: &Song) -> Report {
         }
     } else if notes > 0 {
         if let Some((k, _)) = assist::detect_key(song) {
-            r.push(Level::Info, format!("no key: header; detected {} (add 'key: {}' so Scale lock and the harmony tools work)", k.name(), k.name()));
+            r.push(Level::Info, format!("no key: header; detected {} (add 'key: {}' so Snap key and the harmony tools work)", k.name(), k.name()));
         }
     }
 

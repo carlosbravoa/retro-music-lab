@@ -197,13 +197,13 @@ pub fn tutorials() -> Vec<Tutorial> {
                 },
                 Step {
                     title: "Stay in key",
-                    text: "Turn on Scale in the transport bar (Ctrl+K). The song key is shown next to it. Every key you press now snaps to the scale, so nothing you play sounds wrong. Chord (Ctrl+H) goes further: one key plays a whole chord.",
+                    text: "Turn on Snap key in the transport bar (Ctrl+K). The song key is shown next to it. What you hear is always the key you press; Snap key acts on what is written: a note you click in the roll or step in lands on the nearest note of the key, and a recording moves into the key when you stop it, the moved notes outlined for a few seconds (Ctrl+Z gives back what you played). Snap time, on by default, does the same for timing. Chord (Ctrl+H) goes further: one key plays a whole chord.",
                     prepare: nop,
-                    done: |a| a.scale_lock,
+                    done: |a| a.snap_key,
                 },
                 Step {
                     title: "Record",
-                    text: "Turn Loop off (Ctrl+L) so the song can grow, press ● and play a short melody after the count-in. Press ● again to stop; the notes land in the Lead track.",
+                    text: "Turn Loop off (Ctrl+L) so the song can grow, press ● and play a short melody after the count-in. Press ● again to stop; the notes land in the Lead track, moved onto the grid (and into the key with Snap key on) right after you stop.",
                     prepare: |a| {
                         a.looping = false;
                         a.apply_loop();
@@ -213,7 +213,7 @@ pub fn tutorials() -> Vec<Tutorial> {
                 },
                 Step {
                     title: "Tidy the timing",
-                    text: "Open the Assist tab and click Quantize under Timing. Every note of the selected track moves onto the grid chosen in the transport bar (Grid 1/16). Humanize does the opposite, Strict makes it sound like a real game soundtrack. Ctrl+Z if it was better before.",
+                    text: "Open the Assist tab and click Quantize under Timing. Every note of the selected track moves onto the grid chosen in the transport bar (Grid 1/16), the same as Snap time does to a recording, for notes written with it off or before. Humanize does the opposite, Strict makes it sound like a real game soundtrack. Ctrl+Z if it was better before.",
                     prepare: assist_tab,
                     done: |a| {
                         let q = a.quant.ticks().max(1);

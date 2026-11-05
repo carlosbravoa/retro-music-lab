@@ -27,6 +27,10 @@ pub struct Settings {
     pub quant_div: u32,
     pub quant_triplet: bool,
     pub metronome: bool,
+    /// Snap time (`snap_time=1`, the default): notes move to the grid when written.
+    pub snap_time: bool,
+    /// Snap key (`snap_key=0`, the default): notes move into the song key when written.
+    pub snap_key: bool,
     pub velocity: u8,
     pub octave: i32,
     pub soundfont: String,
@@ -103,7 +107,7 @@ fn path() -> Option<PathBuf> {
 impl Settings {
     /// Settings before the file is read.
     pub fn defaults() -> Settings {
-        Settings { quant_div: 4, velocity: 100, show_keys: true, show_scope: true, big_keys: crate::platform::touch_first(), key_rows: true, hints: true, midi_ch10_drums: true, show_pads: crate::platform::touch_first(), dock_open: true, show_ghosts: true, show_wheels: crate::platform::touch_first(), bend_range: 2, ..Default::default() }
+        Settings { quant_div: 4, snap_time: true, velocity: 100, show_keys: true, show_scope: true, big_keys: crate::platform::touch_first(), key_rows: true, hints: true, midi_ch10_drums: true, show_pads: crate::platform::touch_first(), dock_open: true, show_ghosts: true, show_wheels: crate::platform::touch_first(), bend_range: 2, ..Default::default() }
     }
 
     pub fn load() -> Settings {
@@ -140,6 +144,12 @@ impl Settings {
         }
         s.quant_triplet = get("quant_triplet") == Some("1");
         s.metronome = get("metronome") == Some("1");
+        if let Some(v) = get("snap_time") {
+            s.snap_time = v == "1";
+        }
+        if let Some(v) = get("snap_key") {
+            s.snap_key = v == "1";
+        }
         if let Some(v) = get("velocity").and_then(|v| v.parse().ok()) {
             s.velocity = v;
         }
@@ -237,7 +247,7 @@ impl Settings {
     /// The settings file's text.
     pub fn to_text(&self) -> String {
         format!(
-            "output={}\nmidi_port={}\ndevice_delay={}\nmidi_in_port={}\nmidi_ch10_drums={}\nquant_div={}\nquant_triplet={}\nmetronome={}\nvelocity={}\noctave={}\nsoundfont={}\nlast_file={}\nui_scale={}\nrecent={}\nshow_keys={}\nshow_scope={}\nbig_keys={}\nkey_rows={}\nhints={}\nshow_pads={}\npads={}\npads_track={}\nshow_channels={}\nroll_row_h={}\nvolume_lane={}\npan_lane={}\nshow_check={}\ndock_tab={}\ndock_open={}\nshow_ghosts={}\nshow_wheels={}\nbend_range={}\naudio_backend={}\ntutorials={}\n",
+            "output={}\nmidi_port={}\ndevice_delay={}\nmidi_in_port={}\nmidi_ch10_drums={}\nquant_div={}\nquant_triplet={}\nmetronome={}\nsnap_time={}\nsnap_key={}\nvelocity={}\noctave={}\nsoundfont={}\nlast_file={}\nui_scale={}\nrecent={}\nshow_keys={}\nshow_scope={}\nbig_keys={}\nkey_rows={}\nhints={}\nshow_pads={}\npads={}\npads_track={}\nshow_channels={}\nroll_row_h={}\nvolume_lane={}\npan_lane={}\nshow_check={}\ndock_tab={}\ndock_open={}\nshow_ghosts={}\nshow_wheels={}\nbend_range={}\naudio_backend={}\ntutorials={}\n",
             output_id(self.output),
             self.midi_port,
             self.device_delay.map(|ms| ms.to_string()).unwrap_or_else(|| "auto".to_string()),
@@ -246,6 +256,8 @@ impl Settings {
             self.quant_div,
             self.quant_triplet as u8,
             self.metronome as u8,
+            self.snap_time as u8,
+            self.snap_key as u8,
             self.velocity,
             self.octave,
             self.soundfont,
@@ -280,6 +292,27 @@ impl Settings {
 mod tests {
     use super::*;
     use crate::dock::Tab;
+
+    #[test]
+    fn the_snaps_round_trip_and_default_to_time_on_key_off() {
+        let d = Settings::defaults();
+        assert!(d.snap_time && !d.snap_key);
+        // a file from before the snaps keeps the defaults
+        let mut old = Settings::defaults();
+        old.parse("velocity=90\nmetronome=1\n");
+        assert!(old.snap_time && !old.snap_key);
+        for (t, k) in [(false, true), (true, true), (false, false)] {
+            let mut s = Settings::defaults();
+            s.pads_track = "auto".into();
+            s.snap_time = t;
+            s.snap_key = k;
+            let text = s.to_text();
+            assert!(text.contains(&format!("snap_time={}\nsnap_key={}\n", t as u8, k as u8)), "{text}");
+            let mut back = Settings::defaults();
+            back.parse(&text);
+            assert_eq!(back, s);
+        }
+    }
 
     #[test]
     fn the_dock_tab_and_open_state_round_trip() {

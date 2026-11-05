@@ -1,4 +1,4 @@
-//! Keys, scales and diatonic chords: the shared vocabulary of scale lock,
+//! Keys, scales and diatonic chords: the shared vocabulary of Snap key,
 //! chord mode, the harmony helper and the accompaniment generator.
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

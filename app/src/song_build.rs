@@ -236,11 +236,17 @@ mod tests {
         let swung = score::expand::swing_tick(app.doc.song(), u);
         // a little after the swung off-beat sixteenth: plain rounding would say beat 2
         app.add_to_take(0, swung + u / 5, swung + u / 5 + u, 60, 100);
-        assert_eq!(app.take[0].1.start, u);
+        assert_eq!(app.take[0].1.start, swung + u / 5, "kept as played until Stop");
+        let n = app.take[0].1.clone();
+        assert_eq!(app.snap_recorded_note(0, &n).start, u);
         // 0% swing: plain quantizing
         app.doc.edit("swing", |s| s.swing = 0.0);
         app.add_to_take(0, u + u / 5, 2 * u + u / 5, 60, 100);
-        assert_eq!(app.take[1].1.start, u);
+        let n = app.take[1].1.clone();
+        assert_eq!(app.snap_recorded_note(0, &n).start, u);
+        // Snap time off: the note stays where it was played
+        app.snap_time = false;
+        assert_eq!(app.snap_recorded_note(0, &n), n);
     }
 
     #[test]

@@ -188,10 +188,10 @@ fn hints_follow_the_state() {
     assert_eq!(app.hint().as_deref(), Some("Drag moves the 3 selected notes · edge drag resizes them"));
     app.roll.hover_selected = false;
     app.roll.selection.clear();
-    app.scale_lock = true;
+    app.snap_key = true;
     app.doc.edit("set key", |s| s.key = None);
-    assert!(app.hint().unwrap().starts_with("Scale lock is on"));
-    app.scale_lock = false;
+    assert!(app.hint().unwrap().starts_with("Snap key does nothing"));
+    app.snap_key = false;
     app.looping = true;
     app.loop_custom = Some((0, app.doc.song().ticks_per_bar()));
     assert!(app.hint().unwrap().starts_with("Looping bars 1-1"), "{:?}", app.hint());
@@ -219,7 +219,7 @@ fn start_jamming_sets_up_a_loop_to_play_over() {
     assert!(!song.tracks[sel].is_percussion());
     assert!(app.looping);
     assert_eq!(app.loop_range(), (0, 2 * bar));
-    assert!(app.scale_lock && app.key().is_some());
+    assert!(!app.snap_key && app.snap_time && app.key().is_some(), "no snap is switched on: what is played sounds");
     assert!(app.uist.show_keys && !app.metronome);
     assert_eq!(app.doc.undo_labels().collect::<Vec<_>>(), vec!["start jamming"]);
 }

@@ -28,8 +28,8 @@ impl App {
         if self.step_record {
             return Some(if touch { "Step: piano keys write a note at the playhead and advance by the grid (Step off)" } else { "Step: keys write a note at the playhead and advance by the grid (Ctrl+E off)" }.to_string());
         }
-        if self.scale_lock && self.key().is_none() {
-            return Some("Scale lock is on but the song has no key. Type one in the transport bar (e.g. A minor)".to_string());
+        if self.snap_key && self.key().is_none() {
+            return Some("Snap key does nothing until the song has a key. Type one in the transport bar (e.g. A minor)".to_string());
         }
         let n = self.roll.selection.len();
         if n > 0 && self.roll.hover_selected && !touch {
