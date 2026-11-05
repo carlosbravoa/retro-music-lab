@@ -113,32 +113,6 @@ fn fixed_label(ui: &mut egui::Ui, text: &str, chars: usize, align: egui::Align) 
 }
 
 impl App {
-    /// Write an autosave every two minutes while the song is dirty.
-    pub fn poll_autosave(&mut self) {
-        if !self.doc.dirty || self.doc.song().tracks.is_empty() {
-            return;
-        }
-        let due = self.last_autosave.map(|t| t.elapsed().as_secs() >= 120).unwrap_or(true);
-        if due {
-            self.autosave_now();
-        }
-    }
-
-    /// Write the autosave right away if there is unsaved work (also called when
-    /// Android sends the app to the background, where it may be killed).
-    pub fn autosave_now(&mut self) {
-        if !self.doc.dirty || self.doc.song().tracks.is_empty() {
-            return;
-        }
-        self.last_autosave = Some(std::time::Instant::now());
-        if let Some(p) = crate::library::autosave_path() {
-            if let Some(d) = p.parent() {
-                let _ = std::fs::create_dir_all(d);
-            }
-            let _ = std::fs::write(&p, self.doc.text());
-        }
-    }
-
     /// Loop the bars spanned by the selected notes.
     pub fn loop_selection(&mut self) {
         let Some(ti) = self.selected else { return };
@@ -223,6 +197,8 @@ impl App {
         let p = if p.extension().is_none() { p.with_extension("score") } else { p };
         match self.doc.save_as(&p) {
             Ok(()) => {
+                // the slot of the old path (or the untitled one) and of the new one
+                self.drop_autosave();
                 self.set_status(format!("Saved {}", p.display()));
                 self.path_field = p.display().to_string();
                 self.settings.push_recent(&p.display().to_string());
@@ -460,13 +436,23 @@ impl App {
                     }
                     ui.menu_button("Open recent", |ui| {
                         let recent = self.settings.recent.clone();
-                        if recent.is_empty() {
+                        let unsaved = self.leftover_slots();
+                        if recent.is_empty() && unsaved.is_empty() {
                             ui.label(RichText::new("empty").small().color(TEXT_DIM));
                         }
                         for r in recent {
                             if ui.button(&r).clicked() {
                                 self.open(PathBuf::from(&r));
                                 ui.close();
+                            }
+                        }
+                        if !unsaved.is_empty() {
+                            ui.separator();
+                            for s in unsaved {
+                                if ui.button(s.label()).on_hover_text("Autosaved changes that were never saved; opens them (Save keeps them)").clicked() {
+                                    self.open_slot(&s);
+                                    ui.close();
+                                }
                             }
                         }
                     });
@@ -481,6 +467,10 @@ impl App {
                     if ui.button("Save as…").clicked() {
                         ui.close();
                         self.save_as_dialog();
+                    }
+                    if ui.add_enabled(self.doc.dirty && self.doc.path.is_some(), egui::Button::new("Revert to saved")).on_hover_text("Drop the unsaved changes and reload the file").clicked() {
+                        ui.close();
+                        self.revert_to_saved();
                     }
                     if ui.button("Save as template…").on_hover_text("Keep the instruments and track layout for new songs").clicked() {
                         ui.close();
@@ -999,10 +989,10 @@ impl App {
         let avail = ui.available_width();
         let cols = (((avail - 32.0 + GAP) / (CARD.x + GAP)).floor() as usize).clamp(1, chips.len());
         let rows = chips.len().div_ceil(cols);
-        let autosave = crate::library::autosave_path().filter(|p| p.is_file());
+        let unsaved = self.leftover_slots();
         let recent: Vec<String> = self.settings.recent.iter().take(5).cloned().collect();
         // rough content height so the block sits a little above centre
-        let content_h = 120.0 + rows as f32 * (CARD.y + GAP) + 60.0 + if autosave.is_some() { 30.0 } else { 0.0 } + if recent.is_empty() { 0.0 } else { 30.0 + 22.0 * recent.len() as f32 } + 40.0;
+        let content_h = 120.0 + rows as f32 * (CARD.y + GAP) + 60.0 + if unsaved.is_empty() { 0.0 } else { 16.0 + 22.0 * unsaved.len() as f32 } + if recent.is_empty() { 0.0 } else { 30.0 + 22.0 * recent.len() as f32 } + 40.0;
         let top = ((ui.available_height() - content_h) * 0.4).max(16.0);
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
         ui.add_space(top);
@@ -1067,17 +1057,11 @@ impl App {
                 }
             });
 
-            if let Some(p) = autosave {
+            if !unsaved.is_empty() {
                 ui.add_space(16.0);
-                let age = std::fs::metadata(&p).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).map(|d| d.as_secs() / 60).unwrap_or(0);
-                let when = if age < 1 { "just now".to_string() } else if age < 60 { format!("{age} min ago") } else if age < 48 * 60 { format!("{} h ago", age / 60) } else { format!("{} days ago", age / 1440) };
-                if ui.link(RichText::new(format!("Recover unsaved work from {when}")).color(ACCENT)).clicked() {
-                    match score::load_path(&p) {
-                        Ok(song) => {
-                            self.load_song(song, None, "Recovered the autosave; use Save as… to keep it".into());
-                            self.doc.dirty = true;
-                        }
-                        Err(e) => self.set_status(format!("Autosave unreadable: {e}")),
+                for slot in &unsaved {
+                    if ui.link(RichText::new(slot.label()).color(ACCENT)).on_hover_text("Autosaved changes that were never saved; opens them (Save keeps them, File > Revert to saved drops them)").clicked() {
+                        self.open_slot(slot);
                     }
                 }
             }

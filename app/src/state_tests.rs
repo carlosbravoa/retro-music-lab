@@ -349,3 +349,198 @@ fn the_default_dock_tab_is_the_first_shown_one() {
     app.snapshot_settings();
     assert_eq!((app.settings.dock_tab, app.settings.dock_open), (Tab::Channels, false));
 }
+
+// ------------------------------------------------------------- autosave
+
+/// An app whose autosave slots go to a folder of this test alone (removed
+/// first), and a song file `tune.score` (a new NES song) next to it.
+fn autosave_app(name: &str) -> (engine::AudioEngine, App, std::path::PathBuf, std::path::PathBuf) {
+    let dir = std::env::temp_dir().join(format!("retromusiclab-autosave-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let (eng, handle) = engine::create(48000, 256, None);
+    let mut app = App::new(handle, "none".into());
+    app.autosave.dir = Some(dir.join("autosave"));
+    let file = dir.join("tune.score");
+    std::fs::write(&file, score::write_score(&engine::presets::new_song("nes"))).unwrap();
+    (eng, app, dir, file)
+}
+
+fn slots(dir: &std::path::Path) -> Vec<crate::autosave::Slot> {
+    crate::autosave::list(&dir.join("autosave"))
+}
+
+fn tempo_edit(app: &mut App, bpm: f64) {
+    app.doc.edit("tempo", |s| s.set_tempo_at(0, bpm));
+}
+
+#[test]
+fn an_edit_is_autosaved_three_seconds_later_and_a_clean_song_never() {
+    let (_eng, mut app, dir, _) = autosave_app("debounce");
+    app.load_song(engine::presets::new_song("nes"), None, String::new());
+    let t0 = Instant::now();
+    app.poll_autosave_at(t0 + std::time::Duration::from_secs(10));
+    assert!(slots(&dir).is_empty(), "a clean song writes nothing");
+    tempo_edit(&mut app, 99.0);
+    app.poll_autosave_at(t0);
+    app.poll_autosave_at(t0 + std::time::Duration::from_millis(2900));
+    assert!(slots(&dir).is_empty(), "not before three quiet seconds");
+    app.poll_autosave_at(t0 + std::time::Duration::from_secs(3));
+    let s = slots(&dir);
+    assert_eq!(s.len(), 1);
+    assert!(s[0].origin.is_none());
+    assert!(s[0].path.file_name().unwrap().to_string_lossy().starts_with("untitled-"));
+    assert_eq!(score::parse_score(&std::fs::read_to_string(&s[0].path).unwrap()).unwrap().bpm_at(0).round(), 99.0);
+    // a later edit goes to the same untitled slot
+    tempo_edit(&mut app, 101.0);
+    app.poll_autosave_at(t0 + std::time::Duration::from_secs(4));
+    app.poll_autosave_at(t0 + std::time::Duration::from_secs(7));
+    let s2 = slots(&dir);
+    assert_eq!(s2.len(), 1);
+    assert_eq!(s2[0].path, s[0].path);
+    assert_eq!(score::parse_score(&std::fs::read_to_string(&s2[0].path).unwrap()).unwrap().bpm_at(0).round(), 101.0);
+    // edits that never pause are written after two minutes anyway
+    let t1 = t0 + std::time::Duration::from_secs(10);
+    for i in 0..=121u64 {
+        tempo_edit(&mut app, 60.0 + i as f64);
+        app.poll_autosave_at(t1 + std::time::Duration::from_secs(i));
+    }
+    let bpm = score::parse_score(&std::fs::read_to_string(&s[0].path).unwrap()).unwrap().bpm_at(0).round();
+    assert!(bpm >= 170.0, "the fallback wrote a recent revision, got {bpm}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn save_and_save_as_delete_the_slot() {
+    let (_eng, mut app, dir, file) = autosave_app("save");
+    app.open(file.clone());
+    tempo_edit(&mut app, 99.0);
+    app.autosave_now();
+    assert_eq!(slots(&dir).len(), 1);
+    app.save();
+    assert!(slots(&dir).is_empty(), "Save deletes the slot");
+    assert!(!app.doc.dirty);
+    // Save as from an untitled song deletes the untitled slot
+    app.load_song(engine::presets::new_song("nes"), None, String::new());
+    tempo_edit(&mut app, 98.0);
+    app.autosave_now();
+    assert_eq!(slots(&dir).len(), 1);
+    app.save_to(dir.join("other.score"));
+    assert!(slots(&dir).is_empty(), "Save as deletes the untitled slot");
+    // Save as from a song with a path deletes its slot too
+    tempo_edit(&mut app, 97.0);
+    app.autosave_now();
+    assert_eq!(slots(&dir).len(), 1);
+    app.save_to(dir.join("third.score"));
+    assert!(slots(&dir).is_empty(), "Save as deletes the old path's slot");
+    assert!(!dir.join("autosave").read_dir().unwrap().any(|e| e.unwrap().path().extension().is_some_and(|x| x == "origin")), "sidecars go with their slots");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn opening_a_song_with_a_differing_slot_restores_the_changes() {
+    let (_eng, mut app, dir, file) = autosave_app("open");
+    let saved = std::fs::read_to_string(&file).unwrap();
+    app.open(file.clone());
+    tempo_edit(&mut app, 99.0);
+    // replacing the document writes the slot first
+    app.load_song(engine::presets::new_song("gameboy"), None, String::new());
+    assert_eq!(slots(&dir).len(), 1, "the replaced song's work is in its slot");
+    app.open(file.clone());
+    assert!(app.doc.dirty, "restored work is unsaved");
+    assert_eq!(app.doc.path.as_deref(), Some(file.as_path()));
+    assert_eq!(app.doc.song().bpm_at(0).round(), 99.0);
+    assert!(app.status_line.starts_with("Restored unsaved changes to tune.score from "), "{}", app.status_line);
+    assert!(app.status_line.ends_with("Save keeps them, File > Revert to saved drops them"), "{}", app.status_line);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), saved, "the file itself is untouched");
+    // a slot identical to its file is deleted and the file opens clean
+    let slot = crate::autosave::slot_for(&dir.join("autosave"), &file);
+    std::fs::write(&slot, &saved).unwrap();
+    app.doc.dirty = false;
+    app.open(file.clone());
+    assert!(!app.doc.dirty);
+    assert!(!slot.exists(), "an identical slot is deleted");
+    assert!(app.status_line.starts_with("Loaded "), "{}", app.status_line);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn startup_restores_the_newest_differing_slot_and_skips_identical_ones() {
+    let (_eng, mut app, dir, file) = autosave_app("startup");
+    let adir = dir.join("autosave");
+    let other = dir.join("other.score");
+    let saved = score::write_score(&engine::presets::new_song("nes"));
+    std::fs::write(&other, &saved).unwrap();
+    let mut changed = engine::presets::new_song("nes");
+    changed.set_tempo_at(0, 133.0);
+    let mut untitled = engine::presets::new_song("c64");
+    untitled.set_tempo_at(0, 77.0);
+    // oldest: an untitled song; middle: tune.score changed; newest: other.score unchanged
+    let now = std::time::SystemTime::now();
+    let at = |p: &std::path::Path, ago: u64| {
+        let f = std::fs::File::options().write(true).open(p).unwrap();
+        f.set_modified(now - std::time::Duration::from_secs(ago)).unwrap();
+    };
+    let u = adir.join("untitled-1000.score");
+    crate::autosave::write(&u, None, &score::write_score(&untitled)).unwrap();
+    at(&u, 300);
+    let t = crate::autosave::slot_for(&adir, &file);
+    crate::autosave::write(&t, Some(&file), &score::write_score(&changed)).unwrap();
+    at(&t, 200);
+    let o = crate::autosave::slot_for(&adir, &other);
+    crate::autosave::write(&o, Some(&other), &saved).unwrap();
+    at(&o, 100);
+    assert!(app.restore_newest());
+    assert_eq!(app.doc.path.as_deref(), Some(file.canonicalize().unwrap().as_path()));
+    assert!(app.doc.dirty);
+    assert_eq!(app.doc.song().bpm_at(0).round(), 133.0);
+    assert!(app.status_line.starts_with("Restored unsaved changes to tune.score from "), "{}", app.status_line);
+    assert!(!o.exists(), "the identical slot was deleted on the way");
+    assert!(u.exists(), "other slots stay for later");
+    // the start page and Open recent offer the one left
+    let left = app.leftover_slots();
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].path, u);
+    assert!(left[0].label().starts_with("Unsaved: untitled song, "), "{}", left[0].label());
+    app.open_slot(&left[0]);
+    assert!(app.doc.path.is_none());
+    assert_eq!(app.doc.song().bpm_at(0).round(), 77.0);
+    assert!(app.status_line.starts_with("Restored unsaved changes to an untitled song from "), "{}", app.status_line);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn revert_to_saved_reloads_the_file_and_drops_the_slot() {
+    let (_eng, mut app, dir, file) = autosave_app("revert");
+    app.open(file.clone());
+    let bpm = app.doc.song().bpm_at(0);
+    tempo_edit(&mut app, 99.0);
+    app.autosave_now();
+    assert_eq!(slots(&dir).len(), 1);
+    app.revert_to_saved();
+    assert!(!app.doc.dirty);
+    assert_eq!(app.doc.song().bpm_at(0), bpm);
+    assert!(slots(&dir).is_empty());
+    assert_eq!(app.status_line, "Reverted to the saved file");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn old_single_autosave_moves_into_the_folder_and_untitled_slots_are_capped() {
+    let dir = std::env::temp_dir().join(format!("retromusiclab-autosave-{}-migrate", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("autosave.score"), "# SCORE v2\n").unwrap();
+    let adir = dir.join("autosave");
+    crate::autosave::migrate_old(&dir, &adir);
+    assert!(!dir.join("autosave.score").exists());
+    let s = crate::autosave::list(&adir);
+    assert_eq!(s.len(), 1);
+    assert!(s[0].origin.is_none());
+    for i in 0..7 {
+        let p = crate::autosave::new_untitled(&adir);
+        crate::autosave::write(&p, None, &format!("# SCORE v2\n# {i}\n")).unwrap();
+    }
+    assert_eq!(crate::autosave::list(&adir).len(), crate::autosave::MAX_UNTITLED);
+    let _ = std::fs::remove_dir_all(&dir);
+}

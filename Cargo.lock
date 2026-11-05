@@ -1329,6 +1329,7 @@ dependencies = [
  "egui",
  "egui_sdl2_gl",
  "engine",
+ "libc",
  "mcp",
  "midir",
  "rfd",

@@ -8,6 +8,7 @@
 
 mod arrange_ui;
 mod assist_ui;
+mod autosave;
 mod bridge;
 mod clipboard;
 mod crash;
@@ -146,7 +147,8 @@ pub struct App {
     /// The sound picker, when open ([`sound_picker`]).
     pub picker: Option<sound_picker::PickerState>,
     pub quit: bool,
-    pub last_autosave: Option<std::time::Instant>,
+    /// Continuous autosave of the open document to its side file ([`autosave`]).
+    pub autosave: autosave::AutosaveState,
     /// The unsaved song as text for the panic hook ([`crash`]), and the
     /// document (revision, dirty) it was taken at.
     pub recovery: crash::RecoverySlot,
@@ -289,7 +291,7 @@ impl App {
             tracks_ui: tracks_ui::TracksState::default(),
             picker: None,
             quit: false,
-            last_autosave: None,
+            autosave: Default::default(),
             recovery: std::sync::Arc::new(std::sync::Mutex::new(None)),
             recovery_rev: None,
             selected: None,
@@ -799,9 +801,13 @@ impl App {
             return;
         }
         self.recovery_rev = Some(rev);
-        let text = (self.doc.dirty && !self.doc.song().tracks.is_empty()).then(|| self.doc.text());
+        let rec = if self.doc.dirty && !self.doc.song().tracks.is_empty() {
+            self.recovery_target().map(|(slot, origin)| crash::Recovery { slot, origin, text: self.doc.text() })
+        } else {
+            None
+        };
         if let Ok(mut slot) = self.recovery.lock() {
-            *slot = text;
+            *slot = rec;
         }
     }
 
@@ -994,7 +1000,16 @@ impl App {
         self.doc.song().key.as_deref().and_then(Key::parse)
     }
 
+    /// Open a song file. When its autosave slot holds changes the file
+    /// lacks, the slot is loaded instead (dirty, path = the file); the file
+    /// itself is untouched.
     pub fn open(&mut self, path: PathBuf) {
+        self.autosave_now();
+        if let Some(slot) = self.pending_slot_for(&path) {
+            if self.restore_slot(&slot) {
+                return;
+            }
+        }
         match score::load_path(&path) {
             Ok(song) => {
                 let n: usize = song.tracks.iter().map(|t| t.notes.len()).sum();
@@ -1005,7 +1020,16 @@ impl App {
         }
     }
 
+    /// Replace the document. Unsaved work in the old one is written to its
+    /// autosave slot first, so nothing is lost.
     pub fn load_song(&mut self, song: Song, path: Option<PathBuf>, msg: String) {
+        self.autosave_now();
+        self.replace_document(song, path, msg);
+    }
+
+    /// [`App::load_song`] without the autosave of the old document (Revert to saved).
+    pub(crate) fn replace_document(&mut self, song: Song, path: Option<PathBuf>, msg: String) {
+        self.autosave_reset();
         self.set_status(msg);
         if let Some(p) = &path {
             self.settings.push_recent(&p.display().to_string());
@@ -1037,9 +1061,7 @@ impl App {
                 self.set_status(format!("Saved {}", p.display()));
                 self.path_field = p.display().to_string();
                 self.settings.push_recent(&p.display().to_string());
-                if let Some(a) = library::autosave_path() {
-                    let _ = std::fs::remove_file(a);
-                }
+                self.drop_autosave();
             }
             Err(e) => self.set_status(format!("Save failed: {e}")),
         }
@@ -2343,7 +2365,11 @@ pub fn run() -> Result<()> {
     let mut event_pump = sdl.event_pump().map_err(anyhow::Error::msg)?;
 
     let mut app = App::new(handle, "no SoundFont".into());
-    crash::install(app.recovery.clone(), library::autosave_path());
+    if let (Some(base), Some(dir)) = (library::base(), autosave::default_dir()) {
+        autosave::migrate_old(&base, &dir);
+    }
+    app.autosave.dir = autosave::default_dir();
+    crash::install(app.recovery.clone());
     let sf_wake = UiWaker::new(&sdl);
     app.wake = Some(std::sync::Arc::new(move || if let Some(w) = &sf_wake { w.wake() }));
     if let Some(p) = sf_path {
@@ -2386,6 +2412,10 @@ pub fn run() -> Result<()> {
         }
     }
     app.push_song();
+    // Work in progress comes back by itself: the newest autosave slot that
+    // differs from its file opens, unless the command line names a song.
+    let restored = arg_path.is_none() && cli.demo.is_none() && cli.tutorial.is_none() && app.restore_newest();
+    let restored_msg = restored.then(|| app.status_line.clone());
     if let Some(p) = arg_path {
         app.open(p);
     }
@@ -2399,6 +2429,10 @@ pub fn run() -> Result<()> {
         app.set_status("Loading SoundFont…");
     }
     if let Some(m) = migrated {
+        app.set_status(m);
+    }
+    if let Some(m) = restored_msg {
+        // after "Loading SoundFont…", which would hide it
         app.set_status(m);
     }
     if cli.grid {
@@ -2624,6 +2658,8 @@ pub fn run() -> Result<()> {
     if let Some(s) = stats.as_mut() {
         s.total();
     }
+    // every way out of the loop (window closed, File > Quit, --frames) ends here
+    app.autosave_now();
     app.save_settings();
     app.close_midi_port();
     app.midi_in.clear();

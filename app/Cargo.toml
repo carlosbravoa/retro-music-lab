@@ -26,6 +26,8 @@ anyhow = { workspace = true }
 sdl2 = { version = "0.38", default-features = false }
 egui_sdl2_gl = { version = "0.33", default-features = false }
 egui = "0.33"
+# localtime_r for the autosave times ("restored from yesterday 14:32")
+libc = "0.2"
 
 # Native file dialogs and midir have no Android backend; the Android build
 # gets an in-app file browser (filebrowser.rs) and MIDI through the host's

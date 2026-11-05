@@ -54,10 +54,6 @@ fn copy_dir(from: &Path, to: &Path) -> std::io::Result<usize> {
     Ok(n)
 }
 
-pub fn autosave_path() -> Option<PathBuf> {
-    base().map(|b| b.join("autosave.score"))
-}
-
 pub fn dir(kind: &str) -> Option<PathBuf> {
     base().map(|b| b.join(kind))
 }

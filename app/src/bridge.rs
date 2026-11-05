@@ -125,6 +125,8 @@ impl App {
             }
             Request::SongReplace { text } => {
                 let song = score::parse_score(&text).map_err(|e| e.to_string())?;
+                // the work before the agent's song stays in the slot as well as in undo
+                self.autosave_now();
                 self.doc.replace("agent: replace song", song);
                 self.selected = self.selected.filter(|s| *s < self.doc.song().tracks.len()).or(Some(0));
                 Ok(song_info(self))
@@ -331,6 +333,7 @@ impl App {
                 } else {
                     self.doc.save().map_err(|e| e.to_string())?;
                 }
+                self.drop_autosave();
                 self.path_field = self.doc.path.as_ref().map(|p| p.display().to_string()).unwrap_or_default();
                 Ok(json!({"path": self.doc.path.as_ref().map(|p| p.display().to_string())}))
             }
