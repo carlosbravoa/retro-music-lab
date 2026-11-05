@@ -46,7 +46,7 @@ dialogs through the xdg-desktop-portal) connect automatically. `alsa` and
 `removable-media` are manual. The MCP server binds only `127.0.0.1`, which
 `network-bind` covers.
 
-Inside the snap, settings, the library and the crash autosave live under
+Inside the snap, settings, the library and the autosave folder live under
 `~/snap/retro-music-lab/current/.config/retromusiclab/` (the app follows
 `$XDG_CONFIG_HOME`, which snapd points into `$SNAP_USER_DATA`).
 

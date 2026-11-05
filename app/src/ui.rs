@@ -1636,7 +1636,7 @@ impl App {
                             ("Edit > History", "jump back or forward several steps at once"),
                             ("Follow (transport)", "scroll the roll with the playhead; scrolling away pauses it (the button dims) until the playhead is back in view, you press play, or you click Follow again"),
                             ("oct - + / vel (status bar)", "octave and velocity of the keyboard and on-screen piano"),
-                            ("Ctrl+S", "save"),
+                            ("Ctrl+S", "save; unsaved work is also autosaved to a side file and comes back on the next start (File > Revert to saved drops it)"),
                             ("Wheel / Shift+wheel / Ctrl+wheel", "roll: scroll pitch / scroll time / zoom time about the pointer"),
                             ("Ctrl+Shift+wheel / Alt+wheel", "roll: taller or shorter rows about the pointer (View > Zoom rows; touch: pinch, or − + Fit in the roll header)"),
                             ("Ctrl+= / Ctrl+- / Ctrl+0", "UI scale"),

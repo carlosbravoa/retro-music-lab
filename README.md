@@ -43,7 +43,7 @@ build and the touch gestures.
 ## Run
 
 ```sh
-retromusiclab                          # the start page: new song, Start jamming, demos, tutorials
+retromusiclab                          # the start page (or the unsaved work of last time, restored)
 retromusiclab song.score --play        # or song.mid
 retromusiclab --demo nes               # a demo per chip: nes gameboy c64 atari gm
 retromusiclab song.score --check       # validate (headless; exit 1 on errors)
@@ -57,6 +57,10 @@ speakers or a MIDI device (every track on its own channel, arpeggios,
 volume and pan lanes included, noise drums on channel 10), or both, lined
 up by delaying the device one audio buffer. The roll's Vol and Pan lanes
 automate a track's volume and pan.
+
+Closing never asks to save: unsaved work is autosaved to a side file (never
+over your song) and the next start opens it again; Save keeps it, File >
+Revert to saved drops it.
 
 F1 in the app lists every shortcut; Help > Tutorials has five short guided
 tours. For coding agents: `skills/retromusiclab-score/` (a Claude Code skill)

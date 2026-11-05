@@ -36,6 +36,9 @@ Retro Music Lab opens on the start page (also File > New):
   sound, arranging and exporting. Each step ticks itself off when you have
   done it, and the last step links to the matching section of this manual.
   `retromusiclab --tutorial first-beat` starts one from the command line.
+- **Unsaved: …** links (when there are any) open work that was autosaved
+  but never saved. If you closed the app with unsaved changes, it skips the
+  start page and opens that song again (see Saving and exporting).
 
 F1 lists every shortcut. With View > Hints on, the status bar suggests what
 to do next when nothing else is going on.
@@ -379,11 +382,30 @@ exports write what they sound like, and the checker counts them):
 ## Saving and exporting
 
 - **Save** (Ctrl+S) writes a `.score`: plain text you can read, diff, edit by
-  hand or hand to a coding agent (format: `docs/score-format-v2.md`). The app
-  autosaves a backup every two minutes while you work, when it goes to the
-  background on Android, and if it ever crashes (the last edit is kept);
-  the start page then offers to recover it (`~/.config/retromusiclab/autosave.score`,
-  the app's private storage on Android).
+  hand or hand to a coding agent (format: `docs/score-format-v2.md`).
+- **Autosave.** You never lose work by closing the app, and it never asks
+  whether to save. While a song has unsaved changes the app keeps a copy
+  in a side file, never over the song's own file: about three seconds after
+  your last edit (at least every two minutes while you keep editing),
+  before New, Open, a demo or Start jamming replace the song, when you
+  quit, when Android sends the app to the background, and if it ever
+  crashes. The title's `•` tells the song has unsaved changes.
+- **Restore.** The next start opens the newest unsaved work by itself (when
+  no song is named on the command line), and the status bar says
+  `Restored unsaved changes to tune.score from 14:32 · Save keeps them,
+  File > Revert to saved drops them`. Opening a song that has unsaved work
+  waiting does the same: you get your changes, the file on disk is still
+  the last saved one. **Save** keeps the changes and removes the side file.
+- **File > Revert to saved** drops the unsaved changes and reloads the file
+  (enabled while a song with a file has unsaved changes).
+- **Other unsaved work** (another song you edited, or an untitled one) is
+  listed on the start page and at the bottom of **File > Open recent**:
+  `Unsaved: tune.score, yesterday 14:32`. Up to five untitled songs are
+  kept. The side files live in `~/.config/retromusiclab/autosave/` (the
+  app's private storage on Android): one `.score` per song, named after the
+  song with a short code, and a `.origin` file next to it naming the song's
+  file. A side file that matches its song exactly is deleted when the app
+  looks at it.
 - **File > Export > MIDI file** writes a standard MIDI file as the song
   plays (repeats, echoes, transposed sections and swing included); chip
   effects travel as CC hints (CC1 vibrato, CC70 duty, CC65/5 slide).
@@ -489,7 +511,7 @@ accurate, plus the chips in use and the edit history.
 
 Settings live in `~/.config/retromusiclab/settings` (sound output and MIDI ports, grid,
 metronome, velocity, octave, SoundFont path, recent files, pad banks, which
-dock tab is open), next to the autosave, instrument presets and templates.
+dock tab is open), next to the autosave folder, instrument presets and templates.
 The app was called Chipsmith before: on the first start under the new name,
 `~/.config/chipsmith` is copied to `~/.config/retromusiclab` (the status bar
 says so; the old folder stays). The UI follows the screen's DPI; `--scale 2`, `--size
