@@ -450,8 +450,8 @@ fn opening_a_song_with_a_differing_slot_restores_the_changes() {
     assert!(app.doc.dirty, "restored work is unsaved");
     assert_eq!(app.doc.path.as_deref(), Some(file.as_path()));
     assert_eq!(app.doc.song().bpm_at(0).round(), 99.0);
-    assert!(app.status_line.starts_with("Restored unsaved changes to tune.score from "), "{}", app.status_line);
-    assert!(app.status_line.ends_with("Save keeps them, File > Revert to saved drops them"), "{}", app.status_line);
+    assert!(app.status_line.starts_with("Restored unsaved tune.score from "), "{}", app.status_line);
+    assert!(!app.status_line.contains("…"), "{}", app.status_line);
     assert_eq!(std::fs::read_to_string(&file).unwrap(), saved, "the file itself is untouched");
     // a slot identical to its file is deleted and the file opens clean
     let slot = crate::autosave::slot_for(&dir.join("autosave"), &file);
@@ -494,7 +494,7 @@ fn startup_restores_the_newest_differing_slot_and_skips_identical_ones() {
     assert_eq!(app.doc.path.as_deref(), Some(file.canonicalize().unwrap().as_path()));
     assert!(app.doc.dirty);
     assert_eq!(app.doc.song().bpm_at(0).round(), 133.0);
-    assert!(app.status_line.starts_with("Restored unsaved changes to tune.score from "), "{}", app.status_line);
+    assert!(app.status_line.starts_with("Restored unsaved tune.score from "), "{}", app.status_line);
     assert!(!o.exists(), "the identical slot was deleted on the way");
     assert!(u.exists(), "other slots stay for later");
     // the start page and Open recent offer the one left
@@ -505,7 +505,7 @@ fn startup_restores_the_newest_differing_slot_and_skips_identical_ones() {
     app.open_slot(&left[0]);
     assert!(app.doc.path.is_none());
     assert_eq!(app.doc.song().bpm_at(0).round(), 77.0);
-    assert!(app.status_line.starts_with("Restored unsaved changes to an untitled song from "), "{}", app.status_line);
+    assert!(app.status_line.starts_with("Restored unsaved untitled song from "), "{}", app.status_line);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

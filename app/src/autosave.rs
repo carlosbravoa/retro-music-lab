@@ -360,9 +360,10 @@ impl App {
         };
         let name = match &slot.origin {
             Some(_) => slot.name(),
-            None => "an untitled song".into(),
+            None => "untitled song".into(),
         };
-        let msg = format!("Restored unsaved changes to {name} from {} · Save keeps them, File > Revert to saved drops them", when_label(slot.modified, SystemTime::now(), false));
+        // short enough for the tablet's status bar; the Revert item's hover text explains the rest
+        let msg = format!("Restored unsaved {name} from {}", when_label(slot.modified, SystemTime::now(), false));
         self.load_song(song, slot.origin.clone(), msg);
         self.doc.dirty = true;
         self.autosave.slot = Some((slot.origin.clone(), slot.path.clone()));

@@ -392,8 +392,7 @@ exports write what they sound like, and the checker counts them):
   crashes. The title's `•` tells the song has unsaved changes.
 - **Restore.** The next start opens the newest unsaved work by itself (when
   no song is named on the command line), and the status bar says
-  `Restored unsaved changes to tune.score from 14:32 · Save keeps them,
-  File > Revert to saved drops them`. Opening a song that has unsaved work
+  `Restored unsaved tune.score from 14:32`. Opening a song that has unsaved work
   waiting does the same: you get your changes, the file on disk is still
   the last saved one. **Save** keeps the changes and removes the side file.
 - **File > Revert to saved** drops the unsaved changes and reloads the file
