@@ -27,8 +27,10 @@ Retro Music Lab opens on the start page (also File > New):
 - **Start a new song with** a chip: NES (2A03), Game Boy, C64 (SID), Atari
   (POKEY) or General MIDI. Every new song has three tracks, Lead, Bass and
   Drums, with sounds that suit the chip.
-- **Start jamming** sets up a looping NES beat with scale lock on, so the
-  keyboard plays in key over it at once.
+- **Start jamming** sets up a looping NES beat in A minor (when the song
+  has no key) with the lead selected and the piano showing, so you can play
+  over it at once. Every key sounds as itself; turn on Snap key if you want
+  what you record moved into the key.
 - **Hear a demo** loads and plays an 8-bar demo for a chip.
 - **Open…** loads a `.score` (the app's own plain-text format) or a `.mid`.
 - **Learn** lists five interactive tutorials (also Help > Tutorials): your
@@ -60,8 +62,8 @@ another one the same way, without a restart.
 - **Transport** (top): ◀◀ to the start (Home), play / stop (Space), record
   (Ctrl+R), undo ↶ and redo ↷, Loop (Ctrl+L), Click (the metronome, Ctrl+M),
   the position as bar:beat, tempo, time signature and key, the Grid (note
-  value for snapping and quantizing), Step (step entry), Scale (scale lock),
-  Chord (chord mode), Roll / Grid (the two editors, Tab), Follow (scroll with
+  value for snapping and quantizing), Step (step entry), Snap time and Snap
+  key (see [Snapping](#snapping)), Chord (chord mode), Roll / Grid (the two editors, Tab), Follow (scroll with
   the playhead; scrolling the time axis away pauses it and dims the button
   until the playhead is back in view, play starts, or you click Follow).
 - **Sections** strip: the song's sections, a name box, + section and Vary
@@ -90,15 +92,20 @@ another one the same way, without a restart.
 - **PC keyboard**: `Z`–`/` plays from C3, `Q`–`]` from C4. PageUp / PageDown
   shift the octave, F2 / F3 the velocity (also oct and vel in the status
   bar). Esc stops every note.
-- **Scale lock** (Scale, Ctrl+K): keys snap to the song key, so no note is
-  wrong. **Chord mode** (Chord, Ctrl+H): one key plays the diatonic triad
-  on that note.
+- **What you hear is what you press.** A key, a pad, a finger on the piano
+  or a MIDI note always sounds as itself. Snapping to the grid or the key
+  happens when notes are written, not while you play (see
+  [Snapping](#snapping)).
+- **Chord mode** (Chord, Ctrl+H): one key plays a triad: the key you
+  press, with the third and fifth of the song key's chord on it above (a
+  note outside the key keeps its own pitch and takes the chord of the
+  nearest key note).
 - **MIDI input**: Setup tab > Input picks a port, `all inputs`, or none
   (`--midi-in name` or `--midi-in all` for one run); the choice is
   remembered. The desktop build also opens a virtual ALSA port, `Retro Music Lab
   in`, that any program can send to (`aconnect 'Arturia KeyStep' 'Retro Music Lab
   in'`, `aplaymidi -p 'Retro Music Lab in' song.mid`). Notes play the selected
-  track at the controller's velocity, with scale lock and chord mode. With
+  track at the controller's velocity, with chord mode. With
   *Channel 10 plays the drum track* on (the default), channel 10 goes to the
   drum track whatever is selected. The sustain pedal holds notes, CC 120/123
   stop everything, MIDI Start / Continue / Stop drive the transport.
@@ -136,8 +143,11 @@ another one the same way, without a restart.
 
 In the **piano roll** (Roll, Tab switches):
 
-- Click adds a note on the selected track (the Grid sets its length), drag
-  moves notes, drag a note's right edge to resize, Delete removes the
+- Click adds a note on the selected track (the Grid sets its length; with
+  Snap time it starts on the grid line before the pointer, off exactly
+  under it; with Snap key a note on a row outside the key lands on the
+  nearest key row and the status bar says so, e.g. `C#4 → D4 (Snap key)`), drag
+  moves notes (by whole grid steps with Snap time, freely without), drag a note's right edge to resize, Delete removes the
   selection. Drag on empty space draws a selection box (Shift adds, Ctrl
   toggles; on touch, turn on Select in the roll header first). Shift+click
   or Ctrl+click adds one note to the selection (again takes it out; Ctrl+click
@@ -177,21 +187,53 @@ the cursor. Right-click a bar row's position for the tempo menu.
 
 **Step entry** (Step, Ctrl+E): with the transport stopped, every key you
 press writes a note at the playhead and moves on by the grid (a chord in
-chord mode); Enter, or the Rest button beside Step, leaves a rest. Ctrl+Shift+L
+chord mode; with Snap time off the note starts at the playhead exactly;
+with Snap key a note outside the key is written on the nearest key note,
+also in the pattern grid); Enter, or the Rest button beside Step, leaves a rest. Ctrl+Shift+L
 loops the bars of the selection.
 
 ## Recording
 
 Press record (Ctrl+R): a one-bar count-in clicks, then everything you play
-on the selected track (keyboard, MIDI, pads) is written, snapped to the
-grid. With Loop on, every pass adds notes, so you can build a drum part a
-hit at a time; without it recording runs on past the end of the song. Pads
-and channel-10 notes record into the track they play on. Notes played
-against a swung song have the swing taken out before quantizing, so they
-land on the straight grid and play swung. Inside a repeated section's
-second pass, notes land in the bars the section repeats.
+on the selected track (keyboard, MIDI, pads) is written exactly as you
+played it, so the roll shows your timing while you record. With Loop on,
+every pass adds notes (each pass is committed when the loop wraps), so you
+can build a drum part a hit at a time; without it recording runs on past
+the end of the song. Pads and channel-10 notes record into the track they
+play on. Inside a repeated section's second pass, notes land in the bars
+the section repeats.
+
+When you stop, the recording is snapped (see [Snapping](#snapping)):
+everything recorded since you pressed record, every pass, in one go. The
+status bar says what happened, e.g. `Recorded 14 notes into track 1 · 12
+moved to 1/16, 3 into A minor (Ctrl+Z undoes the snap)`. The snap is its
+own undo step after the recording, so one Ctrl+Z gives back exactly what
+you played and a second one removes the take.
 
 Assist > Timing tidies a take afterwards (see [Assist](#assist)).
+
+## Snapping
+
+Two toggles in the transport bar decide what happens to notes when they are
+written. Neither ever changes what you hear while you play.
+
+- **Snap time** (Ctrl+T, on by default): notes move to the Grid value.
+  A recording is snapped when you stop it, start and length; notes played
+  against a swung song have the swing taken out first, so a late off-beat
+  lands on the straight grid and plays swung again. A note you click in
+  the roll starts on the grid, a drag moves by whole grid steps, step entry
+  writes on the grid. Off, notes stay exactly where you played, clicked or
+  dragged them (the grid lines are still drawn; resizing still goes by the
+  grid). A raw note keeps its played timing on a swung song too: only a
+  note exactly on an off-beat grid line is swung.
+- **Snap key** (Ctrl+K, off by default): notes outside the song key move to
+  its nearest note (half way between, they go up), a recording when you
+  stop it, a note you click or step in at once. Drum tracks are left
+  alone. With no key in the song it does nothing (the status bar hint says
+  so).
+
+Notes a snap moved are outlined in orange for about three seconds, with a
+faint ghost where they were. Both toggles are remembered.
 
 ## Sounds
 
@@ -530,7 +572,7 @@ short for a tab, its body scrolls.
 ## Keyboard shortcuts
 
 Space play / stop · Home / End start / last bar · Ctrl+R record · Ctrl+L
-loop · Ctrl+M metronome · Ctrl+K scale lock · Ctrl+H chord mode · Ctrl+E step
+loop · Ctrl+M metronome · Ctrl+T Snap time · Ctrl+K Snap key · Ctrl+H chord mode · Ctrl+E step
 entry · Tab roll / grid · Ctrl+S save · Ctrl+O open · Ctrl+Z / Ctrl+Y undo /
 redo · Ctrl+A select all · Ctrl+C / Ctrl+X / Ctrl+V copy, cut, paste ·
 Ctrl+Shift+V paste after the track · Ctrl+D duplicate · Ctrl+I sound picker · Ctrl+Shift+L loop the

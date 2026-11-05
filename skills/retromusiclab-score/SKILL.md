@@ -83,7 +83,7 @@ retromusiclab song.mid --save song.score           # MIDI -> .score (GM tracks)
   to kick and snare). Stay within the real budget in that case.
 - **Bass on NES is the triangle** (no volume envelope, one octave lower than it
   looks is fine). On Game Boy use `voice=wave wave=bass`. On C64 a filtered saw.
-- **Key.** Always set `key:`; the app's Scale lock, the harmony tools and the
+- **Key.** Always set `key:`; the app's Snap key, the harmony tools and the
   checker use it. Stay diatonic except deliberate passing tones.
 - **Velocity** is 1..127 and shapes software envelopes; `v100` normal, `v80`
   for off-beats, `v120` accents. NES triangle ignores it.
