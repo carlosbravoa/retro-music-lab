@@ -5,18 +5,32 @@ with the `rust` plugin and the `gnome` extension. It bundles the FluidR3 GM
 SoundFont and two font families (licenses: `docs/licenses.md`), so General
 MIDI and the UI work with nothing else installed.
 
-Status (2026-11-02): the yaml passes `snapcraft expand-extensions` (schema
-and extension expansion, offline); the snap has not been built yet because
-the disk had 7.6 GB free.
+Status (2026-11-06): built with snapcraft 9.2.1 in LXD,
+`retro-music-lab_0.1.0_amd64.snap`, 148 MB (the SoundFont is most of it),
+`snapcraft lint` clean. Two things broke on the first builds and are fixed
+in the yaml:
+
+- **Rust toolchain.** `rust-channel: stable` makes the plugin install the
+  rustup snap in the container, but `rustup` is not on the PATH the plugin
+  validates with ("'rustup' not found"). A `rust-deps` part now installs
+  stable Rust with rustup's script into `$HOME/.cargo`, and the rust part
+  uses `rust-channel: none` with `after: [rust-deps]`.
+- **Disk.** `source: .` copies the whole working tree into the container,
+  `target/` included (15 GB of past builds), which filled the root disk.
+  `source-type: git` takes a checkout instead, so commit before packing:
+  the snap is built from HEAD, not from the working tree (the yaml itself
+  is read from the host).
 
 ## Requirements
 
 - `snapcraft` (9.x tested for expansion) and LXD initialised for your user
   (`lxc list` works without sudo). Multipass works too.
-- **About 15 GB free** on the disk holding the LXD storage pool and the
-  project: the build container, the gnome-46 SDK snap, a Rust toolchain, the
-  release build of the workspace and the 148 MB SoundFont. Check with
-  `df -h . /var/snap/lxd` first.
+- **About 8 GB free** on the disk holding the LXD storage pool
+  (`/var/snap/lxd`): the build container, the gnome-46 SDK snap, a Rust
+  toolchain, the release build of the workspace and the 148 MB SoundFont.
+  Check with `df -h /var/snap/lxd` first. A full build takes about 35 min;
+  a repack after a metadata-only change about a minute while the build
+  container exists (`snapcraft clean --use-lxd` removes it).
 - Network access during the build (rustup, crates.io, Ubuntu archive).
 
 ## Build

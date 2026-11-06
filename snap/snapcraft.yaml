@@ -1,6 +1,11 @@
 name: retro-music-lab
+title: Retro Music Lab
 base: core24
 adopt-info: retro-music-lab
+website: https://github.com/carlosbravoa/chipsmith
+source-code: https://github.com/carlosbravoa/chipsmith
+issues: https://github.com/carlosbravoa/chipsmith/issues
+contact: https://github.com/carlosbravoa/chipsmith/issues
 summary: Retro music maker with real chip sound (NES, Game Boy, C64, Atari)
 description: |
   Retro Music Lab lets you make retro game music on a PC keyboard: play over a loop,
@@ -30,13 +35,25 @@ apps:
       SDL_VIDEODRIVER: x11,wayland
 
 parts:
+  # Noble's packaged rustc is too old for the dependency tree. The plugin's
+  # own path (rust-channel: stable, which installs the rustup snap) fails in
+  # an LXD build with "'rustup' not found" (snapcraft 9.2.1: /snap/bin is not
+  # on the validation PATH), so the stable toolchain comes from rustup's
+  # installer into $HOME/.cargo, which the plugin puts on PATH.
+  rust-deps:
+    plugin: nil
+    build-packages: [curl, ca-certificates]
+    override-pull: |
+      curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable --no-modify-path
   retro-music-lab:
     plugin: rust
+    after: [rust-deps]
+    # a git checkout, not a copy of the working tree: `source: .` copies
+    # target/ (tens of GB of past builds) into the container and fills the disk
     source: .
+    source-type: git
     rust-path: [app]
-    # Noble's packaged rustc is too old for the dependency tree; the plugin
-    # installs the rustup snap and the stable toolchain.
-    rust-channel: stable
+    rust-channel: none
     build-packages:
       - pkg-config
       - libsdl2-dev
@@ -59,3 +76,4 @@ parts:
       # font licences must ship with the snap
       - -usr/share/doc/*/changelog*
       - -usr/share/man
+      - -usr/lib/*/libpulse-simple.so*   # pulled by libsdl2, never loaded (lint)
