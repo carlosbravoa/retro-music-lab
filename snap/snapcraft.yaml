@@ -21,6 +21,20 @@ grade: stable
 platforms:
   amd64:
 
+# libasound reads /usr/share/alsa/alsa.conf, whose hooks then load
+# /etc/asound.conf and /etc/alsa/conf.d/. None of those are in the core24
+# base and the alsa interface does not grant the host's copies, so without
+# this the ALSA sequencer never opens and no MIDI port is listed. The snap
+# carries the config (libasound2-data) and empty host-side files (part
+# alsa-conf) and mounts them at the paths libasound expects.
+layout:
+  /usr/share/alsa:
+    bind: $SNAP/usr/share/alsa
+  /etc/alsa/conf.d:
+    bind: $SNAP/etc/alsa/conf.d
+  /etc/asound.conf:
+    bind-file: $SNAP/etc/asound.conf
+
 apps:
   retro-music-lab:
     command: bin/retromusiclab
@@ -35,6 +49,13 @@ apps:
       SDL_VIDEODRIVER: x11,wayland
 
 parts:
+  # empty stand-ins for the host ALSA config files (see layout)
+  alsa-conf:
+    plugin: nil
+    override-build: |
+      mkdir -p "$CRAFT_PART_INSTALL/etc/alsa/conf.d"
+      echo "# empty: the snap's ALSA config is complete without host files" > "$CRAFT_PART_INSTALL/etc/alsa/conf.d/00-snap.conf"
+      : > "$CRAFT_PART_INSTALL/etc/asound.conf"
   # Noble's packaged rustc is too old for the dependency tree. The plugin's
   # own path (rust-channel: stable, which installs the rustup snap) fails in
   # an LXD build with "'rustup' not found" (snapcraft 9.2.1: /snap/bin is not
