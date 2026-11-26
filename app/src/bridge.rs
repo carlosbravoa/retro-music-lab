@@ -19,7 +19,7 @@ fn bar_range(song: &Song, bars: (u32, u32)) -> Result<(Tick, Tick), String> {
 }
 
 fn note_json(song: &Song, n: &Note, perc: bool) -> Value {
-    let name = if perc { score::notes::drum_name(n.pitch).map(str::to_string).unwrap_or_else(|| score::notes::note_name(n.pitch)) } else { score::notes::note_name(n.pitch) };
+    let name = score::notes::note_text(n, perc, score::notes::song_key(song).as_ref());
     json!({
         "pos": score::write::fmt_pos(song, n.start),
         "note": name,
@@ -45,7 +45,7 @@ pub fn song_info(app: &App) -> Value {
         "tracks": s.tracks.iter().enumerate().map(|(i, t)| json!({
             "index": i, "name": t.name, "instrument": t.instrument, "channel": t.channel,
             "program": t.program, "percussion": t.is_percussion(), "notes": t.notes.len(),
-            "range": t.pitch_range().map(|(lo, hi)| [score::notes::note_name(lo), score::notes::note_name(hi)]),
+            "range": t.pitch_range().map(|(lo, hi)| [score::notes::spell(lo, s.key.as_deref()), score::notes::spell(hi, s.key.as_deref())]),
             "muted": matches!(score::attr(&t.attrs, "mute"), Some("1")),
         })).collect::<Vec<_>>(),
         "instruments": s.instruments.iter().map(|i| json!({"id": i.id, "name": i.name, "params": i.params})).collect::<Vec<_>>(),
@@ -323,7 +323,7 @@ impl App {
                 Ok(json!({"path": out.display().to_string(), "seconds": buf.len() as f64 / 2.0 / crate::render::SAMPLE_RATE as f64, "peak": peak, "rms": rms}))
             }
             Request::ExportMidi { path } => {
-                let bytes = score::midi::export_midi(&engine::arrange::played_song(self.doc.song())).map_err(|e| e.to_string())?;
+                let bytes = engine::export::export_midi(self.doc.song()).map_err(|e| e.to_string())?;
                 std::fs::write(&path, bytes).map_err(|e| format!("write {path}: {e}"))?;
                 Ok(json!({"path": path}))
             }
@@ -443,14 +443,14 @@ impl App {
                 let (ook, clashes): (Vec<Value>, Vec<Value>) = match ti.and_then(|t| song.tracks.get(t)) {
                     Some(t) => (
                         engine::assist::out_of_key(t, &key).into_iter().map(|i| note_json(song, &t.notes[i], t.is_percussion())).collect(),
-                        engine::assist::strong_beat_clashes(song, t, &chords).into_iter().map(|(i, p)| json!({"note": note_json(song, &t.notes[i], false), "suggest": score::notes::note_name(p)})).collect(),
+                        engine::assist::strong_beat_clashes(song, t, &chords).into_iter().map(|(i, p)| json!({"note": note_json(song, &t.notes[i], false), "suggest": score::notes::spell(p, song.key.as_deref())})).collect(),
                     ),
                     None => (vec![], vec![]),
                 };
                 Ok(json!({
                     "song_key": song.key,
                     "detected_key": detected.map(|(k, c)| json!({"name": k.name(), "confidence": c})),
-                    "scale": key.mode.intervals().iter().map(|i| engine::theory::pitch_class_name((key.tonic + i) % 12)).collect::<Vec<_>>(),
+                    "scale": key.mode.intervals().iter().map(|i| key.spell_pc((key.tonic + i) % 12)).collect::<Vec<_>>(),
                     "chords": chords.iter().map(|c| json!({"bar": c.bar, "chord": c.chord.name, "roman": c.roman, "confidence": c.confidence})).collect::<Vec<_>>(),
                     "track": ti,
                     "out_of_key": ook,

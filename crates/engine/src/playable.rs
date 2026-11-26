@@ -255,7 +255,7 @@ impl Playable {
     /// volume (`vol=100` is 100, GM's default) times its volume lane.
     pub fn device_volume(&self, track: usize, tick: Tick) -> u8 {
         let gain = self.routes.get(track).map(|r| r.gain).unwrap_or(1.0);
-        (gain * self.volume_at(track, tick) * 100.0).round().clamp(0.0, 127.0) as u8
+        score::midi::volume_cc(gain * self.volume_at(track, tick))
     }
 
     /// The track has a volume or pan lane (its CC 7 / CC 10 move while playing).
@@ -274,7 +274,7 @@ impl Playable {
 /// channel); a SoundFont sound on a GM track changes the channel's program;
 /// any other swap (a SoundFont sound on a chip or MIDI track) keeps the
 /// track's sound, which the checker reports.
-fn swap_route(song: &Song, defs: &[InstrumentDef], route: &Route, inst: Option<u32>) -> (Option<RouteKind>, Option<u8>) {
+pub(crate) fn swap_route(song: &Song, defs: &[InstrumentDef], route: &Route, inst: Option<u32>) -> (Option<RouteKind>, Option<u8>) {
     let Some(i) = inst.and_then(|id| song.instrument(id)) else { return (None, None) };
     if i.chip().is_some() {
         // a swapped-in percussion sound keeps the channel's program
@@ -292,12 +292,14 @@ fn is_muted(tr: &Track) -> bool {
     matches!(score::attr(&tr.attrs, "mute"), Some("1") | Some("true") | Some("yes"))
 }
 
+/// Track volume as a factor (`vol=` / 100, see [`Track::gain`]).
 pub fn track_gain(tr: &Track) -> f32 {
-    score::attr(&tr.attrs, "vol").and_then(|v| v.parse::<f32>().ok()).map(|v| (v / 100.0).clamp(0.0, 1.5)).unwrap_or(1.0)
+    tr.gain()
 }
 
+/// Track pan -1..1 (`pan=` / 100, see [`Track::pan`]).
 pub fn track_pan(tr: &Track) -> f32 {
-    score::attr(&tr.attrs, "pan").and_then(|v| v.parse::<f32>().ok()).map(|v| (v / 100.0).clamp(-1.0, 1.0)).unwrap_or(0.0)
+    tr.pan()
 }
 
 /// Effective mute: muted, or some track is soloed and this one is not.

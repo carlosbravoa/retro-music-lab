@@ -225,7 +225,7 @@ struct Glide {
 }
 
 /// Seconds a chip `slide=` takes to reach its interval (as the rack's voices).
-const GLIDE_S: f32 = 0.12;
+const GLIDE_S: f32 = score::midi::GLIDE_SECONDS as f32;
 
 /// A tiny synthesized metronome click (decaying sine).
 #[derive(Default)]
@@ -408,10 +408,8 @@ impl Sequencer {
                         synths.dev_program(r.channel, want);
                     }
                     // vibrato as the mod wheel: the note's own, else the sound's
-                    let note_vib = score::attr(effects, "vib").and_then(|v| v.split('/').nth(1)).and_then(|d| d.trim().parse::<f32>().ok());
-                    let modulation = note_vib.map(|d| (d / 0.25 * 127.0).round().clamp(16.0, 127.0) as u8).unwrap_or(r.modulation);
-                    synths.dev_cc(r.channel, 1, modulation);
-                    let slide = score::attr(effects, "slide").and_then(|v| v.trim_start_matches('+').parse::<f32>().ok()).filter(|s| *s != 0.0);
+                    synths.dev_cc(r.channel, 1, score::midi::modulation_cc(effects, r.modulation));
+                    let slide = score::midi::slide_semis(effects);
                     let g = &mut self.glides[ch];
                     if let Some(semis) = slide {
                         if g.sent != 0 {
@@ -675,9 +673,9 @@ pub struct Synths {
     block_offset: u32,
 }
 
-/// CC 10 for a pan of -1..1.
+/// CC 10 for a pan of -1..1 (the MIDI export's mapping).
 fn pan_cc(pan: f32) -> u8 {
-    ((pan + 1.0) * 63.5).round().clamp(0.0, 127.0) as u8
+    score::midi::pan_cc(pan)
 }
 
 /// What a MIDI device gets for a note: its key (see

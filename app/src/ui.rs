@@ -223,7 +223,7 @@ impl App {
 
     pub fn export_midi_to(&mut self, p: PathBuf) {
         // the song as it plays: repeated sections written out
-        match score::midi::export_midi(&engine::arrange::played_song(self.doc.song())).map_err(|e| e.to_string()).and_then(|b| std::fs::write(&p, b).map_err(|e| e.to_string())) {
+        match engine::export::export_midi(self.doc.song()).map_err(|e| e.to_string()).and_then(|b| std::fs::write(&p, b).map_err(|e| e.to_string())) {
             Ok(()) => {
                 self.set_status(format!("Exported {}", p.display()));
                 self.tut.exported = true;

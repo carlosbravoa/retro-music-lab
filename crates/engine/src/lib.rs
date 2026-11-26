@@ -5,6 +5,7 @@ pub mod arrange;
 pub mod assist;
 pub mod check;
 pub mod document;
+pub mod export;
 pub mod nsf;
 pub mod playable;
 pub mod presets;

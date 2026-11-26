@@ -56,6 +56,9 @@ Tools speak `.score` v2 (see `docs/score-format-v2.md`):
 - Durations are beats (quarter notes): `0.25`, `0.5`, `1`, `2`.
 - Velocity is 1..127 (default 100). Effects are `key=value` tokens
   (`arp=0,4,7`, `slide=+2`, `duty=25`, `vib=4/0.3`, `cut=0.5`).
+- Note names in every result (`song_get`, `notes_get`, `song_info`, the
+  assist reports, `song_check`) are spelled for the song's `key:` and keep
+  the spelling a note was written with (see the format's "Note lines").
 - Tracks are referred to by their 0-based index (`## TRACK n`); bar ranges are
   `[first, last]`, 1-based inclusive. Instruments by their id (`## INSTRUMENT id`).
 
@@ -68,7 +71,7 @@ with line numbers for `.score` parse errors.
 
 | Tool | Parameters | Returns |
 |---|---|---|
-| `song_info` | none | JSON summary: title, key, tempo, time signature, length (`length_bars`, `duration_seconds` as written; `played_seconds` too when a section has `repeat=` > 1, the length as it plays), tracks, instruments, sections |
+| `song_info` | none | JSON summary: title, key, tempo, time signature, length (`length_bars`, `duration_seconds` as written; `played_seconds` too when a section has `repeat=` > 1, the length as it plays), tracks (each with its `range`, spelled for the key: `["D4", "Eb5"]` in G minor), instruments, sections |
 | `song_get` | `track?: int`, `bars?: [first, last]` | `.score` text of the song, one track, or a bar range |
 | `song_replace` | `text: string` (full `.score`) | validation diagnostics / ok |
 | `song_check` | `text?: string` (full `.score`; omit to check the open song) | plain-text report: parse errors with line numbers, unknown params, out-of-key notes, chip voice budget, overlaps, sample files that are missing (relative paths start at the open song's folder); ends `OK` / `OK with N warning(s)` / `FAIL` |
@@ -88,8 +91,8 @@ with line numbers for `.score` parse errors.
 | `transport_locate` | `bar: int` | ok |
 | `transport_loop` | `bars?: [first, last]` (omit to clear) | ok |
 | `render_preview` | `bars?: [first, last]`, `path?: string` | path of the rendered WAV |
-| `export_midi` | `path: string` | ok |
-| `file_save` | `path?: string` | saved path |
+| `export_midi` | `path: string` | ok; the file plays as a MIDI device would: `vol=`/`pan=` and lanes as CC 7/CC 10, section swaps as program changes, `key:` as a key signature, `slide=` as pitch bend |
+| `file_save` | `path?: string` | saved path; a `.mid`/`.midi` path writes a MIDI file instead (as `export_midi`), the song keeps its own file |
 | `file_open` | `path: string` | ok |
 | `ui_selection` | none | JSON: selected track, selected notes, visible bars, playhead |
 | `undo` | none | ok / error when nothing to undo |
@@ -98,7 +101,7 @@ with line numbers for `.score` parse errors.
 | `assist_fill` | `bar`, `style?`, `variant?: 0..2` | one-bar drum fill |
 | `assist_accompany` | `progression`, `bars`, `bass_style?`, `comp_style?` | Bass + Comp tracks from chord names or roman numerals |
 | `assist_timing` | `track`, `bars?`, `strength?`, `swing?`, `humanize_ticks?`, `humanize_vel?`, `strict?` | quantize / humanize / strict chiptune |
-| `assist_harmony` | `track?` | report: key, chord per bar, out-of-key notes, strong-beat clashes |
+| `assist_harmony` | `track?` | report: key, chord per bar, out-of-key notes, strong-beat clashes (note, chord and scale names spelled for the key: `Bb`, `Eb` in G minor) |
 | `assist_snap_strong_beats` | `track` | moves strong-beat non-chord notes to chord tones |
 | `arrange_vary` | `track`, `bars`, `variation` (`diatonic:+2`, `octave:-1`, `transpose:3`, `invert`, `thin`, `retrograde`, `accent`) | one-click variation |
 | `arrange_counter_line` | `track`, `bars` | counter-line into a new track |

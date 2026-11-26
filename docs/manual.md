@@ -424,7 +424,16 @@ exports write what they sound like, and the checker counts them):
 ## Saving and exporting
 
 - **Save** (Ctrl+S) writes a `.score`: plain text you can read, diff, edit by
-  hand or hand to a coding agent (format: `docs/score-format-v2.md`).
+  hand or hand to a coding agent (format: `docs/score-format-v2.md`). A
+  save keeps what you wrote: note names keep their spelling (`Bb4` in G
+  minor stays `Bb4`, an `E#4` stays `E#4`; notes you enter are spelled for
+  the song's key: its own notes with its letters, raised degrees as sharps
+  or naturals, lowered ones as flats, sharps when the song has no key),
+  `#` comment lines stay in the header and with the note, track, section or
+  lane they precede (a comment at the end of a note line stays on it), and
+  positions keep every decimal they need (a 64th is `02.0625`). Deleting a
+  note deletes its comments. **Save as** with a `.mid` name writes a MIDI
+  file instead, like Export > MIDI file; the song keeps its own file.
 - **Autosave.** You never lose work by closing the app, and it never asks
   whether to save. While a song has unsaved changes the app keeps a copy
   in a side file, never over the song's own file: about three seconds after
@@ -448,8 +457,20 @@ exports write what they sound like, and the checker counts them):
   file. A side file that matches its song exactly is deleted when the app
   looks at it.
 - **File > Export > MIDI file** writes a standard MIDI file as the song
-  plays (repeats, echoes, transposed sections and swing included); chip
-  effects travel as CC hints (CC1 vibrato, CC70 duty, CC65/5 slide).
+  plays on a MIDI device (repeats, echoes, transposed sections, `cut=` and
+  swing included): each track on the channel, program and bank the device
+  gets, its `vol=` and `pan=` as CC 7 and CC 10 at the start (`vol=100` is
+  CC 7 = 100) and its volume and pan lanes as CC 7 / CC 10 along the song.
+  Tracks sharing a channel (two drum tracks on channel 10) leave the
+  channel's volume and pan to the first and put their own volume in the
+  velocities. A section's sound swap is a program change at the section's
+  start and the track's own program at its end (a percussion sound plays
+  its notes on channel 10 for those bars); `key:` becomes a key signature
+  (major and minor keys); `slide=` is pitch bend (bend range first, back to
+  the centre after the note), `vib=` CC 1 and `duty=` CC 70. Opening a MIDI
+  file reads its key signature into `key:` and each track's starting CC 7
+  and CC 10 into `vol=` and `pan=`.
+  `retromusiclab song.score --export-midi out.mid` does the same headless.
 - **File > Export > WAV audio** renders the song to 16-bit stereo in the
   background; the status bar counts the percent, then shows the length and
   peak. `retromusiclab song.score --render out.wav` does the same headless.
@@ -622,7 +643,9 @@ Headless, no window or audio device:
 retromusiclab song.score --check        # validate; exit 1 on errors
 retromusiclab song.score --render out.wav [--seconds N]
 retromusiclab song.score --nsf out.nsf  # NES tracks as an NSF
-retromusiclab song.mid --save song.score    # convert
+retromusiclab song.score --export-midi out.mid  # a MIDI file, as Export > MIDI file
+retromusiclab song.mid --save song.score    # convert (MIDI to score)
+retromusiclab song.score --save out.mid     # convert (the extension picks: .mid/.midi is MIDI)
 retromusiclab --demo c64 --save demo.score  # write a demo to study
 ```
 

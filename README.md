@@ -48,6 +48,7 @@ retromusiclab song.score --play        # or song.mid
 retromusiclab --demo nes               # a demo per chip: nes gameboy c64 atari gm
 retromusiclab song.score --check       # validate (headless; exit 1 on errors)
 retromusiclab song.score --render out.wav  # headless WAV render
+retromusiclab song.score --export-midi out.mid  # headless MIDI file (or --save out.mid)
 retromusiclab song.score --nsf out.nsf # the NES tracks as an NSF
 retromusiclab --midi-out DOREMiDi      # every track and the keys to a hardware synth (this run)
 ```

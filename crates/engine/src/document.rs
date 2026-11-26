@@ -305,7 +305,16 @@ impl Document {
         Ok(path)
     }
 
+    /// Write the song to `path`: `.score` text, or for a `.mid` / `.midi`
+    /// path a MIDI file (an export: the document keeps its own path and
+    /// stays unsaved, since a MIDI file cannot hold all of a song).
     pub fn save_as(&mut self, path: &std::path::Path) -> anyhow::Result<()> {
+        let midi = path.extension().and_then(|e| e.to_str()).map(|e| e.eq_ignore_ascii_case("mid") || e.eq_ignore_ascii_case("midi")).unwrap_or(false);
+        if midi {
+            let bytes = crate::export::export_midi(self.song()).map_err(|e| anyhow::anyhow!("{e}"))?;
+            std::fs::write(path, bytes)?;
+            return Ok(());
+        }
         self.gather_samples(path)?;
         let text = self.text();
         std::fs::write(path, text)?;
@@ -416,6 +425,19 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    /// Finding 2: saving to a `.mid` path writes a MIDI file, not score text.
+    #[test]
+    fn saving_as_mid_writes_a_midi_file() {
+        let dir = scratch("as-mid");
+        let mut d = Document::new(song(), None);
+        let path = dir.join("out.mid");
+        d.save_as(&path).unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        assert_eq!(&bytes[..4], b"MThd");
+        assert_eq!(score::midi::import_midi(&bytes).unwrap().tracks.len(), 2);
+        assert!(d.path.is_none(), "an export: the document keeps its own path");
     }
 
     #[test]

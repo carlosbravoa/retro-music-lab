@@ -1692,7 +1692,7 @@ impl App {
             _ => return pitches.to_vec(),
         };
         let out: Vec<u8> = pitches.iter().map(|p| key.snap(*p)).collect();
-        let moved: Vec<String> = pitches.iter().zip(&out).filter(|(a, b)| a != b).map(|(a, b)| format!("{} → {}", score::notes::note_name(*a), score::notes::note_name(*b))).collect();
+        let moved: Vec<String> = pitches.iter().zip(&out).filter(|(a, b)| a != b).map(|(a, b)| format!("{} → {}", score::notes::spell(*a, self.doc.song().key.as_deref()), score::notes::spell(*b, self.doc.song().key.as_deref()))).collect();
         if !moved.is_empty() {
             self.set_status(format!("{} (Snap key)", moved.join(", ")));
         }
@@ -2271,6 +2271,21 @@ pub(crate) fn nsf_summary(path: &std::path::Path, e: &engine::nsf::NsfExport) ->
     s
 }
 
+/// A path whose extension names a MIDI file (`.mid`, `.midi`).
+pub(crate) fn is_midi_path(p: &std::path::Path) -> bool {
+    p.extension().and_then(|e| e.to_str()).map(|e| e.eq_ignore_ascii_case("mid") || e.eq_ignore_ascii_case("midi")).unwrap_or(false)
+}
+
+/// Write `song` as a Standard MIDI File (as the MIDI device output plays
+/// it) and say so on stdout.
+fn write_midi(song: &score::Song, out: &std::path::Path) -> Result<()> {
+    let bytes = engine::export::export_midi(song).map_err(|e| anyhow::anyhow!("{e}"))?;
+    std::fs::write(out, &bytes).with_context(|| format!("write {}", out.display()))?;
+    let notes: usize = song.tracks.iter().map(|t| t.notes.len()).sum();
+    println!("exported {} ({} track(s), {notes} note(s), {} bytes)", out.display(), song.tracks.len(), bytes.len());
+    Ok(())
+}
+
 struct Cli {
     path: Option<PathBuf>,
     render: Option<PathBuf>,
@@ -2291,6 +2306,8 @@ struct Cli {
     size: (u32, u32),
     check: bool,
     save: Option<PathBuf>,
+    /// `--export-midi out.mid`: write the song as a MIDI file, headless.
+    export_midi: Option<PathBuf>,
     tutorial: Option<String>,
     /// `--picker CAT`: open the sound picker on the selected track at that
     /// category (screenshots of it; song|gm|chips|samples|presets).
@@ -2300,7 +2317,7 @@ struct Cli {
 }
 
 fn parse_cli() -> Result<Cli> {
-    let mut cli = Cli { path: None, render: None, nsf: None, seconds: None, screenshot: None, frames: 30, frames_set: false, play: false, demo: None, grid: false, pads: false, no_mcp: false, midi_out: None, midi_in: None, scale: None, size: (1280, 760), check: false, save: None, tutorial: None, picker: None, tab: None };
+    let mut cli = Cli { path: None, render: None, nsf: None, seconds: None, screenshot: None, frames: 30, frames_set: false, play: false, demo: None, grid: false, pads: false, no_mcp: false, midi_out: None, midi_in: None, scale: None, size: (1280, 760), check: false, save: None, export_midi: None, tutorial: None, picker: None, tab: None };
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -2317,7 +2334,8 @@ fn parse_cli() -> Result<Cli> {
             "--tutorial" => cli.tutorial = Some(args.next().context("--tutorial needs an id: first-beat|melody|accompany|sound|arrange")?),
             "--tab" => cli.tab = Some(args.next().context("--tab needs a tab: sound|assist|song|setup")?),
             "--picker" => cli.picker = Some(args.next().context("--picker needs a category: song|gm|chips|samples|presets")?),
-            "--save" => cli.save = Some(PathBuf::from(args.next().context("--save needs a .score path")?)),
+            "--save" => cli.save = Some(PathBuf::from(args.next().context("--save needs a .score or .mid path")?)),
+            "--export-midi" => cli.export_midi = Some(PathBuf::from(args.next().context("--export-midi needs a .mid path")?)),
             "--grid" => cli.grid = true,
             "--pads" => cli.pads = true,
             "--no-mcp" => cli.no_mcp = true,
@@ -2334,7 +2352,7 @@ fn parse_cli() -> Result<Cli> {
             "--midi-in" => cli.midi_in = Some(args.next().context("--midi-in needs a port name substring or all")?),
             "--demo" => cli.demo = Some(args.next().context("--demo needs a chip: nes|gameboy|c64|atari|gm")?),
             "-h" | "--help" => {
-                println!("retromusiclab [song.score|song.mid] [--demo nes|gameboy|c64|atari|gm] [--play] [--check] [--save out.score] [--render out.wav [--seconds N]] [--nsf out.nsf] [--grid] [--pads] [--tutorial id] [--picker song|gm|chips|samples|presets] [--tab sound|assist|song|setup] [--no-mcp] [--midi-out name (every track to that MIDI device, this run only)] [--midi-in name|all] [--scale N] [--size WxH (UI points)] [--screenshot out.ppm [--frames N]]");
+                println!("retromusiclab [song.score|song.mid] [--demo nes|gameboy|c64|atari|gm] [--play] [--check] [--save out.score|out.mid] [--export-midi out.mid] [--render out.wav [--seconds N]] [--nsf out.nsf] [--grid] [--pads] [--tutorial id] [--picker song|gm|chips|samples|presets] [--tab sound|assist|song|setup] [--no-mcp] [--midi-out name (every track to that MIDI device, this run only)] [--midi-in name|all] [--scale N] [--size WxH (UI points)] [--screenshot out.ppm [--frames N]]");
                 std::process::exit(0);
             }
             other if !other.starts_with('-') => cli.path = Some(PathBuf::from(other)),
@@ -2369,7 +2387,7 @@ fn open_audio(sdl: &sdl2::Sdl) -> Result<(sdl2::AudioSubsystem, sdl2::audio::Aud
 pub fn run() -> Result<()> {
     let boot = Instant::now();
     let cli = parse_cli()?;
-    if cli.check || cli.save.is_some() {
+    if cli.check || cli.save.is_some() || cli.export_midi.is_some() {
         // Headless: validate and/or write a song, no window, no audio.
         let song = match (&cli.demo, &cli.path) {
             (Some(chip), _) => engine::presets::demo_song(chip),
@@ -2380,7 +2398,7 @@ pub fn run() -> Result<()> {
                     std::process::exit(1);
                 }
             },
-            (None, None) => anyhow::bail!("--check/--save need a song file or --demo"),
+            (None, None) => anyhow::bail!("--check/--save/--export-midi need a song file or --demo"),
         };
         let mut failed = false;
         if cli.check {
@@ -2390,8 +2408,16 @@ pub fn run() -> Result<()> {
             failed = report.errors() > 0;
         }
         if let Some(out) = &cli.save {
-            std::fs::write(out, score::write_score(&song)).with_context(|| format!("write {}", out.display()))?;
-            println!("saved {}", out.display());
+            // the extension picks the format: .mid / .midi is a MIDI file
+            if is_midi_path(out) {
+                write_midi(&song, out)?;
+            } else {
+                std::fs::write(out, score::write_score(&song)).with_context(|| format!("write {}", out.display()))?;
+                println!("saved {}", out.display());
+            }
+        }
+        if let Some(out) = &cli.export_midi {
+            write_midi(&song, out)?;
         }
         std::process::exit(if failed { 1 } else { 0 });
     }
