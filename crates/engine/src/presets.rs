@@ -34,6 +34,33 @@ pub fn new_song(preset: &str) -> Song {
     song
 }
 
+/// The reverb send a new General MIDI track starts with: (melodic, drums).
+pub const START_REVERB: (u32, u32) = (20, 10);
+
+/// Give a General MIDI track (no chip or sample sound) the little room new
+/// GM songs start with ([`START_REVERB`]); chip tracks stay dry.
+pub fn starting_room(song: &Song, track: &mut Track) {
+    let gm = song.instrument_for_track(track).is_none_or(|i| i.chip().is_none() && !i.uses_samples());
+    if gm && score::attr(&track.attrs, "reverb").is_none() {
+        let v = if track.is_percussion() { START_REVERB.1 } else { START_REVERB.0 };
+        score::set_attr(&mut track.attrs, "reverb", v.to_string());
+    }
+}
+
+/// The song the start page and File > New make: [`new_song`], with a
+/// little room on a General MIDI song's tracks (chip songs start dry).
+pub fn start_song(preset: &str) -> Song {
+    let mut song = new_song(preset);
+    if preset == "gm" {
+        let mut tracks = std::mem::take(&mut song.tracks);
+        for t in &mut tracks {
+            starting_room(&song, t);
+        }
+        song.tracks = tracks;
+    }
+    song
+}
+
 /// An 8-bar A-minor pattern on the chip's lead/bass/kit: enough to hear it.
 pub fn demo_song(preset: &str) -> Song {
     let mut song = new_song(preset);
@@ -93,6 +120,17 @@ pub fn demo_song(preset: &str) -> Song {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_new_gm_song_starts_with_a_little_room_and_chip_songs_and_demos_dry() {
+        let gm = start_song("gm");
+        let sends: Vec<f32> = gm.tracks.iter().map(|t| t.reverb()).collect();
+        assert_eq!(sends, vec![0.2, 0.2, 0.1], "melodic 20, drums 10");
+        for chip in chips::presets::CHIPS {
+            assert!(start_song(chip).tracks.iter().all(|t| t.attrs.is_empty()), "{chip}");
+        }
+        assert!(!score::has_sends(&demo_song("gm")), "the demos are unchanged");
+    }
+
     #[test]
     fn demos_roundtrip() {
         for chip in chips::presets::CHIPS.iter().chain(["gm"].iter()) {

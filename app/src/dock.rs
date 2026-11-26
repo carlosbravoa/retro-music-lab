@@ -1,5 +1,5 @@
 //! The bottom dock above the piano: one panel with a tab row (Pads,
-//! Channels, Check song: each there when the View menu shows it) and the
+//! Channels, Check song, Mixer: each there when the View menu shows it) and the
 //! active tab's body. Each tab keeps its own height: Pads and Channels are
 //! resized by dragging the panel's top edge (egui keeps the height per tab,
 //! under a panel id per tab), Check song sizes to its list. The chevron, the
@@ -18,10 +18,11 @@ pub enum Tab {
     Pads,
     Channels,
     Check,
+    Mixer,
 }
 
 impl Tab {
-    pub const ALL: [Tab; 3] = [Tab::Pads, Tab::Channels, Tab::Check];
+    pub const ALL: [Tab; 4] = [Tab::Pads, Tab::Channels, Tab::Check, Tab::Mixer];
 
     /// Name in the settings file (`dock_tab=`).
     pub fn id(self) -> &'static str {
@@ -29,6 +30,7 @@ impl Tab {
             Tab::Pads => "pads",
             Tab::Channels => "channels",
             Tab::Check => "check",
+            Tab::Mixer => "mixer",
         }
     }
 
@@ -41,6 +43,7 @@ impl Tab {
             Tab::Pads => "Pads",
             Tab::Channels => "Channels",
             Tab::Check => "Check song",
+            Tab::Mixer => "Mixer",
         }
     }
 
@@ -49,6 +52,7 @@ impl Tab {
             Tab::Pads => "16 pads for drums, scale notes or chords; the numeric keypad plays them",
             Tab::Channels => "The hardware channels of each chip and what plays on them",
             Tab::Check => "What the song checker finds, with a Go button to each place",
+            Tab::Mixer => "Every track's level, volume, pan, reverb and chorus side by side, and the master level",
         }
     }
 }
@@ -62,6 +66,7 @@ impl UiState {
             Tab::Pads => self.show_pads,
             Tab::Channels => self.show_channels,
             Tab::Check => self.show_check,
+            Tab::Mixer => self.show_mixer,
         }
     }
 
@@ -70,6 +75,7 @@ impl UiState {
             Tab::Pads => &mut self.show_pads,
             Tab::Channels => &mut self.show_channels,
             Tab::Check => &mut self.show_check,
+            Tab::Mixer => &mut self.show_mixer,
         }
     }
 
@@ -194,6 +200,7 @@ fn body_size(t: Tab) -> (f32, f32) {
         Tab::Pads => (crate::pads_ui::height(), crate::pads_ui::MIN_HEIGHT),
         Tab::Channels => (crate::channels_ui::HEIGHT, crate::channels_ui::MIN_HEIGHT),
         Tab::Check => (crate::check_ui::HEIGHT, crate::check_ui::MIN_HEIGHT),
+        Tab::Mixer => (crate::mixer_ui::HEIGHT, crate::mixer_ui::min_height()),
     }
 }
 
@@ -232,6 +239,7 @@ pub fn dock_panel(ctx: &egui::Context, app: &mut App) {
             Tab::Pads => crate::pads_ui::pads_panel(ui, app),
             Tab::Channels => crate::channels_ui::channels_panel(ui, app),
             Tab::Check => crate::check_ui::check_panel(ui, app),
+            Tab::Mixer => crate::mixer_ui::mixer_panel(ui, app),
         };
         if tab != Tab::Check && squeezed(ui.available_height(), min_body) {
             // a small window: draw it at its smallest size and scroll
@@ -250,6 +258,10 @@ pub fn dock_panel(ctx: &egui::Context, app: &mut App) {
     // the channel levels move while anything sounds
     if tab == Tab::Channels && app.uist.dock_showing(Tab::Channels) && (app.handle.status.is_playing() || app.channels.iter().any(|v| v.note.is_some())) {
         ctx.request_repaint_after(std::time::Duration::from_millis(50));
+    }
+    // the meters move while anything sounds or falls
+    if tab == Tab::Mixer && app.uist.dock_showing(Tab::Mixer) && (app.handle.status.is_playing() || app.mixer.levels.iter().chain(app.mixer.out.iter()).any(|l| *l > 1e-4)) {
+        ctx.request_repaint_after(std::time::Duration::from_millis(33));
     }
 }
 

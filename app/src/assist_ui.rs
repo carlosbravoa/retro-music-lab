@@ -104,6 +104,11 @@ impl App {
                 s.instruments.push(Instrument { id, name: name.clone(), params: p });
                 t.instrument = Some(id);
             }
+            // a General MIDI song's new track gets the little room new GM
+            // songs start with; chip songs stay dry
+            if s.preset == "gm" {
+                engine::presets::starting_room(s, &mut t);
+            }
             s.tracks.push(t);
         });
         n

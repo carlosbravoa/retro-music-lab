@@ -38,6 +38,8 @@ pub struct UiState {
     /// Channels tab of the bottom dock: every chip channel and what is on it
     /// (View > Channels).
     pub show_channels: bool,
+    /// Mixer tab of the bottom dock: a strip per track (View > Mixer).
+    pub show_mixer: bool,
     /// Pitch bend ribbon and mod wheel beside the piano (View > Wheels).
     pub show_wheels: bool,
     /// Check song tab of the bottom dock (View > Check song, or the status
@@ -398,7 +400,7 @@ impl App {
                         ui.separator();
                         for chip in ["gm", "nes", "gameboy", "c64", "atari"] {
                             if ui.button(chips::presets::chip_display_name(chip)).clicked() {
-                                let song = engine::presets::new_song(chip);
+                                let song = engine::presets::start_song(chip);
                                 self.load_song(song, None, format!("New {} song", chips::presets::chip_display_name(chip)));
                                 ui.close();
                             }
@@ -609,6 +611,7 @@ impl App {
                         (Tab::Pads, "A tab of the dock above the piano: 16 pads for drums, scale notes or chords; the numeric keypad plays them"),
                         (Tab::Channels, "A tab of the dock above the piano: the hardware channels of each chip and what plays on them"),
                         (Tab::Check, "A tab of the dock above the piano: what the song checker finds, with a Go button to each place (the status bar shows the verdict)"),
+                        (Tab::Mixer, "A tab of the dock above the piano: a strip per track with its meter, volume, pan, reverb and chorus sends, mute and solo, and the master level"),
                     ] {
                         let mut on = self.uist.tab_shown(t);
                         if ui.checkbox(&mut on, t.title()).on_hover_text(tip).changed() {
@@ -817,7 +820,7 @@ impl App {
                 crate::keyboard_strip::keyboard_strip(ui, self);
             });
         }
-        // above the piano: the dock (Pads, Channels, Check song tabs), at
+        // above the piano: the dock (Pads, Channels, Check song, Mixer tabs), at
         // most dock::MAX_SHARE of the central area so the roll or grid keeps
         // the rest
         self.pad_hits.clear();
@@ -1029,7 +1032,7 @@ impl App {
             let _ = grid_w;
             if let Some(chip) = picked {
                 let how = if crate::platform::touch_first() { "Tap the piano at the bottom, press ● to record." } else { "Play the keys (Z-M, Q-P), press ● or Ctrl+R to record." };
-                self.load_song(engine::presets::new_song(chip), None, format!("New {} song: track 1 is selected. {how}", chips::presets::chip_display_name(chip)));
+                self.load_song(engine::presets::start_song(chip), None, format!("New {} song: track 1 is selected. {how}", chips::presets::chip_display_name(chip)));
             }
 
             ui.add_space(14.0);
@@ -1224,6 +1227,7 @@ impl App {
         ui.add_space(6.0);
         theme::section(ui, "Track effects");
         crate::song_build::echo_controls(ui, self, ti);
+        crate::mixer_ui::send_controls(ui, self, ti, &[crate::mixer_ui::Ctl::Reverb, crate::mixer_ui::Ctl::Chorus]);
         ui.add_space(6.0);
         if let Some(id) = self.doc.song().tracks[ti].instrument {
             theme::section(ui, "Instrument");
@@ -1479,6 +1483,7 @@ impl App {
                 self.doc.edit("preset", |s| s.preset = p);
             }
         });
+        crate::mixer_ui::song_controls(ui, self);
         let mut strict = score::is_strict(self.doc.song());
         if ui.checkbox(&mut strict, "Hardware accurate").on_hover_text("One real chip per type: its voice limits apply (extra notes steal voices instead of adding a chip), a chip sound plays one note at a time unless its poly= says otherwise, and drum hits cut each other on the shared channel, as on the console. Off by default: chips are added as needed, chords work on any sound and drums ring together.").changed() {
             self.doc.edit("strict", |s| {
@@ -1587,8 +1592,9 @@ impl App {
                             ("NumLock", "next pad bank (Drums · Scale · Chords · Samples)"),
                             ("Hold keypad + / −", "accented (127) / soft (55) pad hits"),
                             ("Shift+pad", "note repeat on the grid while held"),
-                            ("Dock above the piano", "Pads, Channels and Check song as tabs, each with its own height; tap the active tab or ▾ to collapse to the tab row, any tab to open it, ✕ hides a tab"),
+                            ("Dock above the piano", "Pads, Channels, Check song and Mixer as tabs, each with its own height; tap the active tab or ▾ to collapse to the tab row, any tab to open it, ✕ hides a tab"),
                             ("View > Channels", "every chip channel side by side: sound, track, note and level (extra chips show as #2, #3)"),
+                            ("View > Mixer", "a strip per track: meter with peak hold, volume fader, pan, reverb and chorus sends, mute, solo (tap the name to select the track); the master strip at the right: master level, stereo meter, what the limiter takes off, a clip light (tap clears it). A drag is one undo step; double-click (double-tap) resets a control; \"auto\" marks a volume or pan with a lane"),
                             ("View > Check song", "the checker's findings with Go buttons that show the place and select the notes; the status bar verdict (✓ / N warnings) opens it, a second click collapses the dock"),
                             ("View > Pads", "on-screen pads in the dock above the piano; right-click a pad to change its sound"),
                             ("Pads tab: plays", "the pads' own track: Auto sends drum pads to the drum track and scale / chord pads to a melodic one"),
@@ -1630,6 +1636,9 @@ impl App {
                             ("Sections > Key…", "with a section selected: play it transposed (badge in the bar header), modulate its notes to another key, or move them ±1 / ±12"),
                             ("Sections > Sounds…", "with a section selected: give tracks another sound inside it"),
                             ("Sound tab > Echo", "delayed, quieter copies of a track's notes (also the track's right-click menu); Freeze writes them as notes"),
+                            ("Sound tab > Reverb / Chorus", "how much of the track goes to the song's one reverb and chorus (also the track's right-click menu and the mixer); every kind of sound shares the room"),
+                            ("Song tab > master, Reverb room", "the whole song's level before the limiter, the reverb's room (room, hall, plate) and its decay in seconds"),
+                            ("File > Export > Normalise audio exports", "on by default: a WAV export is scaled so its peak is -1 dBFS, and the status line says by how much; a song with reverb gets its tail"),
                             ("Right-click a bar number", "roll and grid: tempo change from that bar (touch: long-press); Song tab > Tempo lists them"),
                             ("Ctrl+Z / Ctrl+Y", "undo / redo (also ↶ ↷ in the transport); the view scrolls to the change and selects its track"),
                             ("Edit > History", "jump back or forward several steps at once"),

@@ -56,6 +56,8 @@ pub struct Settings {
     pub pads_track: String,
     /// Channels tab of the bottom dock (View > Channels), hidden by default.
     pub show_channels: bool,
+    /// Mixer tab of the bottom dock (View > Mixer), hidden by default.
+    pub show_mixer: bool,
     /// Piano roll row height in points (0: the platform default).
     pub roll_row_h: f32,
     /// Volume automation lane under the velocity lane (View > Volume lane).
@@ -64,7 +66,7 @@ pub struct Settings {
     pub pan_lane: bool,
     /// Check song tab of the bottom dock (View > Check song).
     pub show_check: bool,
-    /// The dock's active tab (`dock_tab=pads|channels|check`); when it is not
+    /// The dock's active tab (`dock_tab=pads|channels|check|mixer`); when it is not
     /// shown, the next shown tab is active.
     pub dock_tab: crate::dock::Tab,
     /// The dock shows its active tab (`dock_open=1`) or only its tab row.
@@ -198,6 +200,9 @@ impl Settings {
         if let Some(v) = get("show_channels") {
             s.show_channels = v == "1";
         }
+        if let Some(v) = get("show_mixer") {
+            s.show_mixer = v == "1";
+        }
         if let Some(v) = get("roll_row_h") {
             s.roll_row_h = v.parse().unwrap_or(0.0);
         }
@@ -253,7 +258,7 @@ impl Settings {
     /// The settings file's text.
     pub fn to_text(&self) -> String {
         format!(
-            "output={}\nmidi_port={}\ndevice_delay={}\nmidi_in_port={}\nmidi_ch10_drums={}\nquant_div={}\nquant_triplet={}\nmetronome={}\nsnap_time={}\nsnap_key={}\nvelocity={}\noctave={}\nsoundfont={}\nlast_file={}\nui_scale={}\nrecent={}\nshow_keys={}\nshow_scope={}\nbig_keys={}\nkey_rows={}\nhints={}\nshow_pads={}\npads={}\npads_track={}\nshow_channels={}\nroll_row_h={}\nvolume_lane={}\npan_lane={}\nshow_check={}\ndock_tab={}\ndock_open={}\nshow_ghosts={}\nshow_wheels={}\nbend_range={}\naudio_backend={}\nnormalize_exports={}\ntutorials={}\n",
+            "output={}\nmidi_port={}\ndevice_delay={}\nmidi_in_port={}\nmidi_ch10_drums={}\nquant_div={}\nquant_triplet={}\nmetronome={}\nsnap_time={}\nsnap_key={}\nvelocity={}\noctave={}\nsoundfont={}\nlast_file={}\nui_scale={}\nrecent={}\nshow_keys={}\nshow_scope={}\nbig_keys={}\nkey_rows={}\nhints={}\nshow_pads={}\npads={}\npads_track={}\nshow_channels={}\nshow_mixer={}\nroll_row_h={}\nvolume_lane={}\npan_lane={}\nshow_check={}\ndock_tab={}\ndock_open={}\nshow_ghosts={}\nshow_wheels={}\nbend_range={}\naudio_backend={}\nnormalize_exports={}\ntutorials={}\n",
             output_id(self.output),
             self.midi_port,
             self.device_delay.map(|ms| ms.to_string()).unwrap_or_else(|| "auto".to_string()),
@@ -279,6 +284,7 @@ impl Settings {
             self.pads,
             if self.pads_track.is_empty() { "auto" } else { &self.pads_track },
             self.show_channels as u8,
+            self.show_mixer as u8,
             self.roll_row_h,
             self.volume_lane as u8,
             self.pan_lane as u8,

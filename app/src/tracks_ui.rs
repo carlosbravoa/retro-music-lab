@@ -133,6 +133,8 @@ pub fn track_list(ui: &mut egui::Ui, app: &mut App) {
                     ui.close();
                 }
                 ui.menu_button("Echo…", |ui| crate::song_build::echo_controls(ui, app, i));
+                ui.menu_button("Reverb…", |ui| crate::mixer_ui::send_controls(ui, app, i, &[crate::mixer_ui::Ctl::Reverb]));
+                ui.menu_button("Chorus…", |ui| crate::mixer_ui::send_controls(ui, app, i, &[crate::mixer_ui::Ctl::Chorus]));
                 if score::expand::Echo::of(&app.doc.song().tracks[i]).is_some() && ui.button("Freeze echo to notes").clicked() {
                     app.freeze_echo(i);
                     ui.close();
@@ -178,27 +180,12 @@ pub fn track_list(ui: &mut egui::Ui, app: &mut App) {
         }
     }
     if let Some(i) = toggle_mute {
-        let on = !matches!(score::attr(&app.doc.song().tracks[i].attrs, "mute"), Some("1"));
-        app.doc.edit(if on { "mute" } else { "unmute" }, |s| {
-            if on {
-                score::set_attr(&mut s.tracks[i].attrs, "mute", "1");
-            } else {
-                s.tracks[i].attrs.retain(|(k, _)| k != "mute");
-            }
-        });
-        app.sync_mutes();
+        app.toggle_mute(i);
     }
     if let Some(i) = toggle_solo {
-        let on = !matches!(score::attr(&app.doc.song().tracks[i].attrs, "solo"), Some("1"));
-        app.doc.edit(if on { "solo" } else { "unsolo" }, |s| {
-            if on {
-                score::set_attr(&mut s.tracks[i].attrs, "solo", "1");
-            } else {
-                s.tracks[i].attrs.retain(|(k, _)| k != "solo");
-            }
-        });
-        app.sync_mutes();
+        app.toggle_solo(i);
     }
+    // a new mix of the same notes: what sounds goes on while a slider moves
     if let Some((i, v)) = set_vol {
         app.doc.edit_coalesced("track volume", |s| {
             if (v - 100.0).abs() < 0.5 {
@@ -207,6 +194,7 @@ pub fn track_list(ui: &mut egui::Ui, app: &mut App) {
                 score::set_attr(&mut s.tracks[i].attrs, "vol", format!("{v:.0}"));
             }
         });
+        app.push_mix();
     }
     if let Some((i, v)) = set_pan {
         app.doc.edit_coalesced("track pan", |s| {
@@ -216,6 +204,7 @@ pub fn track_list(ui: &mut egui::Ui, app: &mut App) {
                 score::set_attr(&mut s.tracks[i].attrs, "pan", format!("{v:.0}"));
             }
         });
+        app.push_mix();
     }
     if let Some((i, d)) = move_track {
         let j = i as i32 + d;

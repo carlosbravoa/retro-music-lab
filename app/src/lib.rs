@@ -21,6 +21,7 @@ mod keys;
 mod library;
 mod midi;
 mod midi_in;
+mod mixer_ui;
 mod pads;
 mod channels_ui;
 mod check_ui;
@@ -210,6 +211,8 @@ pub struct App {
     pub pad_hits: Vec<(u8, egui::Rect)>,
     /// Last chip channel snapshot from the audio thread (View > Channels).
     pub channels: Vec<chips::VoiceInfo>,
+    /// The mixer's meters between frames (View > Mixer).
+    pub mixer: mixer_ui::MixerState,
     /// Fingers holding an on-screen pad -> pad index.
     pub pad_fingers: HashMap<i64, usize>,
     /// Pads held with note repeat on (Shift, or the Repeat toggle).
@@ -337,6 +340,7 @@ impl App {
             pads: pads::Pads::default(),
             pad_hits: Vec::new(),
             channels: Vec::new(),
+            mixer: Default::default(),
             pad_fingers: HashMap::new(),
             pad_repeat: HashMap::new(),
             last_wraps: 0,
@@ -407,6 +411,7 @@ impl App {
         self.midi_ch10_drums = s.midi_ch10_drums;
         self.uist.show_pads = s.show_pads;
         self.uist.show_channels = s.show_channels;
+        self.uist.show_mixer = s.show_mixer;
         self.uist.show_wheels = s.show_wheels;
         self.set_bend_range(s.bend_range);
         self.roll.show_ghosts = s.show_ghosts;
@@ -456,6 +461,7 @@ impl App {
         self.settings.midi_ch10_drums = self.midi_ch10_drums;
         self.settings.show_pads = self.uist.show_pads;
         self.settings.show_channels = self.uist.show_channels;
+        self.settings.show_mixer = self.uist.show_mixer;
         self.settings.show_wheels = self.uist.show_wheels;
         self.settings.bend_range = self.bend_range;
         self.settings.pads = self.pads.to_setting();
@@ -2633,6 +2639,9 @@ pub fn run() -> Result<()> {
     }
     if cli.pads {
         app.uist.dock_show(dock::Tab::Pads);
+    }
+    if cli.mixer {
+        app.uist.dock_show(dock::Tab::Mixer);
     }
     if let Some(id) = &cli.tutorial {
         app.start_tutorial_by_id(id);

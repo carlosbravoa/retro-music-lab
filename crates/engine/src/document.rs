@@ -152,6 +152,25 @@ impl Document {
         }
     }
 
+    /// Like `edit`, but when the last edit had the same label it joins that
+    /// undo step whatever the time between them: the rest of one gesture (a
+    /// fader drag), whose first change was an `edit`.
+    pub fn edit_merge(&mut self, label: &str, f: impl FnOnce(&mut Song)) {
+        let same = self.last_edit.as_ref().is_some_and(|(l, _)| l == label);
+        if same && !self.undo.is_empty() {
+            f(&mut self.song);
+            self.song.sort_all();
+            if let Some(step) = self.undo.last_mut() {
+                step.span = EditSpan::between(&step.song, &self.song);
+            }
+            self.dirty = true;
+            self.revision += 1;
+            self.last_edit = Some((label.to_string(), std::time::Instant::now()));
+        } else {
+            self.edit(label, f);
+        }
+    }
+
     /// Replace the whole song (file open, agent `song.replace`).
     pub fn replace(&mut self, label: impl Into<String>, song: Song) {
         self.edit(label, |s| *s = song);

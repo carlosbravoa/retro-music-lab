@@ -50,6 +50,11 @@ pub enum Command {
     /// Keep playing past the end of the song (linear recording).
     FreeRun(bool),
     SetSong(Arc<Playable>),
+    /// The same song with another mix (volumes, pans, sends, master): the
+    /// notes sounding go on, the new pans, sends and master apply at once
+    /// and the volumes from the next note (as a volume lane's). A playable
+    /// with other events is swapped in as [`Command::SetSong`] does.
+    SetSongMix(Arc<Playable>),
     /// Swap in the SoundFont synth (built on another thread: the SoundFont
     /// loads after the window opens) or remove it with None. A pointer move;
     /// the old synth goes back through the trash ring.
@@ -354,6 +359,22 @@ impl Sequencer {
         synths.device_setup(&p, false, self.pos as Tick);
         self.next_event = p.event_index_at(self.pos as Tick);
         (self.playable.replace(p), old_defs)
+    }
+
+    /// Swap in the same song with another mix: no notes stop; pans, sends
+    /// and the master level move now. The rack keeps its instrument map (the
+    /// same sounds). Returns the previous song, to be freed elsewhere.
+    fn set_mix(&mut self, p: Arc<Playable>, synths: &mut Synths) -> Option<Arc<Playable>> {
+        self.rack_pans(&p, synths);
+        synths.set_fx(&p);
+        synths.gm_pan = [255; 16];
+        for (ti, r) in p.routes.iter().enumerate() {
+            if matches!(r.kind, RouteKind::Gm | RouteKind::Midi) && !r.shares_channel {
+                synths.gm_pan(r.channel, pan_cc(p.pan_at(ti, self.pos as Tick)));
+            }
+        }
+        synths.device_setup(&p, false, self.pos as Tick);
+        self.playable.replace(p)
     }
 
     /// Bank, program and pan of every SoundFont channel the song uses (GM
@@ -1235,6 +1256,16 @@ impl AudioEngine {
             Command::Seek(t) => self.seq.seek(t, &mut self.synths),
             Command::SetLoop(l) => self.seq.looping = l,
             Command::FreeRun(on) => self.seq.free_run = on,
+            Command::SetSongMix(p) => {
+                let same = self.seq.playable.as_ref().is_some_and(|o| o.events.len() == p.events.len() && o.end_tick == p.end_tick && o.routes.len() == p.routes.len());
+                if same {
+                    if let Some(old) = self.seq.set_mix(p, &mut self.synths) {
+                        self.discard(Trash::Song(old));
+                    }
+                } else {
+                    self.handle(Command::SetSong(p));
+                }
+            }
             Command::SetSong(p) => {
                 let (old, defs) = self.seq.set_song(p, &mut self.synths);
                 if let Some(old) = old {
@@ -2202,5 +2233,32 @@ mod tests {
         let plain = render_text(text, 2.0, None, small_soundfont());
         let zero = render_text(&text.replace("program=12", "program=12 reverb=0"), 2.0, None, small_soundfont());
         assert_eq!(plain, zero);
+    }
+
+    #[test]
+    fn a_new_mix_of_the_same_notes_keeps_them_sounding() {
+        let text = "# SCORE v2\ntempo: 120 bpm\n## INSTRUMENT 0 \"organ\" chip=nes voice=pulse env=organ\n## TRACK 0 \"Lead\" channel=0 program=80 instrument=0{k}\n001:01.00 C5 4 v110\n";
+        let play = |k: &str| Arc::new(Playable::new(Arc::new(score::parse_score(&text.replace("{k}", k)).unwrap())));
+        let (mut eng, mut h) = create(48000, 256, None);
+        // a chip note's unit is chosen when it starts: a track panned a
+        // little has its own, which follows the new pan
+        h.send(Command::SetSong(play(" pan=-10")));
+        h.send(Command::Play);
+        let mut buf = vec![0f32; 512];
+        for _ in 0..40 {
+            eng.render(&mut buf);
+        }
+        h.send(Command::SetSongMix(play(" pan=-100 reverb=50")));
+        for _ in 0..40 {
+            eng.render(&mut buf);
+        }
+        let (l, r) = buf.chunks_exact(2).fold((0f32, 0f32), |(l, r), f| (l.max(f[0].abs()), r.max(f[1].abs())));
+        assert!(l > 0.01, "the held note goes on: {l}");
+        assert!(r < l * 0.2, "and moves to the left: {l} / {r}");
+        assert!(eng.fx_enabled(), "the sends apply");
+        // other notes: a full swap, which stops what sounds
+        h.send(Command::SetSongMix(Arc::new(Playable::new(Arc::new(score::parse_score(&text.replace("{k}", "").replace("C5 4 v110", "C5 4 v110\n001:02.00 E5 1 v100")).unwrap())))));
+        eng.render(&mut buf);
+        assert!(eng.seq.active.is_empty(), "a song with other notes is swapped in as SetSong");
     }
 }
