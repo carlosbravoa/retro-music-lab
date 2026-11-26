@@ -4,6 +4,14 @@ Retro Music Lab itself is MIT licensed (`license = "MIT"` in `Cargo.toml`). The
 Rust crates it links are listed in `Cargo.lock`; their licenses are the ones
 each crate declares on crates.io.
 
+One crate is built from a patched copy in the source tree:
+`vendor/rustysynth` is RustySynth 1.3.8 (the SoundFont synthesizer, MIT,
+Copyright (c) Nobuaki Tanaka; the licence text is
+`vendor/rustysynth/LICENSE.txt`), with per-channel send buses and level
+meters added to `src/synthesizer.rs` (the parts marked "Retro Music Lab
+patch"), so the song's one reverb and chorus get each General MIDI track's
+send. `[patch.crates-io]` in the workspace `Cargo.toml` points at it.
+
 The snap (`snap/snapcraft.yaml`) also bundles third-party data from Ubuntu
 24.04 packages. Each package's full Debian copyright file ships inside the
 snap at `$SNAP/usr/share/doc/<package>/copyright`, and this file at
