@@ -47,7 +47,7 @@ retromusiclab                          # the start page (or the unsaved work of 
 retromusiclab song.score --play        # or song.mid
 retromusiclab --demo nes               # a demo per chip: nes gameboy c64 atari gm
 retromusiclab song.score --check       # validate (headless; exit 1 on errors)
-retromusiclab song.score --render out.wav  # headless WAV render
+retromusiclab song.score --render out.wav  # headless WAV render (--normalize: peak at -1 dBFS)
 retromusiclab song.score --export-midi out.mid  # headless MIDI file (or --save out.mid)
 retromusiclab song.score --nsf out.nsf # the NES tracks as an NSF
 retromusiclab --midi-out DOREMiDi      # every track and the keys to a hardware synth (this run)
@@ -57,7 +57,12 @@ Where sound goes is an app setting: the Setup tab's Output picks the
 speakers or a MIDI device (every track on its own channel, arpeggios,
 volume and pan lanes included, noise drums on channel 10), or both, lined
 up by delaying the device one audio buffer. The roll's Vol and Pan lanes
-automate a track's volume and pan.
+automate a track's volume and pan. One reverb (room, hall or plate) and
+one chorus are shared by every track, chips and SoundFont alike, each
+track sending as much as its `reverb=` and `chorus=` say; View > Mixer
+shows every track's meter, fader, pan and sends side by side with the
+song's master level, its limiter and a clip light, and WAV exports can be
+normalised to -1 dBFS.
 
 Closing never asks to save: unsaved work is autosaved to a side file (never
 over your song) and the next start opens it again; Save keeps it, File >

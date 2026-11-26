@@ -12,7 +12,7 @@ Contents: [Getting started](#getting-started) ·
 [Writing drums and notes](#writing-drums-and-notes) · [Recording](#recording) ·
 [Sounds](#sounds) · [Samples](#samples) · [Assist](#assist) ·
 [Arranging](#arranging) · [Building a song](#building-a-song) ·
-[Saving and exporting](#saving-and-exporting) · [Sound output and MIDI out](#sound-output-and-midi-out) · [Setup tab](#the-setup-tab) ·
+[The mixer](#the-mixer) · [Saving and exporting](#saving-and-exporting) · [Sound output and MIDI out](#sound-output-and-midi-out) · [Setup tab](#the-setup-tab) ·
 [Settings and display](#settings-and-display) ·
 [Keyboard shortcuts](#keyboard-shortcuts) · [Android tablets](#android-tablets) ·
 [Coding agents](#coding-agents) · [Command line](#command-line) ·
@@ -72,14 +72,14 @@ another one the same way, without a restart.
   under the name, the sound button (its kind and name, e.g. `NES lead`),
   which opens the [sound picker](#sounds). Click a track to select it: the
   selected track is what the keyboard plays and what recording writes into.
-  Right-click (long-press) for rename, change sound, echo, move up and down,
-  delete. + Add track adds one.
+  Right-click (long-press) for rename, change sound, echo, reverb, chorus,
+  move up and down, delete. + Add track adds one.
 - **Piano roll** (centre): notes of the selected track, the other tracks as
   faint ghost notes, the bar header with sections and tempo flags, the
   velocity lane and, behind Vol, the volume lane.
 - **Sound / Assist / Song / Setup** tabs (right): the selected track's
   sound and instrument editor; writing helpers; song settings (tempo
-  changes, swing, Hardware accurate); app settings (sound output, MIDI
+  changes, swing, master level, reverb room, Hardware accurate); app settings (sound output, MIDI
   input, SoundFont, see [The Setup tab](#the-setup-tab)).
 - **Keyboard strip** (bottom): the on-screen piano with the PC key under
   each note; View > Big piano keys gives two octaves of finger-sized keys.
@@ -281,7 +281,7 @@ The **Sound tab** shows the selected track's sound and edits it:
 - **Change sound…** opens the picker; the small **+ New sound** menu still
   adds a template, kit, preset, SoundFont program or sampler sound straight
   into the editor.
-- **Track effects**: Echo (see [Building a song](#building-a-song)).
+- **Track effects**: Echo, Reverb and Chorus (see [Building a song](#building-a-song)).
 - **Instrument editor**: name, Audition, Save preset (to your library, for
   every song), then the chip's controls: voice (pulse, triangle, noise,
   wave, DMC…), duty or waveform, drum kit, the envelope (attack, decay,
@@ -397,6 +397,19 @@ exports write what they sound like, and the checker counts them):
   menu): delay in beats with 1/8, dotted 1/8, 1/4 and 1/4T shortcuts, each
   repeat's volume and the number of repeats. The roll outlines the echoes
   faintly. Freeze echo to notes writes them as real notes.
+- **Reverb and chorus**: Sound tab > Track effects > Reverb and Chorus (or
+  the track's right-click menu, or the [Mixer](#the-mixer)): how much of
+  the track goes to the song's one reverb and one chorus, 0 to 100. Every
+  kind of sound shares them, so a chip lead and a SoundFont pad sit in the
+  same room. Song tab > Reverb room picks the room (room, hall, plate) and
+  decay sets how long it rings, in seconds. 20 is a little room, 40 a clear
+  space, 70 and up a wash; drums usually want less than the rest. A new
+  General MIDI song starts with 20 on its tracks (10 on the drums), and so
+  do the tracks Assist adds to it; chip songs start dry. A track at 0 sends
+  nothing, so songs from before sound as they did. The tail rings on after
+  Stop. With Hardware accurate (one real chip, one mono mix) the chips go
+  to the reverb together, at the largest chip track's send; a MIDI device
+  gets the sends as CC 91 and CC 93; an NSF cannot carry them.
 - **Volume lane**: Vol, left of the velocity lane (or View > Volume lane):
   click adds a point, drag moves it, right-click removes it, double-click
   clears the lane (touch: tap, drag, long-press, double-tap). Chips read the
@@ -419,7 +432,49 @@ exports write what they sound like, and the checker counts them):
   to each finding's track and notes; click the verdict again to collapse
   the dock. The dock's tab row shows the verdict too, whichever tab is open.
 
-`skills/retromusiclab-score/examples/song-building.score` uses all of them.
+`skills/retromusiclab-score/examples/song-building.score` uses all of them;
+`examples/mixer.score` is mixed with reverb, chorus, pan and a master level.
+
+## The mixer
+
+![The mixer under a five-track song](img/mixer.png)
+
+View > Mixer adds a Mixer tab to the dock above the piano: every track's
+level and controls side by side, and the song's master level.
+
+- **A strip per track**, in track order (scroll sideways when they do not
+  fit): the track's name (tap it to select the track), its sound (tap to
+  change it), a level meter with a peak-hold line beside the volume fader,
+  pan, the reverb (rev) and chorus (cho) sends, mute (M) and solo (S). The
+  controls write the same `vol=`, `pan=`, `reverb=` and `chorus=` the track
+  list and the Sound tab write, and mute and solo are the track list's.
+- **Heard while it moves.** Dragging a fader changes the sound at once
+  without stopping what plays: pan, the sends and the master level move
+  sounding notes; a new volume is heard from the next note (a held note
+  keeps its level, as with a volume lane). A drag, from press to release,
+  is one undo step. Double-click (double-tap) a fader, pan or send to put
+  it back (volume 100, centre, 0).
+- **Automated.** A track with a volume or pan lane shows the lane's value
+  at the playhead as a moving mark on its fader (blue) or pan (orange) and
+  `auto`. Dragging still sets the track's own value (the lane scales the
+  volume; the pan lane decides the pan while it exists), and the status bar
+  says so.
+- **Meters** read the track's level in the output, after its volume and
+  the master level, in dB (the red line is full scale). SoundFont tracks
+  are measured from the synth's own voices (the sum of a chord's voices'
+  peaks, so a chord reads a little high); chip and sample tracks are an
+  estimate from their channels' levels (the Channels tab's figures).
+- **The master strip** (always at the right): the master fader (the
+  header's `master:`, 0 to 200 %, applied before the limiter), a stereo
+  meter of the output with its peak in dB, what the limiters take off
+  (`limit`: the master limiter on the whole mix; `chips`: the chip mix's
+  own), and a clip light. The master limiter leaves anything under full
+  scale untouched and holds peaks under it; the clip light comes on when
+  it had to, and stays lit until you tap it. The room's name and decay
+  are shown above (change them in the Song tab).
+
+On a tablet the strips are finger-sized and the faders wide; drag the
+dock's top edge up for longer faders.
 
 ## Saving and exporting
 
@@ -460,7 +515,9 @@ exports write what they sound like, and the checker counts them):
   plays on a MIDI device (repeats, echoes, transposed sections, `cut=` and
   swing included): each track on the channel, program and bank the device
   gets, its `vol=` and `pan=` as CC 7 and CC 10 at the start (`vol=100` is
-  CC 7 = 100) and its volume and pan lanes as CC 7 / CC 10 along the song.
+  CC 7 = 100), its `reverb=` and `chorus=` as CC 91 and CC 93 (when any
+  track sends: 0 on tracks without), and its volume and pan lanes as CC 7
+  / CC 10 along the song.
   Tracks sharing a channel (two drum tracks on channel 10) leave the
   channel's volume and pan to the first and put their own volume in the
   velocities. A section's sound swap is a program change at the section's
@@ -468,19 +525,26 @@ exports write what they sound like, and the checker counts them):
   its notes on channel 10 for those bars); `key:` becomes a key signature
   (major and minor keys); `slide=` is pitch bend (bend range first, back to
   the centre after the note), `vib=` CC 1 and `duty=` CC 70. Opening a MIDI
-  file reads its key signature into `key:` and each track's starting CC 7
-  and CC 10 into `vol=` and `pan=`.
+  file reads its key signature into `key:` and each track's starting CC 7,
+  CC 10, CC 91 and CC 93 into `vol=`, `pan=`, `reverb=` and `chorus=`.
   `retromusiclab song.score --export-midi out.mid` does the same headless.
 - **File > Export > WAV audio** renders the song to 16-bit stereo in the
   background; the status bar counts the percent, then shows the length and
-  peak. `retromusiclab song.score --render out.wav` does the same headless.
+  peak. A song with reverb or chorus gets its tail: the export goes on
+  after the last note until the tail falls under −80 dBFS (at most 6 s more).
+  **Normalise audio exports** (a check item in File > Export, on by
+  default, remembered) scales the export so its loudest moment is at
+  −1 dBFS and the status line says by how much (`normalised +9.4 dB`);
+  silence is left alone. Off, the file is the mix as it plays (the
+  `master:` level included). `retromusiclab song.score --render out.wav`
+  does the same headless, writing the raw mix unless you add `--normalize`.
 - **File > Export > NSF (NES music)** writes the NES tracks as an NSF file
   for NES music players and the console, looping from the start. It plays
   what Hardware accurate plays (echoes, section sounds and transpose,
   swing, volume automation, tempo changes and repeats included) and
   carries DPCM samples when they fit in 16 KB at `$C000`. General MIDI
-  tracks, other chips and 7-bit PCM are left out; the status bar names what
-  was. `retromusiclab song.score --nsf out.nsf` does the same headless.
+  tracks, other chips, 7-bit PCM and reverb and chorus are left out; the
+  status bar names what was. `retromusiclab song.score --nsf out.nsf` does the same headless.
 
 ## Sound output and MIDI out
 
@@ -634,6 +698,7 @@ retromusiclab --tutorial melody         # start a tutorial
 retromusiclab --midi-in all --midi-out NAME  # MIDI in from every port, sound to a device (this run)
 retromusiclab --scale 2 --size 1920x1080    # UI scale and window size (points)
 retromusiclab --pads --grid             # open with the pads / the grid
+retromusiclab --mixer                   # open with the mixer
 retromusiclab --no-mcp                  # without the MCP server
 ```
 
@@ -641,7 +706,7 @@ Headless, no window or audio device:
 
 ```sh
 retromusiclab song.score --check        # validate; exit 1 on errors
-retromusiclab song.score --render out.wav [--seconds N]
+retromusiclab song.score --render out.wav [--seconds N] [--normalize]
 retromusiclab song.score --nsf out.nsf  # NES tracks as an NSF
 retromusiclab song.score --export-midi out.mid  # a MIDI file, as Export > MIDI file
 retromusiclab song.mid --save song.score    # convert (MIDI to score)
