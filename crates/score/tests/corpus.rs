@@ -46,3 +46,26 @@ fn skill_examples_roundtrip() {
     }
     assert!(n >= 6, "examples missing");
 }
+
+/// Flats in a flat key, an unusual spelling, double accidentals, header and
+/// inline comments and 64th positions: a save writes the file back byte for byte.
+#[test]
+fn spellings_and_comments_round_trip_byte_for_byte() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/scores/spellings-and-comments.score");
+    let text = std::fs::read_to_string(&path).unwrap();
+    let song = load_path(&path).unwrap();
+    assert_eq!(write_score(&song), text);
+}
+
+/// GM programs by name parse to their numbers (and are written as numbers);
+/// unknown TEMPO and AUTOMATION keys are kept.
+#[test]
+fn program_names_and_kept_keys() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/scores/program-names-and-kept-keys.score");
+    let song = load_path(&path).unwrap();
+    assert_eq!(song.tracks[0].program, 68);
+    assert_eq!(song.instruments[0].get("program"), Some("0"));
+    let out = write_score(&song);
+    assert!(out.contains("program=68") && !out.contains("program=Oboe"), "{out}");
+    assert!(out.contains("90 bpm  ramp=2") && out.contains("param=volume  step=1"), "{out}");
+}

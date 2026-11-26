@@ -59,6 +59,44 @@ pub fn tokenize(line: &str) -> Vec<String> {
     out
 }
 
+/// A line without its trailing comment, and the comment (from its `#`,
+/// trimmed): the `#` that [`tokenize`] stops at, outside quotes and after
+/// whitespace.
+pub fn split_comment(line: &str) -> (&str, Option<&str>) {
+    let mut in_quote = false;
+    let mut prev_space = true;
+    for (i, c) in line.char_indices() {
+        if c == '"' {
+            in_quote = !in_quote;
+        } else if c == '#' && prev_space && !in_quote {
+            return (&line[..i], Some(line[i..].trim()));
+        }
+        prev_space = c.is_whitespace();
+    }
+    (line, None)
+}
+
+/// A comment line the writer produces itself (`# SCORE v2`, the column
+/// legend): not kept, so a save does not repeat it.
+fn writer_comment(line: &str) -> bool {
+    let l = line.trim();
+    l.starts_with("# SCORE v") || l.starts_with("# Columns:") || l.starts_with("# Positions are 1-based")
+}
+
+/// A GM program by number (`68`) or name (`Oboe`, `"acoustic grand
+/// piano"`: case, spaces and punctuation forgiven).
+pub fn parse_program(v: &str) -> Option<u8> {
+    if let Ok(n) = v.trim().parse::<u32>() {
+        return (n <= 127).then_some(n as u8);
+    }
+    let norm = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).collect::<String>().to_ascii_lowercase();
+    let want = norm(v);
+    if want.is_empty() {
+        return None;
+    }
+    crate::notes::GM_PROGRAMS.iter().position(|n| norm(n) == want).map(|i| i as u8)
+}
+
 fn split_kv(tok: &str) -> Option<(&str, &str)> {
     let (k, v) = tok.split_once('=')?;
     if k.is_empty() || k.chars().any(|c| !(c.is_alphanumeric() || c == '_' || c == '-')) {
@@ -145,6 +183,12 @@ pub fn parse_score(text: &str) -> Result<Song, ParseError> {
     let mut cur: Option<Track> = None;
     let mut tracks: Vec<Track> = Vec::new();
     let mut seen_block = false;
+    // full-line comments waiting for the note, point, block or header line they precede
+    let mut pending: Vec<String> = Vec::new();
+    // the key's spelling, once the header has named one
+    let mut key_spelling: Option<crate::notes::KeySpelling> = None;
+    // pending comments up to the last blank line (see the first block)
+    let mut header_split = 0usize;
     // inside an `## AUTOMATION` block: index into song.automation
     let mut in_auto: Option<usize> = None;
     // inside an unknown `##` block: its text is collected into song.extra_blocks
@@ -154,19 +198,33 @@ pub fn parse_score(text: &str) -> Result<Song, ParseError> {
         let line = idx + 1;
         let s = raw.trim_end();
         if s.trim().is_empty() {
+            // before the first block, comments a blank line separates from
+            // it end the header; those right above it belong to it
+            header_split = pending.len();
             continue;
         }
         if s.trim_start().starts_with("##") {
+            if !seen_block {
+                key_spelling = song.key.as_deref().and_then(crate::notes::KeySpelling::parse);
+                let rest = pending.split_off(header_split.min(pending.len()));
+                if !pending.is_empty() {
+                    song.comments.push((CommentAnchor::HeaderEnd, Comments { before: std::mem::take(&mut pending), trailing: None }));
+                }
+                pending = rest;
+            }
             seen_block = true;
             in_auto = None;
             in_extra = false;
             let Some((kind, toks)) = block_tokens(s) else { continue };
+            let trailing = split_comment(s.trim_start().trim_start_matches('#')).1.map(str::to_string);
+            let comments = Comments { before: std::mem::take(&mut pending), trailing };
             match kind.as_str() {
                 "AUTOMATION" => {
                     if let Some(t) = cur.take() {
                         tracks.push(t);
                     }
-                    let a = parse_automation_header(&toks, line)?;
+                    let mut a = parse_automation_header(&toks, line)?;
+                    a.comments = comments;
                     if song.automation.iter().any(|x| x.track == a.track && x.param == a.param) {
                         return Err(err(line, format!("second AUTOMATION block for track={} param={}", a.track, a.param)));
                     }
@@ -177,14 +235,20 @@ pub fn parse_score(text: &str) -> Result<Song, ParseError> {
                     if let Some(t) = cur.take() {
                         tracks.push(t);
                     }
-                    cur = Some(parse_track_header(&toks, tracks.len(), line)?);
+                    let mut t = parse_track_header(&toks, tracks.len(), line)?;
+                    t.comments = comments;
+                    cur = Some(t);
                 }
                 "INSTRUMENT" => {
                     let inst = parse_instrument(&toks, &song, line)?;
+                    if !comments.is_empty() {
+                        song.comments.push((CommentAnchor::Instrument(inst.id), comments));
+                    }
                     song.instruments.push(inst);
                 }
                 "SECTION" => {
-                    let sec = parse_section(&toks, line)?;
+                    let mut sec = parse_section(&toks, line)?;
+                    sec.comments = comments;
                     song.sections.push(sec);
                 }
                 "TEMPO" => {
@@ -195,8 +259,18 @@ pub fn parse_score(text: &str) -> Result<Song, ParseError> {
                     if bpm <= 0.0 {
                         return Err(err(line, "tempo must be positive"));
                     }
+                    let attrs: Attrs = toks[2..].iter().filter_map(|t| split_kv(t)).map(|(k, v)| (k.to_string(), v.to_string())).collect();
+                    song.tempo_attrs.retain(|(t, _)| *t != tick);
+                    if !attrs.is_empty() {
+                        song.tempo_attrs.push((tick, attrs));
+                        song.tempo_attrs.sort_by_key(|(t, _)| *t);
+                    }
                     song.tempos.retain(|t| t.tick != tick);
                     song.tempos.push(TempoChange { tick, bpm });
+                    if !comments.is_empty() {
+                        song.comments.retain(|(a, _)| *a != CommentAnchor::Tempo(tick));
+                        song.comments.push((CommentAnchor::Tempo(tick), comments));
+                    }
                 }
                 _ => {
                     // Unknown block (from a newer build): keep it and its
@@ -204,7 +278,14 @@ pub fn parse_score(text: &str) -> Result<Song, ParseError> {
                     if let Some(t) = cur.take() {
                         tracks.push(t);
                     }
-                    song.extra_blocks.push(s.trim_start().to_string());
+                    // comments before it stay before it, as its first lines
+                    let mut block = String::new();
+                    for c in comments.before {
+                        block.push_str(&c);
+                        block.push('\n');
+                    }
+                    block.push_str(s.trim_start());
+                    song.extra_blocks.push(block);
                     in_extra = true;
                 }
             }
@@ -217,6 +298,9 @@ pub fn parse_score(text: &str) -> Result<Song, ParseError> {
             continue;
         }
         if s.trim_start().starts_with('#') {
+            if !writer_comment(s) {
+                pending.push(s.trim().to_string());
+            }
             continue;
         }
         if !seen_block {
@@ -224,6 +308,10 @@ pub fn parse_score(text: &str) -> Result<Song, ParseError> {
                 let k = k.trim();
                 if !k.is_empty() && !k.contains(' ') && !k.chars().next().unwrap().is_ascii_digit() {
                     parse_header_line(&mut song, k, v, line)?;
+                    header_split = 0;
+                    if !pending.is_empty() {
+                        song.comments.push((CommentAnchor::Header(k.to_string()), Comments { before: std::mem::take(&mut pending), trailing: None }));
+                    }
                     continue;
                 }
             }
@@ -233,6 +321,8 @@ pub fn parse_score(text: &str) -> Result<Song, ParseError> {
         if toks.is_empty() {
             continue;
         }
+        let trailing = split_comment(s).1.map(str::to_string);
+        let comments = Comments { before: std::mem::take(&mut pending), trailing };
         if let Some(ai) = in_auto {
             // automation point: bar:beat value
             let (lo, hi) = Automation::range(&song.automation[ai].param);
@@ -244,18 +334,31 @@ pub fn parse_score(text: &str) -> Result<Song, ParseError> {
             if !(lo..=hi).contains(&v) {
                 return Err(err(line, format!("automation value {v} is outside {lo}..{hi}")));
             }
-            let pts = &mut song.automation[ai].points;
-            pts.retain(|p| p.0 != tick);
-            pts.push((tick, v));
+            let a = &mut song.automation[ai];
+            a.points.retain(|p| p.0 != tick);
+            a.points.push((tick, v));
+            if !comments.is_empty() {
+                a.point_comments.retain(|p| p.0 != tick);
+                a.point_comments.push((tick, comments));
+            }
             continue;
         }
         let track = cur.as_mut().ok_or_else(|| err(line, "note before any ## TRACK header"))?;
         if toks.len() < 4 {
+            if toks.len() >= 2 && toks[1].eq_ignore_ascii_case("r") {
+                return Err(err(line, "'r' is not a note: rests are not written, leave the time empty"));
+            }
             return Err(err(line, "note line needs: bar:beat note dur vNN"));
         }
         let start = parse_pos(&song, &toks[0], line)?;
-        let pitch = parse_note_token(&toks[1], track.is_percussion())
-            .ok_or_else(|| err(line, format!("bad note name '{}'", toks[1])))?;
+        let pitch = parse_note_token(&toks[1], track.is_percussion()).ok_or_else(|| {
+            if toks[1].eq_ignore_ascii_case("r") {
+                err(line, "'r' is not a note: rests are not written, leave the time empty")
+            } else {
+                err(line, format!("bad note name '{}'", toks[1]))
+            }
+        })?;
+        let spelling = if track.is_percussion() { None } else { crate::notes::written_spelling(&toks[1], pitch, key_spelling.as_ref()) };
         let dur = parse_beats(&toks[2], line, "duration")?.max(1);
         let vel_s = toks[3].strip_prefix('v').ok_or_else(|| err(line, format!("bad velocity '{}', want vNN", toks[3])))?;
         let vel: u32 = vel_s.parse().map_err(|_| err(line, format!("bad velocity '{}'", toks[3])))?;
@@ -265,10 +368,18 @@ pub fn parse_score(text: &str) -> Result<Song, ParseError> {
             let (k, v) = split_kv(t).ok_or_else(|| err(line, format!("bad effect '{t}', want key=value")))?;
             effects.push((k.to_string(), v.to_string()));
         }
-        track.notes.push(Note { start, dur, pitch, vel, effects });
+        let written = (spelling.is_some() || !comments.is_empty()).then(|| Box::new(Written { spelling, comments }));
+        track.notes.push(Note { start, dur, pitch, vel, effects, written });
     }
     if let Some(t) = cur.take() {
         tracks.push(t);
+    }
+    if !pending.is_empty() {
+        if !seen_block {
+            song.comments.push((CommentAnchor::HeaderEnd, Comments { before: std::mem::take(&mut pending), trailing: None }));
+        } else {
+            song.comments.push((CommentAnchor::End, Comments { before: std::mem::take(&mut pending), trailing: None }));
+        }
     }
     song.tracks = tracks;
     for a in &mut song.automation {
@@ -313,10 +424,10 @@ fn parse_track_header(toks: &[String], index: usize, line: usize) -> Result<Trac
     if channel > 15 {
         return Err(err(line, "channel must be 0..15"));
     }
-    let program = num("program")?.unwrap_or(0);
-    if program > 127 {
-        return Err(err(line, "program must be 0..127"));
-    }
+    let program = match attr(&attrs, "program") {
+        Some(v) => parse_program(v).ok_or_else(|| err(line, format!("bad program='{v}', want 0..127 or a GM name like Oboe")))? as u32,
+        None => 0,
+    };
     let instrument = num("instrument")?;
     attrs.retain(|(k, _)| !matches!(k.as_str(), "channel" | "program" | "instrument" | "notes"));
     Ok(Track {
@@ -326,6 +437,7 @@ fn parse_track_header(toks: &[String], index: usize, line: usize) -> Result<Trac
         program: program as u8,
         notes: Vec::new(),
         attrs,
+        comments: Comments::default(),
     })
 }
 
@@ -344,6 +456,13 @@ fn parse_instrument(toks: &[String], song: &Song, line: usize) -> Result<Instrum
             return Err(err(line, format!("unexpected token '{t}' in INSTRUMENT")));
         }
     }
+    // a GM program by name is kept as its number
+    if let Some(slot) = params.iter_mut().find(|(k, _)| k == "program") {
+        if slot.1.trim().parse::<u32>().is_err() {
+            let n = parse_program(&slot.1).ok_or_else(|| err(line, format!("bad program='{}', want 0..127 or a GM name like Oboe", slot.1)))?;
+            slot.1 = n.to_string();
+        }
+    }
     let id = id.unwrap_or_else(|| song.next_instrument_id());
     if song.instrument(id).is_some() {
         return Err(err(line, format!("duplicate instrument id {id}")));
@@ -357,16 +476,19 @@ fn parse_instrument(toks: &[String], song: &Song, line: usize) -> Result<Instrum
 fn parse_automation_header(toks: &[String], line: usize) -> Result<Automation, ParseError> {
     let mut track = None;
     let mut param = None;
+    let mut attrs: Attrs = Vec::new();
     for t in toks {
         match split_kv(t) {
             Some(("track", v)) => track = Some(v.parse::<usize>().map_err(|_| err(line, format!("bad track='{v}'")))?),
             Some(("param", v)) => param = Some(v.to_string()),
+            // a newer build's attribute: kept, and the checker says it is ignored
+            Some((k, v)) => attrs.push((k.to_string(), v.to_string())),
             _ => return Err(err(line, format!("unexpected token '{t}' in AUTOMATION (want track=N param=volume)"))),
         }
     }
     let track = track.ok_or_else(|| err(line, "AUTOMATION needs track=N"))?;
     let param = param.ok_or_else(|| err(line, "AUTOMATION needs param=volume"))?;
-    Ok(Automation { track, param, points: Vec::new() })
+    Ok(Automation { track, param, points: Vec::new(), attrs, comments: Comments::default(), point_comments: Vec::new() })
 }
 
 fn parse_section(toks: &[String], line: usize) -> Result<Section, ParseError> {
@@ -409,7 +531,7 @@ fn parse_section(toks: &[String], line: usize) -> Result<Section, ParseError> {
         }
     }
     let (start_bar, end_bar) = bars.ok_or_else(|| err(line, "SECTION needs bars=a-b"))?;
-    Ok(Section { name: name.unwrap_or_else(|| "section".into()), start_bar, end_bar, repeat: repeat.max(1), instruments, transpose, attrs })
+    Ok(Section { name: name.unwrap_or_else(|| "section".into()), start_bar, end_bar, repeat: repeat.max(1), instruments, transpose, attrs, comments: Comments::default() })
 }
 
 #[cfg(test)]

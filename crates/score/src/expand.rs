@@ -103,7 +103,7 @@ pub fn echo_notes(track: &Track, song_end: Tick) -> Vec<Sounding> {
                 break;
             }
             let dur = n.dur.min(song_end - start).max(1);
-            let mut note = Note { start, dur, pitch: n.pitch, vel: vel.round() as u8, effects: n.effects.clone() };
+            let mut note = Note { start, dur, pitch: n.pitch, vel: vel.round() as u8, effects: n.effects.clone(), written: None };
             note.vel = note.vel.max(1);
             out.push(Sounding { note, src: i, echo: k, inst: None });
         }

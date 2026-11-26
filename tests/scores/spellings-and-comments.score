@@ -1,0 +1,42 @@
+# SCORE v2
+# A short G minor phrase that keeps what its author wrote.
+title: Spellings and comments
+source: spellings-and-comments.score
+tempo: 80 bpm
+time_signature: 4/4
+grid: 1/16 note (4 units per beat)
+# the key decides how new notes are spelled
+key: G minor
+preset: gm
+length_bars: 2
+tracks: 1
+
+# Header comment after the last header line.
+
+# Columns:  bar:beat  note  dur(beats)  velocity  [effect=value ...]
+# Positions are 1-based. Percussion tracks (channel=9) use GM drum names.
+
+# the oboe states the subject
+## TRACK 0  "Oboe"  channel=0  program=68  notes=13
+# bar 1: the subject
+001:01.00  G4          0.50  v90
+001:01.50  Bb4         0.50  v90  # the minor third
+001:02.00  Eb5         0.50  v92
+001:02.50  F#4         0.50  v88  # leading tone, sharp
+001:03.00  G4          0.25  v90
+001:03.25  A4        0.0625  v80
+001:03.3125  Bb4       0.0625  v80
+001:03.375  A4         0.125  v80
+001:03.50  E#4         0.50  v85  # an unusual spelling, kept
+001:04.00  F##4        0.50  v85
+002:01.00  Bbb3        1.00  v80
+002:02.0625  A#4       0.4375  v80
+002:03.00  D5          1.00  v90  # end of phrase
+
+# a quiet start
+## AUTOMATION track=0  param=volume
+001:01.00  80  # held
+002:01.00  100
+
+# the end
+

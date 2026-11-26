@@ -8,34 +8,247 @@ pub fn note_name(midi: u8) -> String {
     format!("{}{}", NAMES_SHARP[(midi % 12) as usize], octave)
 }
 
-/// "C4" / "F#5" / "Db3" / "n60" -> MIDI note number.
+/// "C4" / "F#5" / "Db3" / "F##4" / "Bbb3" / "n60" -> MIDI note number.
 pub fn name_to_midi(name: &str) -> Option<u8> {
     let name = name.trim();
     if let Some(num) = name.strip_prefix('n') {
         return num.parse::<u8>().ok().filter(|n| *n <= 127);
     }
-    let mut chars = name.chars();
-    let letter = chars.next()?.to_ascii_uppercase();
-    let mut base: i32 = match letter {
-        'C' => 0,
-        'D' => 2,
-        'E' => 4,
-        'F' => 5,
-        'G' => 7,
-        'A' => 9,
-        'B' => 11,
-        _ => return None,
-    };
-    let rest: &str = &name[1..];
-    let (acc, oct_str) = match rest.chars().next()? {
-        '#' => (1, &rest[1..]),
-        'b' => (-1, &rest[1..]),
-        _ => (0, rest),
-    };
-    base += acc;
-    let octave: i32 = oct_str.parse().ok()?;
-    let midi = (octave + 1) * 12 + base;
+    let sp = parse_spelled(name)?;
+    let midi = (sp.octave + 1) * 12 + LETTER_PC[sp.letter as usize] as i32 + sp.acc as i32;
     (0..=127).contains(&midi).then_some(midi as u8)
+}
+
+/// Pitch classes of the natural letters C D E F G A B.
+const LETTER_PC: [u8; 7] = [0, 2, 4, 5, 7, 9, 11];
+const LETTERS: [char; 7] = ['C', 'D', 'E', 'F', 'G', 'A', 'B'];
+
+/// A pitch name taken apart: letter (0 = C .. 6 = B), accidental
+/// (-2 = double flat .. +2 = double sharp) and octave as written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Spelled {
+    pub letter: u8,
+    pub acc: i8,
+    pub octave: i32,
+}
+
+/// "F##4" -> letter F, +2, octave 4. Accidentals: `#`, `##`, `b`, `bb`.
+pub fn parse_spelled(name: &str) -> Option<Spelled> {
+    let mut chars = name.chars();
+    let c = chars.next()?.to_ascii_uppercase();
+    let letter = LETTERS.iter().position(|l| *l == c)? as u8;
+    let rest = &name[1..];
+    let (acc, oct) = if let Some(r) = rest.strip_prefix("##") {
+        (2, r)
+    } else if let Some(r) = rest.strip_prefix('#') {
+        (1, r)
+    } else if let Some(r) = rest.strip_prefix("bb") {
+        (-2, r)
+    } else if let Some(r) = rest.strip_prefix('b') {
+        (-1, r)
+    } else {
+        (0, rest)
+    };
+    if oct.is_empty() || !oct.chars().enumerate().all(|(i, ch)| ch.is_ascii_digit() || (i == 0 && ch == '-')) {
+        return None;
+    }
+    Some(Spelled { letter, acc, octave: oct.parse().ok()? })
+}
+
+/// The written form of a letter, accidental and MIDI pitch (the octave
+/// follows the letter: B#3 is MIDI 60, Cb5 is MIDI 71).
+fn format_spelled(letter: u8, acc: i8, midi: u8) -> String {
+    let natural = midi as i32 - acc as i32;
+    let octave = (natural - LETTER_PC[letter as usize] as i32).div_euclid(12) - 1;
+    let a = match acc {
+        2 => "##",
+        1 => "#",
+        -1 => "b",
+        -2 => "bb",
+        _ => "",
+    };
+    format!("{}{a}{octave}", LETTERS[letter as usize])
+}
+
+/// How a key spells its notes: its tonic letter and accidental as written
+/// in `key:`, and the family that decides the chromatic notes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KeySpelling {
+    pub letter: u8,
+    pub acc: i8,
+    pub family: KeyFamily,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyFamily {
+    /// Major, and the modes with a major third (lydian, mixolydian, major pentatonic).
+    Major,
+    /// Minor (natural, harmonic, melodic), dorian, phrygian, minor pentatonic.
+    Minor,
+    /// The blues scale: minor, with the flat fifth as a flat.
+    Blues,
+}
+
+/// Letter steps above the tonic for each of the 12 semitones above it.
+///
+/// Major family (in C): C C# D Eb E F F# G Ab A Bb B: the raised tonic and
+/// fourth are sharps (secondary dominants of ii and V); the third, sixth
+/// and seventh borrowed from the minor are flats. So C# rather than Db in C
+/// major: the Neapolitan Db is rarer than V/ii's C#.
+///
+/// Minor family (in A): A Bb B C C# D D# E F F# G G#: the raised third,
+/// fourth, sixth and seventh are sharps (or naturals in a flat key: B and E
+/// natural, F# and C# in G minor), the lowered second (Neapolitan) a flat.
+const MAJOR_STEPS: [u8; 12] = [0, 0, 1, 2, 2, 3, 3, 4, 5, 5, 6, 6];
+const MINOR_STEPS: [u8; 12] = [0, 1, 1, 2, 2, 3, 3, 4, 5, 5, 6, 6];
+const BLUES_STEPS: [u8; 12] = [0, 1, 1, 2, 2, 3, 4, 4, 5, 5, 6, 6];
+
+impl KeySpelling {
+    /// `key:` text as the app writes and reads it: "G minor", "Bb major",
+    /// "F#m", "D dorian", "A blues". None for text that is not a key.
+    pub fn parse(text: &str) -> Option<KeySpelling> {
+        let s = text.trim();
+        let c = s.chars().next()?.to_ascii_uppercase();
+        let letter = LETTERS.iter().position(|l| *l == c)? as u8;
+        let rest = &s[1..];
+        let (acc, rest) = if let Some(r) = rest.strip_prefix('#') {
+            (1, r)
+        } else if let Some(r) = rest.strip_prefix('b') {
+            (-1, r)
+        } else {
+            (0, rest)
+        };
+        let family = match rest.trim().to_ascii_lowercase().as_str() {
+            "" | "major" | "maj" | "ionian" | "lydian" | "mixolydian" | "pentatonic major" | "major pentatonic" | "pentatonic" | "penta" => KeyFamily::Major,
+            "m" | "minor" | "min" | "aeolian" | "harmonic minor" | "harm" | "melodic minor" | "dorian" | "phrygian" | "pentatonic minor" | "minor pentatonic" => KeyFamily::Minor,
+            "blues" => KeyFamily::Blues,
+            _ => return None,
+        };
+        Some(KeySpelling { letter, acc, family })
+    }
+
+    fn tonic_pc(&self) -> i32 {
+        LETTER_PC[self.letter as usize] as i32 + self.acc as i32
+    }
+
+    /// The letter and accidental this key gives MIDI pitch `midi` (None
+    /// when it would need more than a double accidental).
+    pub fn letter_for(&self, midi: u8) -> Option<(u8, i8)> {
+        let rel = (midi as i32 - self.tonic_pc()).rem_euclid(12) as usize;
+        let steps = match self.family {
+            KeyFamily::Major => MAJOR_STEPS,
+            KeyFamily::Minor => MINOR_STEPS,
+            KeyFamily::Blues => BLUES_STEPS,
+        };
+        let letter = (self.letter + steps[rel]) % 7;
+        let acc = ((midi as i32 - LETTER_PC[letter as usize] as i32 + 6).rem_euclid(12) - 6) as i8;
+        (-2..=2).contains(&acc).then_some((letter, acc))
+    }
+
+    /// Sharps (positive) or flats (negative) of the key signature and
+    /// whether it is minor: major and minor keys only (and their other
+    /// names: ionian, aeolian), within seven accidentals.
+    pub fn signature(text: &str) -> Option<(i8, bool)> {
+        let k = KeySpelling::parse(text)?;
+        let mode = text.trim()[1..].trim_start_matches(['#', 'b']).trim().to_ascii_lowercase();
+        let minor = match mode.as_str() {
+            "" | "major" | "maj" | "ionian" => false,
+            "m" | "minor" | "min" | "aeolian" => true,
+            _ => return None,
+        };
+        // fifths above C of the natural letters C D E F G A B
+        const FIFTHS: [i32; 7] = [0, 2, 4, -1, 1, 3, 5];
+        let n = FIFTHS[k.letter as usize] + 7 * k.acc as i32 - if minor { 3 } else { 0 };
+        (-7..=7).contains(&n).then_some((n as i8, minor))
+    }
+
+    /// The `key:` text for a key signature (`sharps` -7..7), the major or
+    /// minor key with the fewest accidentals in its name: "Bb major", "G minor".
+    pub fn from_signature(sharps: i8, minor: bool) -> Option<String> {
+        if !(-7..=7).contains(&sharps) {
+            return None;
+        }
+        // tonic as fifths above C
+        let f = sharps as i32 + if minor { 3 } else { 0 };
+        // letter: F C G D A E B are -1..5 fifths; each 7 fifths is a sharp
+        let acc = (f + 1).div_euclid(7);
+        let natural = f - 7 * acc;
+        const BY_FIFTH: [char; 7] = ['F', 'C', 'G', 'D', 'A', 'E', 'B'];
+        let letter = BY_FIFTH[(natural + 1) as usize];
+        let a = match acc {
+            1 => "#",
+            -1 => "b",
+            0 => "",
+            _ => return None,
+        };
+        Some(format!("{letter}{a} {}", if minor { "minor" } else { "major" }))
+    }
+}
+
+/// The name of MIDI pitch `midi` in key `key` (the song's `key:` text):
+/// the key's notes take its letters (Bb and Eb in G minor) and chromatic
+/// notes follow [`KeySpelling`]'s rules. No key, or text that is not a key,
+/// spells with sharps as [`note_name`].
+pub fn spell(midi: u8, key: Option<&str>) -> String {
+    match key.and_then(KeySpelling::parse).and_then(|k| k.letter_for(midi)) {
+        Some((letter, acc)) => format_spelled(letter, acc, midi),
+        None => note_name(midi),
+    }
+}
+
+/// [`spell`] with a parsed key (for loops over many notes).
+pub fn spell_in(midi: u8, key: Option<&KeySpelling>) -> String {
+    match key.and_then(|k| k.letter_for(midi)) {
+        Some((letter, acc)) => format_spelled(letter, acc, midi),
+        None => note_name(midi),
+    }
+}
+
+/// The written name of a note: the spelling it was written with when that
+/// still names its pitch, else the key's (see [`spell`]).
+pub fn note_label(note: &crate::model::Note, key: Option<&KeySpelling>) -> String {
+    match note.spelling() {
+        Some(sp) => format_spelled(sp.letter, sp.acc, note.pitch),
+        None => spell_in(note.pitch, key),
+    }
+}
+
+/// The spelling to keep with a note written as `token` at pitch `midi`:
+/// None when the token is the default spelling for the key (or not a
+/// letter name: `n60`, a drum name).
+pub fn written_spelling(token: &str, midi: u8, key: Option<&KeySpelling>) -> Option<crate::model::Spelling> {
+    let sp = parse_spelled(token.trim())?;
+    let default = key.and_then(|k| k.letter_for(midi)).unwrap_or_else(|| {
+        let n = NAMES_SHARP[(midi % 12) as usize];
+        let letter = LETTERS.iter().position(|l| n.starts_with(*l)).unwrap() as u8;
+        (letter, if n.len() > 1 { 1 } else { 0 })
+    });
+    ((sp.letter, sp.acc) != default).then_some(crate::model::Spelling { letter: sp.letter, acc: sp.acc, pitch: midi })
+}
+
+/// A note's name as the writer prints it: a drum name on a percussion
+/// track (`perc`), else [`note_label`].
+pub fn note_text(note: &crate::model::Note, perc: bool, key: Option<&KeySpelling>) -> String {
+    if perc {
+        drum_name(note.pitch).map(str::to_string).unwrap_or_else(|| note_name(note.pitch))
+    } else {
+        note_label(note, key)
+    }
+}
+
+/// A pitch class (0..11) named for `key` without an octave: "Bb" in G minor.
+pub fn pc_name(pc: u8, key: Option<&str>) -> String {
+    spell(60 + pc % 12, key).trim_end_matches(|c: char| c.is_ascii_digit() || c == '-').to_string()
+}
+
+/// The song's key as a spelling (None without a key, or when `key:` is not one).
+pub fn song_key(song: &crate::model::Song) -> Option<KeySpelling> {
+    song.key.as_deref().and_then(KeySpelling::parse)
+}
+
+/// [`format_spelled`] for a kept spelling.
+pub fn format_spelling(sp: &crate::model::Spelling) -> String {
+    format_spelled(sp.letter, sp.acc, sp.pitch)
 }
 
 /// Short GM percussion names, usable in the `note` column of a channel-9 track.
@@ -137,6 +350,20 @@ pub fn gm_name(program: u8) -> &'static str {
     GM_PROGRAMS[(program & 127) as usize]
 }
 
+/// The 16 General MIDI families, one per 8 programs (the sound picker's groups).
+pub const GM_FAMILIES: [&str; 16] = ["Piano", "Chromatic percussion", "Organ", "Guitar", "Bass", "Strings", "Ensemble", "Brass", "Reed", "Pipe", "Synth lead", "Synth pad", "Synth effects", "Ethnic", "Percussive", "Sound effects"];
+
+/// The GM program table as Markdown, one row per family (the list in
+/// `skills/retromusiclab-score/chips.md`, which a test keeps in step).
+pub fn gm_program_table_md() -> String {
+    let mut o = String::from("| programs | family | number and name |\n|---|---|---|\n");
+    for (f, fam) in GM_FAMILIES.iter().enumerate() {
+        let names: Vec<String> = (0..8).map(|i| f * 8 + i).map(|p| format!("{p} {}", GM_PROGRAMS[p])).collect();
+        o.push_str(&format!("| {}–{} | {fam} | {} |\n", f * 8, f * 8 + 7, names.join(" · ")));
+    }
+    o
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -150,5 +377,77 @@ mod tests {
         assert_eq!(name_to_midi("n36"), Some(36));
         assert_eq!(drum_to_midi("kick"), Some(36));
         assert_eq!(name_to_midi("H4"), None);
+        assert_eq!(name_to_midi("F##4"), Some(67));
+        assert_eq!(name_to_midi("Bbb3"), Some(57));
+        assert_eq!(name_to_midi("Cb5"), Some(71));
+        assert_eq!(name_to_midi("B#3"), Some(60));
+        assert_eq!(name_to_midi("E#4"), Some(65));
+        assert_eq!(name_to_midi("C#"), None);
+        assert_eq!(name_to_midi("C-1"), Some(0));
+        assert_eq!(name_to_midi("Cbbb4"), None);
+    }
+
+    fn names(key: &str, pitches: &[u8]) -> Vec<String> {
+        pitches.iter().map(|p| spell(*p, Some(key))).collect()
+    }
+
+    #[test]
+    fn keys_spell_their_own_notes_and_chromatic_ones_by_practice() {
+        // G minor: Bb and Eb from the key, F# and C# raised, B and E natural
+        assert_eq!(names("G minor", &[67, 69, 70, 72, 74, 75, 77]), ["G4", "A4", "Bb4", "C5", "D5", "Eb5", "F5"]);
+        assert_eq!(names("G minor", &[66, 73, 71, 76, 68]), ["F#4", "C#5", "B4", "E5", "Ab4"]);
+        // C major: C# (V/ii), Eb, F#, Ab, Bb
+        assert_eq!(names("C major", &[61, 63, 66, 68, 70]), ["C#4", "Eb4", "F#4", "Ab4", "Bb4"]);
+        assert_eq!(names("Bb major", &[70, 75, 63, 64]), ["Bb4", "Eb5", "Eb4", "E4"]);
+        assert_eq!(names("F# major", &[65, 70]), ["E#4", "A#4"]);
+        assert_eq!(names("Gb major", &[71, 66]), ["Cb5", "Gb4"]);
+        // C# major's raised tonic is a double sharp; B#3 is MIDI 60
+        assert_eq!(names("C# major", &[62, 60]), ["C##4", "B#3"]);
+        assert_eq!(names("D dorian", &[71, 72]), ["B4", "C5"]);
+        assert_eq!(names("A blues", &[63]), ["Eb4"]);
+        assert_eq!(spell(70, None), "A#4", "no key: sharps");
+        assert_eq!(spell(70, Some("weird")), "A#4");
+        for key in ["C major", "G minor", "F# major", "Gb major", "C# major", "Eb minor", "A blues", "D dorian"] {
+            for m in 0..128u8 {
+                assert_eq!(name_to_midi(&spell(m, Some(key))), Some(m), "{key} {m}");
+            }
+        }
+    }
+
+    #[test]
+    fn gm_names_parse_and_the_skill_lists_them_all() {
+        use crate::parse::parse_program;
+        assert_eq!(parse_program("Oboe"), Some(68));
+        assert_eq!(parse_program("acoustic grand piano"), Some(0));
+        assert_eq!(parse_program("AcousticGrandPiano"), Some(0));
+        assert_eq!(parse_program("Lead 2 (sawtooth)"), Some(81));
+        assert_eq!(parse_program("electric guitar jazz"), Some(26));
+        assert_eq!(parse_program("Kazoo"), None);
+        assert_eq!(parse_program("128"), None);
+        for (i, n) in GM_PROGRAMS.iter().enumerate() {
+            assert_eq!(parse_program(n), Some(i as u8), "{n}: names are unique once normalised");
+        }
+        let md = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../skills/retromusiclab-score/chips.md")).unwrap();
+        let table = gm_program_table_md();
+        assert!(md.contains(&table), "chips.md should contain this table (regenerate it):\n{table}");
+    }
+
+    #[test]
+    fn key_signatures() {
+        assert_eq!(KeySpelling::signature("G minor"), Some((-2, true)));
+        assert_eq!(KeySpelling::signature("A minor"), Some((0, true)));
+        assert_eq!(KeySpelling::signature("F# major"), Some((6, false)));
+        assert_eq!(KeySpelling::signature("Cb major"), Some((-7, false)));
+        assert_eq!(KeySpelling::signature("Dm"), Some((-1, true)));
+        assert_eq!(KeySpelling::signature("D dorian"), None);
+        assert_eq!(KeySpelling::signature("G# major"), None, "eight sharps");
+        for minor in [false, true] {
+            for n in -7..=7i8 {
+                let name = KeySpelling::from_signature(n, minor).unwrap();
+                assert_eq!(KeySpelling::signature(&name), Some((n, minor)), "{name}");
+            }
+        }
+        assert_eq!(KeySpelling::from_signature(-2, true).as_deref(), Some("G minor"));
+        assert_eq!(KeySpelling::from_signature(-1, false).as_deref(), Some("F major"));
     }
 }

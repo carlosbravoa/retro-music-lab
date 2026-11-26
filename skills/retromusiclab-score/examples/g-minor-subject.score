@@ -1,0 +1,58 @@
+# SCORE v2
+# A four-bar fugue subject and its answer, written the way the music reads:
+# flats from the key (Bb, Eb), the raised leading tone as F#, the answer's
+# C# as a sharp. A save keeps every name and every comment.
+title: G minor subject
+tempo: 76 bpm
+time_signature: 4/4
+grid: 1/16 note (4 units per beat)
+key: G minor
+preset: gm
+
+## SECTION "Subject"  bars=1-2
+## SECTION "Answer"   bars=3-4
+
+# the subject, on the oboe (a GM program by name)
+## TRACK 0  "Oboe"  channel=0  program=Oboe  vol=110  pan=-25
+001:01.50  G4   0.41  v90
+001:02.00  D5   0.41  v96
+001:02.50  Bb4  0.41  v90  # the minor third
+001:03.00  Eb5  0.41  v100
+001:03.50  F#4  0.41  v90  # leading tone
+001:04.00  G4   0.23  v96
+001:04.25  A4   0.23  v86
+001:04.50  Bb4  0.23  v90
+001:04.75  C5   0.23  v86
+002:01.00  D5   0.90  v104
+002:02.00  C5   0.23  v86
+002:02.25  Bb4  0.23  v88
+002:02.50  A4   0.23  v86
+002:02.75  G4   0.23  v84
+002:03.00  F#4  0.45  v90
+002:03.50  G4   1.40  v92
+
+# the answer, a fifth up, on the violin
+## TRACK 1  "Violin"  channel=1  program="Violin"  vol=110  pan=25
+003:01.50  D5   0.41  v90
+003:02.00  G5   0.41  v96
+003:02.50  F5   0.41  v90
+003:03.00  Bb5  0.41  v100
+003:03.50  C#5  0.41  v90  # raised fourth: the answer leans to D
+003:04.00  D5   0.23  v96
+003:04.25  E5   0.23  v86
+003:04.50  F5   0.23  v90
+003:04.75  G5   0.23  v86
+004:01.00  A5   0.90  v104  vib=5/0.15
+004:02.00  G5   0.23  v86
+004:02.25  F5   0.23  v88
+004:02.50  E5   0.23  v86
+004:02.75  D5   0.23  v84
+004:03.00  C#5  0.45  v90
+004:03.50  D5   1.40  v92  vib=5/0.2
+
+# a tonic pedal under both
+## TRACK 2  "Cello"  channel=2  program=Cello  vol=100
+001:01.00  G2   4.00  v70
+002:01.00  G2   4.00  v70
+003:01.00  D3   4.00  v70
+004:01.00  D3   3.50  v70  slide=-2

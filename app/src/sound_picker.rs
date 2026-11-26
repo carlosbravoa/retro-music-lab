@@ -95,7 +95,7 @@ pub struct Row {
 }
 
 /// The 16 General MIDI families, one per 8 programs.
-pub const GM_FAMILIES: [&str; 16] = ["Piano", "Chromatic percussion", "Organ", "Guitar", "Bass", "Strings", "Ensemble", "Brass", "Reed", "Pipe", "Synth lead", "Synth pad", "Synth effects", "Ethnic", "Percussive", "Sound effects"];
+pub use score::notes::GM_FAMILIES;
 
 /// The short tag of a sound's kind, as the track row shows it: `GM`, `NES`,
 /// `GB`, `SID`, `POKEY`, `WAV` or `MIDI` (None: the track's GM program).

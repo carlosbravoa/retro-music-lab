@@ -259,7 +259,7 @@ fn assign_menu(ui: &mut egui::Ui, app: &mut App, i: usize, key: Option<&Key>, ba
                 for d in 0..n {
                     let deg = d + oct * n;
                     let text = format!("{}{}", NUMERALS.get(d as usize).copied().unwrap_or("?"), match oct { 1 => "↑", -1 => "↓", _ => "" });
-                    if ui.button(text).on_hover_text(score::notes::note_name(k.step(tonic, deg))).clicked() {
+                    if ui.button(text).on_hover_text(k.spell(k.step(tonic, deg))).clicked() {
                         pick = Some(PadSound::Degree(deg));
                     }
                 }
@@ -276,7 +276,7 @@ fn assign_menu(ui: &mut egui::Ui, app: &mut App, i: usize, key: Option<&Key>, ba
                     let deg = d + oct * n;
                     let root = k.step(tonic, deg);
                     let text = format!("{}{}", k.roman(root), match oct { 1 => "↑", -1 => "↓", _ => "" });
-                    if ui.button(text).on_hover_text(score::notes::note_name(root)).clicked() {
+                    if ui.button(text).on_hover_text(k.spell(root)).clicked() {
                         pick = Some(PadSound::Chord(deg));
                     }
                 }

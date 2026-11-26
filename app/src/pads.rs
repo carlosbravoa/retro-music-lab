@@ -250,11 +250,11 @@ impl Pads {
             PadSound::Drum(d) => (drum_short(d).to_string(), String::new()),
             PadSound::Degree(d) => {
                 let n = k.mode.intervals().len() as i32;
-                (score::notes::note_name(k.step(tonic, d)), format!("{}", d.rem_euclid(n) + 1))
+                (k.spell(k.step(tonic, d)), format!("{}", d.rem_euclid(n) + 1))
             }
             PadSound::Chord(d) => {
                 let root = k.step(tonic, d);
-                (k.roman(root), score::notes::note_name(root))
+                (k.roman(root), k.spell(root))
             }
             PadSound::Note(n) => (score::notes::note_name(n), String::new()),
             // the panel shows the sound's name (`pads_ui::draw_pad`)

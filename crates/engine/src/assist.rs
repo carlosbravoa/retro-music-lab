@@ -489,7 +489,7 @@ pub fn chords_per_bar(song: &Song, key: &Key) -> Vec<BarChord> {
         let tri = key.chord(60 + root, false);
         let third = (tri[1] as i32 - tri[0] as i32).rem_euclid(12);
         let fifth = (tri[2] as i32 - tri[0] as i32).rem_euclid(12);
-        let chord = ChordSym { root, minor: third == 3 && fifth == 7, dim: fifth == 6, seventh: false, name: format!("{}{}", crate::theory::pitch_class_name(root), if fifth == 6 { "dim" } else if third == 3 { "m" } else { "" }) };
+        let chord = ChordSym { root, minor: third == 3 && fifth == 7, dim: fifth == 6, seventh: false, name: format!("{}{}", key.spell_pc(root), if fifth == 6 { "dim" } else if third == 3 { "m" } else { "" }) };
         out.push(BarChord { bar, roman: key.roman(60 + root), chord, confidence: (score / total).min(1.0) });
     }
     out

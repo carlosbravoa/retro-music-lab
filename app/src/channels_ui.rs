@@ -142,7 +142,7 @@ fn draw_channel(ui: &mut egui::Ui, song: &Song, shared: &[(u8, bool)], v: &Voice
     }
     let dev = shared.get(n.track as usize).filter(|(_, s)| *s).map(|(c, _)| format!("MIDI ch {} shared", c + 1));
     let perc = song.instruments.iter().find(|i| i.id == n.inst).map(|i| i.get("kit").is_some()).unwrap_or(false);
-    let note = if perc { score::notes::drum_name(n.key).map(str::to_string).unwrap_or_else(|| score::notes::note_name(n.key)) } else { score::notes::note_name(n.key) };
+    let note = if perc { score::notes::drum_name(n.key).map(str::to_string).unwrap_or_else(|| score::notes::note_name(n.key)) } else { score::notes::spell(n.key, song.key.as_deref()) };
     line(&mut y, &note, 13.0, dim(theme::TEXT));
     line(&mut y, &sound, 10.5, dim(theme::TEXT));
     if !who.is_empty() {

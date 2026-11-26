@@ -10,8 +10,9 @@ use chips::instrument::{Envelope, InstrumentDef, Vibrato};
 use score::model::{Song, Track};
 use score::notes::{drum_name, note_name};
 
-fn pitch_name(p: u8) -> String {
-    note_name(p)
+/// A pitch named in the song's key (see `score::notes::spell`).
+fn pitch_name(song: &Song, p: u8) -> String {
+    score::notes::spell(p, song.key.as_deref())
 }
 
 fn drum_or_note(p: u8) -> String {
@@ -384,7 +385,7 @@ pub fn check(song: &Song) -> Report {
         if let (Some(k), false) = (&key, tr.is_percussion()) {
             let bad = assist::out_of_key(tr, k);
             if !bad.is_empty() {
-                let ex: Vec<String> = bad.iter().take(4).map(|&i| format!("{} {}", pos(song, tr.notes[i].start), pitch_name(tr.notes[i].pitch))).collect();
+                let ex: Vec<String> = bad.iter().take(4).map(|&i| format!("{} {}", pos(song, tr.notes[i].start), score::notes::note_text(&tr.notes[i], false, score::notes::song_key(song).as_ref()))).collect();
                 r.push(Level::Warning, format!("{label}: {} note(s) outside {}: {}{}", bad.len(), k.name(), ex.join(", "), if bad.len() > 4 { ", ..." } else { "" }));
                 r.at(Some(ti), Some(tr.notes[bad[0]].start), bad.clone());
             }
@@ -418,7 +419,7 @@ pub fn check(song: &Song) -> Report {
                 }
                 if let Some(lo) = lowest_pitch(&d.chip, kind) {
                     if !is_kit && n.pitch < lo {
-                        r.push(Level::Warning, format!("{label}: {} at {} is below the {} {:?} range (lowest {})", pitch_name(n.pitch), pos(song, n.start), d.chip, kind, pitch_name(lo)));
+                        r.push(Level::Warning, format!("{label}: {} at {} is below the {} {:?} range (lowest {})", score::notes::note_text(n, false, score::notes::song_key(song).as_ref()), pos(song, n.start), d.chip, kind, pitch_name(song, lo)));
                         r.at(Some(ti), Some(n.start), vec![ni]);
                     }
                 }
@@ -601,8 +602,27 @@ pub fn check(song: &Song) -> Report {
             r.push(Level::Warning, format!("section \"{}\": ends at bar {} but the song has {} bar(s)", s.name, s.end_bar, bars));
             r.at(None, Some(song.tick_of_bar(s.start_bar.max(1))), Vec::new());
         }
-        for (k, _) in &s.attrs {
-            r.push(Level::Warning, format!("section \"{}\": '{k}' is not a SECTION attribute; kept in the file but ignored", s.name));
+        for (k, v) in &s.attrs {
+            r.push(Level::Warning, format!("section \"{}\": {k}={v} is not a SECTION attribute (known: {}); kept in the file but ignored", s.name, score::known_keys::SECTION.join(" ")));
+        }
+    }
+
+    // ---- attributes this build does not know --------------------------
+    for (ti, tr) in song.tracks.iter().enumerate() {
+        for (k, v) in tr.attrs.iter().filter(|(k, _)| !score::known_keys::TRACK.contains(&k.as_str())) {
+            r.push(Level::Warning, format!("track {ti} \"{}\": {k}={v} is not a TRACK attribute (known: {}); kept in the file but ignored", tr.name, score::known_keys::TRACK.join(" ")));
+            r.at(Some(ti), None, Vec::new());
+        }
+    }
+    for (tick, attrs) in &song.tempo_attrs {
+        for (k, v) in attrs.iter().filter(|(k, _)| !score::known_keys::TEMPO.contains(&k.as_str())) {
+            r.push(Level::Warning, format!("TEMPO {}: {k}={v} is not a TEMPO attribute (a TEMPO line is a position and a bpm); kept in the file but ignored", pos(song, *tick)));
+            r.at(None, Some(*tick), Vec::new());
+        }
+    }
+    for a in &song.automation {
+        for (k, v) in a.attrs.iter().filter(|(k, _)| !score::known_keys::AUTOMATION.contains(&k.as_str())) {
+            r.push(Level::Warning, format!("automation track={} param={}: {k}={v} is not an AUTOMATION attribute (known: {}); kept in the file but ignored", a.track, a.param, score::known_keys::AUTOMATION.join(" ")));
         }
     }
 
@@ -660,6 +680,34 @@ mod tests {
             assert_eq!(r.errors(), 0, "{chip}: {}", r.to_text());
             assert_eq!(r.warnings(), 0, "{chip}: {}", r.to_text());
         }
+    }
+
+    /// Finding 3: unknown attributes on TRACK, TEMPO, SECTION and
+    /// AUTOMATION lines are warnings naming the line and the key.
+    #[test]
+    fn unknown_block_attributes_are_warnings() {
+        let text = "tempo: 120 bpm\n## SECTION A bars=1-1 colour=red\n## TEMPO 001:03.00 60 bpm ramp=2\n## TRACK 0 \"Oboe\" channel=0 program=68 reverb=40 vol=90\n001:01.00 G4 1 v100\n## AUTOMATION track=0 param=volume step=1\n001:01.00 100\n";
+        let song = score::parse_score(text).unwrap();
+        let t = check(&song).to_text();
+        assert!(t.contains("track 0 \"Oboe\": reverb=40 is not a TRACK attribute"), "{t}");
+        assert!(!t.contains("vol=90"), "{t}");
+        assert!(t.contains("TEMPO 001:03.00: ramp=2 is not a TEMPO attribute"), "{t}");
+        assert!(t.contains("section \"A\": colour=red"), "{t}");
+        assert!(t.contains("automation track=0 param=volume: step=1"), "{t}");
+        // and they survive a save
+        let out = score::write_score(&song);
+        assert!(out.contains("60 bpm  ramp=2") && out.contains("param=volume  step=1") && out.contains("reverb=40"), "{out}");
+        // a rest is still an error, saying why
+        let e = score::parse_score("## TRACK \"a\" channel=0\n001:01.00 r 1 v100\n").unwrap_err();
+        assert!(e.msg.contains("rests are not written"), "{}", e.msg);
+    }
+
+    /// Finding 4: the checker names notes in the song's key.
+    #[test]
+    fn notes_are_named_in_the_key() {
+        let text = "key: G minor\n## TRACK 0 \"a\" channel=0\n001:01.00 G4 1 v100\n001:02.00 Ab4 1 v100\n";
+        let t = check(&score::parse_score(text).unwrap()).to_text();
+        assert!(t.contains("Ab4") && !t.contains("G#4"), "{t}");
     }
 
     #[test]
@@ -759,7 +807,7 @@ mod tests {
         let r = check(&score::parse_score(text).unwrap());
         assert_eq!(r.errors(), 0, "{}", r.to_text());
         assert!(r.findings.iter().any(|f| f.text.contains("unknown block '## LYRICS'")), "{}", r.to_text());
-        assert!(r.findings.iter().any(|f| f.text.contains("'colour'")), "{}", r.to_text());
+        assert!(r.findings.iter().any(|f| f.text.contains("colour=red")), "{}", r.to_text());
     }
 
     #[test]

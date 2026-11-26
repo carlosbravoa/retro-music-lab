@@ -129,13 +129,13 @@ impl GridView {
                             0 => "···".to_string(),
                             1 => {
                                 let n = &tr.notes[lo];
-                                let name = if tr.is_percussion() { score::notes::drum_name(n.pitch).map(str::to_string).unwrap_or_else(|| score::notes::note_name(n.pitch)) } else { score::notes::note_name(n.pitch) };
+                                let name = score::notes::note_text(n, tr.is_percussion(), score::notes::song_key(song).as_ref());
                                 let fx = if n.effects.is_empty() { "" } else { "*" };
                                 format!("{name:<6} {:>3}{fx}", n.vel)
                             }
                             k => {
                                 let n = &tr.notes[lo];
-                                let name = if tr.is_percussion() { score::notes::drum_name(n.pitch).map(str::to_string).unwrap_or_else(|| score::notes::note_name(n.pitch)) } else { score::notes::note_name(n.pitch) };
+                                let name = score::notes::note_text(n, tr.is_percussion(), score::notes::song_key(song).as_ref());
                                 format!("{name:<6}+{}", k - 1)
                             }
                         };

@@ -23,6 +23,20 @@ pub fn set_attr(attrs: &mut Attrs, key: &str, value: impl Into<String>) {
     }
 }
 
+/// The `k=v` keys each block kind understands. A key not listed is kept
+/// in the file and reported by the checker as ignored; a wave that adds a
+/// key adds it here.
+pub mod known_keys {
+    /// TRACK line (`channel`, `program`, `instrument` and `notes` are read by the parser).
+    pub const TRACK: &[&str] = &["channel", "program", "instrument", "notes", "vol", "pan", "mute", "solo", "echo", "echo_vol", "echo_n"];
+    /// SECTION line.
+    pub const SECTION: &[&str] = &["bars", "repeat", "inst", "transpose"];
+    /// TEMPO line (none besides the position and bpm).
+    pub const TEMPO: &[&str] = &[];
+    /// AUTOMATION line.
+    pub const AUTOMATION: &[&str] = &["track", "param"];
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TempoChange {
     pub tick: Tick,
@@ -56,15 +70,81 @@ pub struct Note {
     pub vel: u8,
     /// Per-note effects (`arp=0,3,7`, `slide=+2`, `duty=25`...). Empty for plain notes.
     pub effects: Attrs,
+    /// What the author wrote that playback does not need: a spelling other
+    /// than the key's and the comments that travel with the note. None for
+    /// most notes (boxed so a plain note stays small).
+    pub written: Option<Box<Written>>,
 }
 
 impl Note {
     pub fn new(start: Tick, dur: Tick, pitch: u8, vel: u8) -> Self {
-        Note { start, dur, pitch, vel, effects: Vec::new() }
+        Note { start, dur, pitch, vel, effects: Vec::new(), written: None }
     }
     pub fn end(&self) -> Tick {
         self.start + self.dur
     }
+    /// The spelling the note was written with, while it still names the
+    /// note's pitch (an edit that changes the pitch drops it).
+    pub fn spelling(&self) -> Option<&Spelling> {
+        self.written.as_ref()?.spelling.as_ref().filter(|s| s.pitch == self.pitch)
+    }
+    /// A copy without its comments (its spelling stays): a paste does not
+    /// repeat the original's comments.
+    pub fn without_comments(&self) -> Note {
+        let written = self.written.as_ref().and_then(|w| w.spelling).map(|sp| Box::new(Written { spelling: Some(sp), comments: Comments::default() }));
+        Note { written, ..self.clone() }
+    }
+    /// The note's comments (full lines before it, a trailing one on its line).
+    pub fn comments(&self) -> Option<&Comments> {
+        self.written.as_ref().map(|w| &w.comments).filter(|c| !c.is_empty())
+    }
+}
+
+/// A note's name as written when it differs from the key's spelling
+/// (`E#4`, `Cb5`, a flat in a sharp key): letter 0 = C .. 6 = B,
+/// accidental -2..2, and the pitch it named (the spelling is ignored once
+/// the note's pitch differs).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Spelling {
+    pub letter: u8,
+    pub acc: i8,
+    pub pitch: u8,
+}
+
+/// Comment lines that belong to a note, block or point: full lines written
+/// before it (each with its `#`) and the comment at the end of its own line.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Comments {
+    pub before: Vec<String>,
+    pub trailing: Option<String>,
+}
+
+impl Comments {
+    pub fn is_empty(&self) -> bool {
+        self.before.is_empty() && self.trailing.is_none()
+    }
+}
+
+/// See [`Note::written`].
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Written {
+    pub spelling: Option<Spelling>,
+    pub comments: Comments,
+}
+
+/// Where a comment outside tracks, sections and lanes sits in the file.
+#[derive(Debug, Clone, PartialEq)]
+pub enum CommentAnchor {
+    /// Before header line `key` (`title`, `tempo`, a custom key...).
+    Header(String),
+    /// After the last header line, before the first block.
+    HeaderEnd,
+    /// Before `## INSTRUMENT id`.
+    Instrument(u32),
+    /// Before the `## TEMPO` line at this tick.
+    Tempo(Tick),
+    /// At the end of the file.
+    End,
 }
 
 /// An instrument definition (`## INSTRUMENT n "name" k=v ...`).
@@ -143,6 +223,8 @@ pub struct Section {
     /// `k=v` attributes this build does not know, kept in order so a file
     /// from a newer build survives a round trip.
     pub attrs: Attrs,
+    /// Comments before the SECTION line and at its end.
+    pub comments: Comments,
 }
 
 /// An automation lane (`## AUTOMATION track=N param=volume`): points of
@@ -156,6 +238,12 @@ pub struct Automation {
     pub param: String,
     /// Sorted by tick, one point per tick.
     pub points: Vec<(Tick, f32)>,
+    /// `k=v` attributes this build does not know (kept for the round trip).
+    pub attrs: Attrs,
+    /// Comments before the AUTOMATION line and at its end.
+    pub comments: Comments,
+    /// Comments inside the lane, by the tick of the point they go with.
+    pub point_comments: Vec<(Tick, Comments)>,
 }
 
 impl Automation {
@@ -197,11 +285,21 @@ pub struct Track {
     pub notes: Vec<Note>,
     /// Other `k=v` attributes from the TRACK line (`mute=1`, `pan=-20`...).
     pub attrs: Attrs,
+    /// Comments before the TRACK line and at its end.
+    pub comments: Comments,
 }
 
 impl Track {
     pub fn new(name: impl Into<String>, channel: u8, program: u8) -> Self {
-        Track { name: name.into(), instrument: None, channel, program, notes: Vec::new(), attrs: Vec::new() }
+        Track { name: name.into(), instrument: None, channel, program, notes: Vec::new(), attrs: Vec::new(), comments: Comments::default() }
+    }
+    /// Track volume as a factor, `vol=` percent / 100 (0..1.5; 1 without).
+    pub fn gain(&self) -> f32 {
+        attr(&self.attrs, "vol").and_then(|v| v.parse::<f32>().ok()).map(|v| (v / 100.0).clamp(0.0, 1.5)).unwrap_or(1.0)
+    }
+    /// Track pan -1..1 from `pan=-100..100` (0 without).
+    pub fn pan(&self) -> f32 {
+        attr(&self.attrs, "pan").and_then(|v| v.parse::<f32>().ok()).map(|v| (v / 100.0).clamp(-1.0, 1.0)).unwrap_or(0.0)
     }
     pub fn is_percussion(&self) -> bool {
         self.channel == 9
@@ -242,8 +340,16 @@ pub struct Song {
     pub extra_header: Attrs,
     /// `## BLOCK` kinds this build does not know: each entry is the block
     /// line followed by its body lines (up to the next `##`), joined by
-    /// newlines, written back verbatim after the known blocks.
+    /// newlines, written back verbatim after the known blocks (comment lines
+    /// written before the block are the entry's first lines).
     pub extra_blocks: Vec<String>,
+    /// Comments in the header, before instruments and tempo changes, and
+    /// at the end of the file (those of notes, tracks, sections and lanes
+    /// are kept with them).
+    pub comments: Vec<(CommentAnchor, Comments)>,
+    /// `k=v` attributes on `## TEMPO` lines that this build does not know,
+    /// by the tempo change's tick (kept for the round trip).
+    pub tempo_attrs: Vec<(Tick, Attrs)>,
 }
 
 impl Default for Song {
@@ -263,6 +369,8 @@ impl Default for Song {
             automation: Vec::new(),
             extra_header: Vec::new(),
             extra_blocks: Vec::new(),
+            comments: Vec::new(),
+            tempo_attrs: Vec::new(),
         }
     }
 }
@@ -395,9 +503,12 @@ impl Song {
         for p in &mut points {
             p.1 = p.1.clamp(lo, hi);
         }
-        self.automation.retain(|a| !(a.track == track && a.param == param));
-        if !points.is_empty() {
-            self.automation.push(Automation { track, param: param.to_string(), points });
+        if points.is_empty() {
+            self.automation.retain(|a| !(a.track == track && a.param == param));
+        } else {
+            let old = self.automation.iter().position(|a| a.track == track && a.param == param).map(|i| self.automation.remove(i));
+            let (attrs, comments, point_comments) = old.map(|a| (a.attrs, a.comments, a.point_comments)).unwrap_or_default();
+            self.automation.push(Automation { track, param: param.to_string(), points, attrs, comments, point_comments });
             self.automation.sort_by(|a, b| (a.track, &a.param).cmp(&(b.track, &b.param)));
         }
     }
@@ -427,6 +538,11 @@ impl Song {
             return 0;
         }
         self.section_at_bar(self.bar_beat(tick).0).map(|s| s.transpose).unwrap_or(0)
+    }
+
+    /// The comments kept at `anchor` (None when there are none).
+    pub fn comments_at(&self, anchor: &CommentAnchor) -> Option<&Comments> {
+        self.comments.iter().find(|(a, _)| a == anchor).map(|(_, c)| c)
     }
 
     /// Remove track `i` and what refers to it (automation, section sound

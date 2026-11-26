@@ -194,14 +194,30 @@ CC 7, the pan and the pan lane CC 10. Older songs may carry `## INSTRUMENT n "na
 channel=0 program=80`; it still works (that channel and program on the
 device, the SoundFont otherwise), but new songs do not need it.
 
-GM program numbers (0-based): 0 Acoustic Grand Piano, 4 Electric Piano 1,
-16 Drawbar Organ, 24 Nylon Guitar, 27 Clean Guitar, 30 Distortion Guitar,
-32 Acoustic Bass, 33 Finger Bass, 38 Synth Bass 1, 39 Synth Bass 2,
-40 Violin, 48 String Ensemble 1, 52 Choir Aahs, 56 Trumpet, 61 Brass Section,
-62 SynthBrass 1, 71 Clarinet, 73 Flute, 80 Lead 1 (square), 81 Lead 2 (saw),
-87 Lead 8 (bass + lead), 88 Pad 1 (new age), 89 Pad 2 (warm), 90 Pad 3
-(polysynth), 95 Pad 8 (sweep), 98 FX 3 (crystal), 114 Steel Drums,
-118 Synth Drum. Full table: `crates/score/src/notes.rs` (`GM_PROGRAMS`).
+`program=` takes a number or a General MIDI name, on TRACK and
+INSTRUMENT lines: `program=68`, `program=Oboe`, `program="Acoustic Grand
+Piano"` (case, spaces and punctuation do not matter: `program=acousticgrandpiano`
+works too). A saved file keeps the number. The 128 programs, 0-based, in
+the sound picker's families:
+
+| programs | family | number and name |
+|---|---|---|
+| 0–7 | Piano | 0 Acoustic Grand Piano · 1 Bright Acoustic Piano · 2 Electric Grand Piano · 3 Honky-tonk Piano · 4 Electric Piano 1 · 5 Electric Piano 2 · 6 Harpsichord · 7 Clavi |
+| 8–15 | Chromatic percussion | 8 Celesta · 9 Glockenspiel · 10 Music Box · 11 Vibraphone · 12 Marimba · 13 Xylophone · 14 Tubular Bells · 15 Dulcimer |
+| 16–23 | Organ | 16 Drawbar Organ · 17 Percussive Organ · 18 Rock Organ · 19 Church Organ · 20 Reed Organ · 21 Accordion · 22 Harmonica · 23 Tango Accordion |
+| 24–31 | Guitar | 24 Acoustic Guitar (nylon) · 25 Acoustic Guitar (steel) · 26 Electric Guitar (jazz) · 27 Electric Guitar (clean) · 28 Electric Guitar (muted) · 29 Overdriven Guitar · 30 Distortion Guitar · 31 Guitar Harmonics |
+| 32–39 | Bass | 32 Acoustic Bass · 33 Electric Bass (finger) · 34 Electric Bass (pick) · 35 Fretless Bass · 36 Slap Bass 1 · 37 Slap Bass 2 · 38 Synth Bass 1 · 39 Synth Bass 2 |
+| 40–47 | Strings | 40 Violin · 41 Viola · 42 Cello · 43 Contrabass · 44 Tremolo Strings · 45 Pizzicato Strings · 46 Orchestral Harp · 47 Timpani |
+| 48–55 | Ensemble | 48 String Ensemble 1 · 49 String Ensemble 2 · 50 SynthStrings 1 · 51 SynthStrings 2 · 52 Choir Aahs · 53 Voice Oohs · 54 Synth Voice · 55 Orchestra Hit |
+| 56–63 | Brass | 56 Trumpet · 57 Trombone · 58 Tuba · 59 Muted Trumpet · 60 French Horn · 61 Brass Section · 62 SynthBrass 1 · 63 SynthBrass 2 |
+| 64–71 | Reed | 64 Soprano Sax · 65 Alto Sax · 66 Tenor Sax · 67 Baritone Sax · 68 Oboe · 69 English Horn · 70 Bassoon · 71 Clarinet |
+| 72–79 | Pipe | 72 Piccolo · 73 Flute · 74 Recorder · 75 Pan Flute · 76 Blown Bottle · 77 Shakuhachi · 78 Whistle · 79 Ocarina |
+| 80–87 | Synth lead | 80 Lead 1 (square) · 81 Lead 2 (sawtooth) · 82 Lead 3 (calliope) · 83 Lead 4 (chiff) · 84 Lead 5 (charang) · 85 Lead 6 (voice) · 86 Lead 7 (fifths) · 87 Lead 8 (bass + lead) |
+| 88–95 | Synth pad | 88 Pad 1 (new age) · 89 Pad 2 (warm) · 90 Pad 3 (polysynth) · 91 Pad 4 (choir) · 92 Pad 5 (bowed) · 93 Pad 6 (metallic) · 94 Pad 7 (halo) · 95 Pad 8 (sweep) |
+| 96–103 | Synth effects | 96 FX 1 (rain) · 97 FX 2 (soundtrack) · 98 FX 3 (crystal) · 99 FX 4 (atmosphere) · 100 FX 5 (brightness) · 101 FX 6 (goblins) · 102 FX 7 (echoes) · 103 FX 8 (sci-fi) |
+| 104–111 | Ethnic | 104 Sitar · 105 Banjo · 106 Shamisen · 107 Koto · 108 Kalimba · 109 Bagpipe · 110 Fiddle · 111 Shanai |
+| 112–119 | Percussive | 112 Tinkle Bell · 113 Agogo · 114 Steel Drums · 115 Woodblock · 116 Taiko Drum · 117 Melodic Tom · 118 Synth Drum · 119 Reverse Cymbal |
+| 120–127 | Sound effects | 120 Guitar Fret Noise · 121 Breath Noise · 122 Seashore · 123 Bird Tweet · 124 Telephone Ring · 125 Helicopter · 126 Applause · 127 Gunshot |
 
 ## Kits and drum names
 
@@ -245,7 +261,11 @@ On C64 and POKEY kicks and toms are pitched sweeps and need a free voice each.
 | `vol=0.5` | all chips | gain for this note |
 | `cut=0.5` | all | stop the note after this many beats |
 
-GM tracks ignore chip effects except `cut`.
+On a GM track the app's SoundFont plays `cut` and ignores the other
+effects. A MIDI device and a MIDI file export get more: `vib=` as the mod
+wheel (CC 1, from its depth), `slide=` as pitch bend (the bend range is
+set first with RPN 0, the glide takes the chip's 0.12 s, and the bend
+returns to the centre at the note-off) and `duty=` as CC 70.
 
 ## Track attributes
 

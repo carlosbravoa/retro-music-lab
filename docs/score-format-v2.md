@@ -48,7 +48,7 @@ tracks: 2
 | `tempo` | initial tempo in bpm (later changes: `## TEMPO`) |
 | `time_signature` | `num/den`; beats in the body are always quarter notes |
 | `grid` | resolution the file was written at; the parser accepts any beat fraction |
-| `key` | free text, e.g. `A minor`; used by the harmony helper |
+| `key` | e.g. `A minor`, `Bb major`, `F#m`, `D dorian`; used by the harmony helper, and it decides how note names are spelled (see "Note lines"). A MIDI export writes a key signature for a major or minor key |
 | `swing` | percent: a note starting exactly on the second grid unit of each pair (the off-beat sixteenth at `grid: 4`, the off-beat eighth at `grid: 2`) plays late by that percent of half a unit; 0–60 is the useful range. Recording takes it out again before quantizing |
 | `preset` | default chip for new tracks: `gm`, `nes`, `c64`, `atari`, `gameboy` |
 | `strict` | `1` for hardware accuracy: one real chip per type (voices are stolen instead of adding a chip) and drums cut each other on the shared channel; the checker treats overflow as an error. Off by default. |
@@ -62,6 +62,8 @@ tracks: 2
   `filter`...) or SoundFont (`bank`, `program`). `bank=128` or `kit=` mark a kit.
   A sample instrument needs neither: `sample="file.wav"` (or `kit=sample`, below)
   makes it play on the sampler (see "Samples").
+  `program=` takes a GM number or name (`program=Oboe`, `program="Acoustic
+  Grand Piano"`, as on TRACK lines); the file keeps the number.
   Any chip or sample sound may also say what it plays on a MIDI device
   (Setup > Output): `gm=N` (0..127) is its General MIDI program there, instead
   of the one the app picks for the chip voice; `gmkey=K` (a key 0..127 or a drum
@@ -88,8 +90,19 @@ tracks: 2
   "Playback settings" below.
 - `## TRACK [idx] "name" channel=N program=N [instrument=id] [notes=N] [k=v...] [Percussion]`
   `channel=9` is percussion. `instrument=` picks a `## INSTRUMENT`; without it the
-  track is a General MIDI track playing `program`. Extra keys (`mute=1`, `pan=`)
-  are kept. `notes=` and `idx` are informational.
+  track is a General MIDI track playing `program`, a number 0..127 or a GM
+  name (`program=Oboe`, `program="Acoustic Grand Piano"`; case, spaces and
+  punctuation do not matter; the full list is in the skill's `chips.md`). A
+  saved file writes the number. Other keys: `vol=` (percent, 0..150; a MIDI
+  device and a MIDI export get it as CC 7, `vol=100` = 100), `pan=` (−100..100,
+  CC 10), `mute=1`, `solo=1` and the echo keys below. `notes=` and `idx` are
+  informational.
+
+The keys each block understands are listed in one place,
+`score::known_keys` (`crates/score/src/model.rs`); `--check` warns about any
+other key on a TRACK, SECTION, TEMPO or AUTOMATION line, naming the line and
+the key (`track 0 "Oboe": reverb=40 is not a TRACK attribute`), and the
+file keeps it.
 
 ## Playback settings (non-destructive)
 
@@ -130,8 +143,9 @@ the checker apply them the same way.
   parameter, with one `bar:beat value` point per line (value 0–100, a percent
   of the track's level). Linear between points, flat before the first and
   after the last. Chips have no continuous volume, so the level is read at
-  each note's start (a held note keeps its level); the MIDI export writes
-  CC7, and a MIDI device as the sound output gets it as CC 7 while it moves.
+  each note's start (a held note keeps its level); a MIDI device as the
+  sound output and the MIDI export get it as CC 7 while it moves (the
+  track's `vol=` times the lane: `vol=100` with the lane at 60 is CC 7 = 60).
   `track=` is the 0-based track index.
 
   ```
@@ -212,11 +226,27 @@ bar:beat  note  dur  vNN  [effect=value ...]   # comment
 ```
 
 - `bar:beat` 1-based; `001:01.00` is the first downbeat, `003:02.50` is bar 3
-  halfway through beat 2. Three decimals are used for triplets (`01.333`).
-- `note`: pitch name with sharps or flats (`C4` = MIDI 60, `F#3`, `Db3`), a raw
-  number `n60`, or on percussion tracks a GM drum name: `Kick Snare Clap HiHatC
-  HiHatP HiHatO TomLo TomMid TomHi Crash Ride Cowbell Tamb ...` (full list in
-  `crates/score/src/notes.rs`).
+  halfway through beat 2. The writer uses as many decimals as the position
+  needs, at least two: the exact value when it has at most six (a 64th is
+  `01.0625`), else the fewest that name the same tick (a triplet is `01.333`).
+  Durations follow the same rule.
+- `note`: pitch name with sharps or flats (`C4` = MIDI 60, `F#3`, `Db3`),
+  double sharps and flats (`F##4`, `Bbb3`), a raw number `n60`, or on
+  percussion tracks a GM drum name: `Kick Snare Clap HiHatC HiHatP HiHatO
+  TomLo TomMid TomHi Crash Ride Cowbell Tamb ...` (full list in
+  `crates/score/src/notes.rs`). The octave goes with the letter: `B#3` is
+  MIDI 60, `Cb5` is MIDI 71. `r` is not a note: rests are not written, the
+  time between notes is simply empty.
+- Spelling. A note keeps the name it was written with. Notes the app writes
+  (entered, recorded, transposed, from a MIDI file) are spelled for the
+  `key:`: the key's own notes take its letters (G minor: G A Bb C D Eb F),
+  raised degrees are sharps or naturals and lowered ones flats. In a major
+  key (C): C# Eb F# Ab Bb; in a minor key (A): Bb C# D# F# G#, so G minor
+  has F#, C#, B natural and E natural, and the Neapolitan Ab. Modes follow
+  their family (lydian, mixolydian: major; dorian, phrygian, harmonic
+  minor: minor; blues writes the flat fifth as a flat). Without a key, or
+  with text that is not a key, notes are spelled with sharps. An edit that
+  changes a note's pitch spells it for the key again.
 - `dur` in beats (quarter notes). `vNN` velocity 1..127.
 - Effects are optional `key=value` tokens, one note's worth:
 
@@ -224,15 +254,22 @@ bar:beat  note  dur  vNN  [effect=value ...]   # comment
 |---|---|
 | `arp=0,3,7` | fast arpeggio over these semitone offsets (chip style) |
 | `arpspeed=1` | frames of 60 Hz per arpeggio step for this note (over the sound's `arpspeed=`) |
-| `slide=+2` | portamento by semitones over the note |
+| `slide=+2` | glide up (or down) by semitones from the note's start, over the chip's 0.12 s; on a MIDI device and in a MIDI export it is pitch bend |
 | `duty=25` | pulse duty for this note (12, 25, 50, 75) |
 | `vib=4/0.3` | vibrato rate Hz / depth semitones |
 | `vol=...` | envelope override |
 | `cut=0.5` | cut the note after this many beats (staccato) |
 
 `#` starts a comment when preceded by whitespace (so `C#4` is still a note).
-Blank lines are ignored. Content from a newer build is kept, not lost:
-unknown `k=v` attributes on SECTION, TRACK and INSTRUMENT lines stay on
-their line, and an unknown `## BLOCK ...` line is kept together with its
+Blank lines are ignored. Comments survive a save: a full-line comment in
+the header stays before the header line it preceded (or at the end of the
+header); one inside a block, and a comment at the end of a note line, stay
+with the note that follows or carries them (deleting the note deletes
+them); a comment before a `##` line stays before that block, and one at
+the end of an automation point's line or before it stays with the point.
+The `# SCORE v2` line and the `# Columns:` legend are the writer's own and
+are not repeated. Blank lines and alignment are the writer's. Content from a newer build is kept, not lost:
+unknown `k=v` attributes on SECTION, TRACK, TEMPO, AUTOMATION and
+INSTRUMENT lines stay on their line, and an unknown `## BLOCK ...` line is kept together with its
 body lines (up to the next `##`) and written back verbatim after the known
 blocks. Playback ignores both; the checker warns about them.

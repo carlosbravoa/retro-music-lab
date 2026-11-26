@@ -33,13 +33,13 @@ impl Clip {
 
     /// The notes placed with their bar start at `anchor` (a bar start).
     pub fn paste_at(&self, anchor: Tick) -> Vec<Note> {
-        self.notes.iter().map(|n| Note { start: n.start + anchor, ..n.clone() }).collect()
+        self.notes.iter().map(|n| Note { start: n.start + anchor, ..n.without_comments() }).collect()
     }
 
     /// The notes placed so the earliest one starts at `at` (grid paste).
     pub fn paste_first_at(&self, at: Tick) -> Vec<Note> {
         let first = self.notes.iter().map(|n| n.start).min().unwrap_or(0);
-        self.notes.iter().map(|n| Note { start: n.start - first + at, ..n.clone() }).collect()
+        self.notes.iter().map(|n| Note { start: n.start - first + at, ..n.without_comments() }).collect()
     }
 
     /// One `.score` note line per note, positions rebased to bar 1, so the
@@ -47,7 +47,7 @@ impl Clip {
     pub fn as_score_lines(&self, song: &Song) -> String {
         let mut o = String::new();
         for n in &self.notes {
-            let name = if self.percussion { score::notes::drum_name(n.pitch).map(str::to_string).unwrap_or_else(|| score::notes::note_name(n.pitch)) } else { score::notes::note_name(n.pitch) };
+            let name = score::notes::note_text(n, self.percussion, score::notes::song_key(song).as_ref());
             let dur = score::write::fmt_beats(n.dur as f64 / PPQ as f64);
             let _ = write!(o, "{}  {:<9} {:>6}  v{}", score::write::fmt_pos(song, n.start), name, dur, n.vel);
             for (k, v) in &n.effects {

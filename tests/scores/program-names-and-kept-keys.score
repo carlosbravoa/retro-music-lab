@@ -1,0 +1,25 @@
+# SCORE v2
+title: Program names and kept keys
+source: program-names-and-kept-keys.score
+tempo: 96 bpm
+time_signature: 4/4
+key: Bb major
+preset: gm
+
+## INSTRUMENT 0  "piano"  sf2=gm  bank=0  program="Acoustic Grand Piano"
+## SECTION "A"  bars=1-2
+## TEMPO 002:01.00  90 bpm  ramp=2
+
+## TRACK 0  "Oboe"  channel=0  program=Oboe  vol=90  pan=-20
+001:01.00  Bb4  1.00  v90
+001:02.00  D5   1.00  v90
+001:03.00  F5   1.00  v90
+002:01.00  Eb5  2.00  v90  vib=5/0.2
+
+## TRACK 1  "Piano"  channel=1  instrument=0  program=0
+001:01.00  Bb2  4.00  v80
+002:01.00  Eb3  4.00  v80
+
+## AUTOMATION track=0 param=volume step=1
+001:01.00  100
+002:01.00  70

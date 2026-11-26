@@ -878,7 +878,7 @@ impl RollView {
                     self.hover_selected = self.selection.contains(&i);
                     ui.ctx().set_cursor_icon(if edge { egui::CursorIcon::ResizeHorizontal } else { egui::CursorIcon::Grab });
                     if let Some(n) = track.and_then(|t| t.notes.get(i)) {
-                        let name = if perc { score::notes::drum_name(n.pitch).map(str::to_string).unwrap_or_else(|| score::notes::note_name(n.pitch)) } else { score::notes::note_name(n.pitch) };
+                        let name = score::notes::note_text(n, perc, score::notes::song_key(song).as_ref());
                         let fx = if n.effects.is_empty() { String::new() } else { format!("  {}", n.effects.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join(" ")) };
                         let text = format!("{name}  {}  {} beats  v{}{fx}", score::write::fmt_pos(song, n.start), score::write::fmt_beats(n.dur as f64 / PPQ as f64), n.vel);
                         egui::Tooltip::always_open(ui.ctx().clone(), ui.layer_id(), egui::Id::new("note_tip"), egui::PopupAnchor::Pointer).show(|ui| {
@@ -941,7 +941,7 @@ impl RollView {
                 let every = self.row_h >= 14.0 && !is_black(p as u8);
                 if (p % 12 == 0 || tonic || every) && self.row_h >= 8.0 {
                     let c = if tonic { if is_black(p as u8) { Color32::from_rgb(150, 200, 255) } else { Color32::from_rgb(20, 70, 150) } } else if p % 12 == 0 { Color32::from_gray(20) } else { Color32::from_gray(90) };
-                    keys.text(Pos2::new(rect.min.x + 3.0, y + self.row_h * 0.5), Align2::LEFT_CENTER, score::notes::note_name(p as u8), FontId::monospace(name_size), c);
+                    keys.text(Pos2::new(rect.min.x + 3.0, y + self.row_h * 0.5), Align2::LEFT_CENTER, score::notes::spell(p as u8, song.key.as_deref()), FontId::monospace(name_size), c);
                 }
             }
         }
@@ -1186,7 +1186,7 @@ impl RollView {
                     let x0 = x_of(n.start as f32);
                     let y = y_of(n.pitch as f32 + 1.0);
                     if x0 >= grid.min.x && x0 < grid.max.x - 20.0 && y >= grid.min.y && y < grid.max.y - row_h {
-                        let name = if perc { score::notes::drum_name(n.pitch).map(str::to_string).unwrap_or_else(|| score::notes::note_name(n.pitch)) } else { score::notes::note_name(n.pitch) };
+                        let name = score::notes::note_text(n, perc, score::notes::song_key(song).as_ref());
                         painter.text(Pos2::new(x0 + 3.0, y + row_h * 0.5), Align2::LEFT_CENTER, name, FontId::monospace((row_h - 2.0).min(10.0)), Color32::from_gray(20));
                     }
                 }

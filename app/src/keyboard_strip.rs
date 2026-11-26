@@ -267,7 +267,7 @@ pub fn keyboard_strip(ui: &mut egui::Ui, app: &mut App) {
         if big {
             if !perc {
                 let c = if k.is_multiple_of(12) { Color32::from_gray(50) } else { Color32::from_gray(120) };
-                p.text(Pos2::new(cx, rect.max.y - 14.0), Align2::CENTER_CENTER, score::notes::note_name(k), FontId::proportional(12.0), c);
+                p.text(Pos2::new(cx, rect.max.y - 14.0), Align2::CENTER_CENTER, score::notes::spell(k, app.doc.song().key.as_deref()), FontId::proportional(12.0), c);
             }
         } else if let Some(l) = labels.get(&k) {
             p.text(Pos2::new(cx, rect.max.y - 10.0), Align2::CENTER_CENTER, *l, FontId::monospace(10.0), Color32::from_gray(40));
@@ -277,7 +277,7 @@ pub fn keyboard_strip(ui: &mut egui::Ui, app: &mut App) {
                 p.text(Pos2::new(cx, r.min.y + height * black_h + if big { 16.0 } else { 9.0 }), Align2::CENTER_CENTER, d, FontId::proportional(if big { 12.0 } else { 9.0 }), Color32::from_gray(60));
             }
         } else if k.is_multiple_of(12) && !big {
-            p.text(Pos2::new(cx, rect.min.y + 8.0), Align2::CENTER_CENTER, score::notes::note_name(k), FontId::proportional(9.0), Color32::from_gray(90));
+            p.text(Pos2::new(cx, rect.min.y + 8.0), Align2::CENTER_CENTER, score::notes::spell(k, app.doc.song().key.as_deref()), FontId::proportional(9.0), Color32::from_gray(90));
         }
     }
     // black keys
@@ -317,7 +317,7 @@ pub fn keyboard_strip(ui: &mut egui::Ui, app: &mut App) {
             p.text(inner.center() - Vec2::new(0.0, 10.0), Align2::CENTER_CENTER, if i == 0 { "◀" } else { "▶" }, FontId::proportional(24.0), col);
             if can[i] {
                 let target = (scroll + if i == 0 { -7.0 } else { 7.0 }).round().clamp(0.0, app.strip.max_scroll()) as i32;
-                p.text(inner.center() + Vec2::new(0.0, 18.0), Align2::CENTER_CENTER, score::notes::note_name(white_pitch(target)), FontId::proportional(12.0), TEXT_DIM);
+                p.text(inner.center() + Vec2::new(0.0, 18.0), Align2::CENTER_CENTER, score::notes::spell(white_pitch(target), app.doc.song().key.as_deref()), FontId::proportional(12.0), TEXT_DIM);
             }
         }
     }

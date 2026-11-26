@@ -103,8 +103,25 @@ impl Key {
         Some(Key { tonic: tonic.rem_euclid(12) as u8, mode })
     }
 
+    /// "Bb major", "F# minor": the tonic as key signatures name it (flats
+    /// for Db Eb Ab Bb, and Gb major; sharps for C# G# minor and F#), so
+    /// the name spells the key's notes with its own letters.
     pub fn name(&self) -> String {
-        format!("{} {}", pitch_class_name(self.tonic), self.mode.name())
+        let minorish = !matches!(self.mode, Mode::Major | Mode::Lydian | Mode::Mixolydian | Mode::PentatonicMajor);
+        const MAJOR: [&str; 12] = ["C", "Db", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B"];
+        const MINOR: [&str; 12] = ["C", "C#", "D", "Eb", "E", "F", "F#", "G", "G#", "A", "Bb", "B"];
+        let tonic = if minorish { MINOR } else { MAJOR }[(self.tonic % 12) as usize];
+        format!("{tonic} {}", self.mode.name())
+    }
+
+    /// Pitch `pitch` named in this key (see `score::notes::spell`).
+    pub fn spell(&self, pitch: u8) -> String {
+        score::notes::spell(pitch, Some(&self.name()))
+    }
+
+    /// Pitch class `pc` named in this key, without an octave: "Bb".
+    pub fn spell_pc(&self, pc: u8) -> String {
+        score::notes::pc_name(pc, Some(&self.name()))
     }
 
     pub fn in_scale(&self, pitch: u8) -> bool {
@@ -243,6 +260,9 @@ mod tests {
         assert_eq!(c.chord(67, true), vec![67, 71, 74, 77]);
         assert_eq!(c.roman(67), "V");
         assert_eq!(Key::parse("F#m").unwrap().name(), "F# minor");
+        assert_eq!(Key::parse("A# major").unwrap().name(), "Bb major");
+        assert_eq!(Key::parse("G minor").unwrap().spell(70), "Bb4");
+        assert_eq!(Key::parse("Eb dorian").unwrap().name(), "Eb dorian");
         assert_eq!(Key::parse("Eb dorian").unwrap().tonic, 3);
         assert!(Key::parse("H major").is_none());
     }
