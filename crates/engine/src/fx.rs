@@ -326,7 +326,20 @@ impl Chorus {
     pub fn process_add(&mut self, input: &[f32], out: &mut [f32]) {
         let frames = input.len().min(out.len()) / 2;
         let in_peak = input[..frames * 2].iter().fold(0f32, |m, x| m.max(x.abs()));
+        let inc: [f32; 4] = std::array::from_fn(|k| self.rate[k] / self.sample_rate);
         if self.idle && in_peak < 1e-9 {
+            // the LFOs run on while idle, step by step as below, so their
+            // phase depends on the time alone and not on when a track last
+            // sent: the chorus of two tracks is then the sum of each one's
+            // chorus (the stems of an export add up to the mix)
+            for _ in 0..frames {
+                for (ph, inc) in self.phase.iter_mut().zip(inc) {
+                    *ph += inc;
+                    if *ph >= 1.0 {
+                        *ph -= 1.0;
+                    }
+                }
+            }
             return;
         }
         if in_peak >= 1e-9 {
@@ -334,7 +347,6 @@ impl Chorus {
             self.quiet = 0;
         }
         let n = self.buf[0].len();
-        let inc: [f32; 4] = std::array::from_fn(|k| self.rate[k] / self.sample_rate);
         let mut out_peak = 0f32;
         for i in 0..frames {
             for side in 0..2 {
@@ -491,5 +503,28 @@ mod tests {
         let mut loud: Vec<f32> = (0..2000).map(|i| (i as f32 * 0.01).sin() * 1.8).collect();
         assert!(l.process(&mut loud) < 0.6);
         assert!(loud.iter().all(|v| v.abs() <= 1.0 + 1e-6));
+    }
+
+    #[test]
+    fn the_chorus_of_two_sends_is_the_sum_of_each_ones_chorus() {
+        // a: a tone in the first and last 0.4 s with a long gap that lets
+        // the chorus go idle; b: a tone in the middle. Their choruses add up
+        // only when the LFOs ran on through a's gap.
+        let n = 48000 * 3;
+        let tone = |i: usize| (i as f32 * 0.031).sin() * 0.3;
+        let a: Vec<f32> = (0..n).flat_map(|i| { let v = if i < 19200 || i > n - 19200 { tone(i) } else { 0.0 }; [v, v] }).collect();
+        let b: Vec<f32> = (0..n).flat_map(|i| { let v = if (60000..80000).contains(&i) { tone(i) * 0.7 } else { 0.0 }; [v, -v] }).collect();
+        let ab: Vec<f32> = a.iter().zip(&b).map(|(x, y)| x + y).collect();
+        let run = |input: &[f32]| {
+            let mut c = Chorus::new(48000);
+            let mut out = vec![0f32; input.len()];
+            for (i, o) in input.chunks(1024).zip(out.chunks_mut(1024)) {
+                c.process_add(i, o);
+            }
+            out
+        };
+        let (ca, cb, cab) = (run(&a), run(&b), run(&ab));
+        let worst = (0..cab.len()).map(|i| (ca[i] + cb[i] - cab[i]).abs()).fold(0f32, f32::max);
+        assert!(worst < 1e-5, "{worst}");
     }
 }

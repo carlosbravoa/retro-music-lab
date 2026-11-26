@@ -1207,6 +1207,9 @@ pub struct AudioEngine {
     gain: f32,
     /// Scratch for the chip tracks' levels, [`METER_TRACKS`] of them.
     meters: Vec<f32>,
+    /// Offline stems: no master limiter and no clamp, so the stems of a
+    /// song add up to its unlimited mix (see [`AudioEngine::set_unlimited`]).
+    unlimited: bool,
 }
 
 impl AudioEngine {
@@ -1476,6 +1479,13 @@ impl AudioEngine {
         self.synths.fx.ringing()
     }
 
+    /// Leave out the master limiter and the clamp to full scale (offline
+    /// renders only: the stems of an export, which must add up to the mix;
+    /// a limiter acting on the sum cannot be split between them).
+    pub fn set_unlimited(&mut self, on: bool) {
+        self.unlimited = on;
+    }
+
     /// The song sends to the effects.
     pub fn fx_enabled(&self) -> bool {
         self.synths.fx.enabled
@@ -1508,9 +1518,11 @@ impl AudioEngine {
         }
         // below full scale the limiter changes nothing (a song that never
         // reaches it renders the samples it did before there was one)
-        let least = self.synths.fx.limiter.process(out);
-        for s in out.iter_mut() {
-            *s = s.clamp(-1.0, 1.0);
+        let least = if self.unlimited { 1.0 } else { self.synths.fx.limiter.process(out) };
+        if !self.unlimited {
+            for s in out.iter_mut() {
+                *s = s.clamp(-1.0, 1.0);
+            }
         }
         if least < 1.0 {
             self.status.clipped.store(true, Ordering::Relaxed);
@@ -1569,7 +1581,7 @@ pub fn create(sample_rate: u32, buffer_frames: u32, gm: Option<GmSynth>) -> (Aud
     let status = Arc::new(Status { voices: std::sync::Mutex::new(Vec::with_capacity(rack.max_channels())), scope: std::sync::Mutex::new(Vec::with_capacity(SCOPE_LEN)), ..Default::default() });
     status.sample_rate.store(sample_rate, Ordering::Relaxed);
     status.buffer_frames.store(buffer_frames, Ordering::Relaxed);
-    let engine = AudioEngine { seq: Sequencer::new(sample_rate), synths: Synths::new(gm.map(Box::new), rack, sample_rate, buffer_frames), rx, trash: trash_tx, status: status.clone(), gain: 0.8, meters: vec![0.0; METER_TRACKS] };
+    let engine = AudioEngine { seq: Sequencer::new(sample_rate), synths: Synths::new(gm.map(Box::new), rack, sample_rate, buffer_frames), rx, trash: trash_tx, status: status.clone(), gain: 0.8, meters: vec![0.0; METER_TRACKS], unlimited: false };
     (engine, EngineHandle { tx, trash: trash_rx, status })
 }
 
@@ -2198,6 +2210,18 @@ mod tests {
         assert!(h.status.clipped.load(Ordering::Relaxed), "the clip light latches");
         assert!(h.status.take_limits().1 < 1.0, "the master limiter acted");
         assert!(h.status.take_track_level(0) > 0.0, "the track's meter moved");
+        // the same mix unlimited (stems): it passes full scale, untouched
+        let (mut eng, mut h) = create(48000, 256, None);
+        eng.set_unlimited(true);
+        h.send(Command::SetSong(Arc::new(Playable::new(Arc::new(score::parse_score(&text).unwrap())))));
+        h.send(Command::Play);
+        let mut peak = 0f32;
+        for _ in 0..100 {
+            eng.render(&mut buf);
+            peak = buf.iter().fold(peak, |m, v| m.max(v.abs()));
+        }
+        assert!(peak > 1.0, "{peak}");
+        assert_eq!(h.status.take_limits().1, 1.0, "no master limiter");
     }
 
     fn small_soundfont() -> Option<GmSynth> {
