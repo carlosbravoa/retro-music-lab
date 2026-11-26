@@ -2,7 +2,8 @@
 //! their own synths in the `chips` crate.
 
 use anyhow::{Context, Result};
-use rustysynth::{SoundFont, Synthesizer, SynthesizerSettings};
+pub use rustysynth::SoundFont;
+use rustysynth::{Synthesizer, SynthesizerSettings};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 

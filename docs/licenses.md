@@ -12,6 +12,31 @@ meters added to `src/synthesizer.rs` (the parts marked "Retro Music Lab
 patch"), so the song's one reverb and chorus get each General MIDI track's
 send. `[patch.crates-io]` in the workspace `Cargo.toml` points at it.
 
+## Audio encoders
+
+File > Export > Audio and Stems (and `--render`) write FLAC, MP3 and Ogg
+Vorbis through these crates, all statically linked:
+
+- **FLAC: `flacenc`** 0.5 (pure Rust, Apache-2.0, Copyright Google LLC and
+  the flacenc-rs developers), in every build including Android.
+- **MP3: `mp3lame-encoder`** 0.3 and **`mp3lame-sys`** 0.2 (LGPL-3.0, by
+  Douman), which compile the LAME sources they carry (`lame-4.0`,
+  LGPL-2.0-or-later, Copyright the LAME project's authors). LGPL is
+  allowed here for an encoder library only. Its terms are met as the app
+  is: the complete source of Retro Music Lab and of the LAME copy it links
+  (in the crate, pinned by `Cargo.lock`) is public, so anyone can rebuild
+  the program with a changed LAME. The licence text is `COPYING` in the
+  `mp3lame-sys` crate. Not in the Android build.
+- **Ogg Vorbis: `vorbis_rs`** 0.5 with **`aotuv_lancer_vorbis_sys`** 0.1 and
+  **`ogg_next_sys`** 0.1 (BSD-3-Clause, the vorbis-rs authors), which
+  compile the sources they carry: libogg and libvorbis (BSD-3-Clause,
+  Copyright Xiph.Org Foundation) with the aoTuV and Lancer patches
+  (BSD-3-Clause, Copyright Aoyumi). Not in the Android build.
+
+The export tests decode the files back with `claxon` (Apache-2.0),
+`lewton` (MIT or Apache-2.0) and `nanomp3` (MIT or Apache-2.0); they are
+dev-dependencies and not part of the program.
+
 The snap (`snap/snapcraft.yaml`) also bundles third-party data from Ubuntu
 24.04 packages. Each package's full Debian copyright file ships inside the
 snap at `$SNAP/usr/share/doc/<package>/copyright`, and this file at

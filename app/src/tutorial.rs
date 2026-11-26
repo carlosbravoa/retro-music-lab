@@ -342,7 +342,7 @@ pub fn tutorials() -> Vec<Tutorial> {
                 },
                 Step {
                     title: "Export",
-                    text: "File > Export MIDI writes a standard MIDI file for other programs or a hardware synth; File > Export WAV renders the audio. The .score file stays the master copy.",
+                    text: "File > Export MIDI writes a standard MIDI file for other programs or a hardware synth; File > Export > Audio renders the sound (FLAC, WAV and, on the desktop, MP3 and OGG). The .score file stays the master copy.",
                     prepare: nop,
                     done: |a| a.tut.exported,
                 },

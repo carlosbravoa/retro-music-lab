@@ -283,50 +283,104 @@ impl App {
         }
     }
 
-    pub fn export_wav_dialog(&mut self) {
+    /// What an audio export in `format` writes, from the Export menu's choices.
+    pub fn export_settings(&self, format: crate::encode::AudioFormat) -> crate::render::ExportSettings {
+        crate::render::ExportSettings { enc: crate::encode::EncodeOptions { format, bits: if self.settings.wav_bits == 24 { 24 } else { 16 }, quality: self.settings.export_quality }, normalize: self.settings.normalize_exports }
+    }
+
+    /// File > Export > Audio: a save dialog whose file name's extension
+    /// picks the format (the last one used is the default).
+    pub fn export_audio_dialog(&mut self) {
         #[cfg(not(target_os = "android"))]
-        if let Some(p) = rfd::FileDialog::new().add_filter("WAV audio", &["wav"]).set_file_name(self.export_name("wav")).save_file() {
-            self.export_wav_to(p);
+        {
+            let last = self.settings.audio_format;
+            let mut d = rfd::FileDialog::new();
+            // the last format's filter first, so the dialog starts on it
+            for f in std::iter::once(last).chain(crate::encode::AudioFormat::available_list().into_iter().filter(|f| *f != last)) {
+                d = d.add_filter(format!("{} audio", f.name()), &[f.ext()]);
+            }
+            if let Some(p) = d.set_file_name(self.export_name(last.ext())).save_file() {
+                self.export_audio_to(p);
+            }
         }
         #[cfg(target_os = "android")]
-        self.browse(crate::filebrowser::FilePurpose::ExportWav);
+        self.browse(crate::filebrowser::FilePurpose::ExportAudio);
     }
 
-    /// Start rendering the song to `p` on a worker thread; the status bar
-    /// shows the progress and then the length and peak ([`App::poll_wav_export`]).
-    pub fn export_wav_to(&mut self, p: PathBuf) {
-        if self.wav_job.is_some() {
-            self.set_status("A WAV export is already running");
+    /// Start rendering the song to `p` on a worker thread, in the format its
+    /// extension names (none: the last format used); the status bar shows
+    /// the progress and then the length, peak and size ([`App::poll_export`]).
+    pub fn export_audio_to(&mut self, mut p: PathBuf) {
+        if self.export_job.is_some() {
+            self.set_status("An audio export is already running");
             return;
         }
+        if p.extension().is_none() {
+            p.set_extension(self.settings.audio_format.ext());
+        }
+        let format = match crate::encode::AudioFormat::for_path(&p) {
+            Ok(f) => f,
+            Err(e) => {
+                self.set_status(format!("Audio export: {e}"));
+                return;
+            }
+        };
+        if self.settings.audio_format != format {
+            self.settings.audio_format = format;
+            self.save_settings();
+        }
         self.set_status(format!("Rendering {} …", p.display()));
-        self.wav_job = Some(crate::render::WavJob::start(self.doc.song().clone(), p, self.doc.path.clone(), self.settings.normalize_exports));
+        self.export_job = Some(crate::render::ExportJob::start(self.doc.song().clone(), crate::render::ExportTarget::File(p), self.doc.path.clone(), self.export_settings(format)));
     }
 
-    /// Called every frame: progress of a running WAV export, then its result.
-    pub fn poll_wav_export(&mut self, ctx: &egui::Context) {
-        let Some(job) = &self.wav_job else { return };
+    /// File > Export > Stems: pick a folder; one file per playing track goes
+    /// into it, in the last audio export's format.
+    pub fn export_stems_dialog(&mut self) {
+        #[cfg(not(target_os = "android"))]
+        {
+            let mut d = rfd::FileDialog::new().set_title(format!("Folder for the {} stems", self.settings.audio_format.name()));
+            if let Some(dir) = self.doc.path.as_ref().and_then(|p| p.parent()) {
+                d = d.set_directory(dir);
+            }
+            if let Some(dir) = d.pick_folder() {
+                self.export_stems_to(dir);
+            }
+        }
+        #[cfg(target_os = "android")]
+        self.browse(crate::filebrowser::FilePurpose::ExportStems);
+    }
+
+    /// Start writing the stems into `dir` (created when missing).
+    pub fn export_stems_to(&mut self, dir: PathBuf) {
+        if self.export_job.is_some() {
+            self.set_status("An audio export is already running");
+            return;
+        }
+        let format = self.settings.audio_format;
+        self.set_status(format!("Rendering stems into {} …", dir.display()));
+        self.export_job = Some(crate::render::ExportJob::start(self.doc.song().clone(), crate::render::ExportTarget::Stems(dir), self.doc.path.clone(), self.export_settings(format)));
+    }
+
+    /// Called every frame: progress of a running audio export, then its result.
+    pub fn poll_export(&mut self, ctx: &egui::Context) {
+        let Some(job) = &self.export_job else { return };
         match job.poll() {
             None => {
-                let pct = job.percent();
-                let name = job.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                let msg = format!("Rendering {name}: {pct}%");
+                let msg = format!("Rendering {}: {}%", job.name(), job.percent());
                 if self.status_line != msg {
                     self.set_status(msg);
                 }
                 ctx.request_repaint_after(std::time::Duration::from_millis(100));
             }
             Some(res) => {
-                let path = job.path.clone();
-                self.wav_job = None;
+                let target = job.target.clone();
+                self.export_job = None;
                 match res {
-                    Ok(crate::render::WavDone { seconds: secs, peak, gain_db }) => {
-                        let clip = if peak >= 0.999 { " (clipping)" } else { "" };
-                        let norm = gain_db.map(|g| format!(", normalised {}", crate::render::db_text(g))).unwrap_or_default();
-                        self.set_status(format!("Exported {} ({secs:.1} s, peak {peak:.2}{clip}{norm})", path.display()));
+                    Ok(done) => {
+                        self.set_status(done.summary(&target));
                         self.tut.exported = true;
                     }
-                    Err(e) => self.set_status(format!("WAV export failed: {e}")),
+                    Err(e) => self.set_status(format!("Audio export failed: {e}")),
                 }
             }
         }
@@ -359,7 +413,7 @@ impl App {
         self.poll_audition();
         self.poll_autosave();
         self.update_recovery();
-        self.poll_wav_export(ctx);
+        self.poll_export(ctx);
         self.poll_nsf_export(ctx);
         self.poll_tutorial();
         self.roll.loop_range = self.looping.then(|| self.loop_range());
@@ -485,14 +539,41 @@ impl App {
                             ui.close();
                             self.export_midi_dialog();
                         }
-                        if ui.add_enabled(self.wav_job.is_none(), egui::Button::new("WAV audio…")).on_hover_text("Render the whole song to a 16-bit stereo WAV file (in the background; the status bar shows the progress)").clicked() {
+                        let idle = self.export_job.is_none();
+                        let formats = crate::encode::AudioFormat::available_list().iter().map(|f| f.name()).collect::<Vec<_>>().join(", ");
+                        if ui.add_enabled(idle, egui::Button::new("Audio…")).on_hover_text(format!("Render the whole song to an audio file: {formats}. The file name's extension picks the format (the last one used is the default); in the background, the status bar shows the progress")).clicked() {
                             ui.close();
-                            self.export_wav_dialog();
+                            self.export_audio_dialog();
+                        }
+                        let fmt = self.settings.audio_format;
+                        if ui.add_enabled(idle, egui::Button::new(format!("Stems ({})…", fmt.name()))).on_hover_text("One file per track in a folder you pick (NN Track name), each the song with that track soloed, all the same length so they line up at zero; muted tracks are skipped. The format is the last audio export's").clicked() {
+                            ui.close();
+                            self.export_stems_dialog();
                         }
                         let mut norm = self.settings.normalize_exports;
-                        if ui.checkbox(&mut norm, "Normalise audio exports").on_hover_text("Scale a WAV export so its loudest moment is at -1 dBFS (the status line says by how much); off: the mix as it plays").changed() {
+                        if ui.checkbox(&mut norm, "Normalise audio exports").on_hover_text("Scale an audio export so its loudest moment is at -1 dBFS (the status line says by how much; stems all get the full mix's gain); off: the mix as it plays").changed() {
                             self.settings.normalize_exports = norm;
                             self.save_settings();
+                        }
+                        ui.menu_button(format!("WAV bit depth: {}", self.settings.wav_bits), |ui| {
+                            for bits in [16u16, 24] {
+                                if ui.radio(self.settings.wav_bits == bits, format!("{bits}-bit")).on_hover_text("For WAV and FLAC exports; 24-bit keeps quiet fades finer (MP3 and OGG have no bit depth)").clicked() {
+                                    self.settings.wav_bits = bits;
+                                    self.save_settings();
+                                    ui.close();
+                                }
+                            }
+                        });
+                        if crate::encode::AudioFormat::available_list().iter().any(|f| f.lossy()) {
+                            ui.menu_button(format!("Quality: {}", self.settings.export_quality.label()), |ui| {
+                                for q in crate::encode::Quality::ALL {
+                                    if ui.radio(self.settings.export_quality == q, q.label()).on_hover_text(q.hint()).clicked() {
+                                        self.settings.export_quality = q;
+                                        self.save_settings();
+                                        ui.close();
+                                    }
+                                }
+                            });
                         }
                         ui.separator();
                         if ui.add_enabled(self.nsf_job.is_none(), egui::Button::new("NSF (NES music)…")).on_hover_text("The NES tracks as an NSF file for NES players and real hardware (General MIDI and other chips are left out; the status bar says what)").clicked() {
@@ -1458,10 +1539,21 @@ impl App {
     fn song_tab(&mut self, ui: &mut egui::Ui) {
         theme::section(ui, "Song");
         let mut title = self.doc.song().title.clone();
-        ui.horizontal(|ui| {
+        // title, artist: and album: in one grid; the three go into an audio
+        // export's tags
+        egui::Grid::new("song_tags").num_columns(2).spacing([8.0, 4.0]).show(ui, |ui| {
             ui.label("Title");
             if ui.add(egui::TextEdit::singleline(&mut title).desired_width(200.0)).changed() {
                 self.doc.edit_coalesced("title", |s| s.title = title.clone());
+            }
+            ui.end_row();
+            for (label, key, hint) in [("Artist", "artist", "Who made the song: written into the tags of a FLAC, MP3, OGG or WAV export"), ("Album", "album", "The album or collection: written into the tags of a FLAC, MP3, OGG or WAV export")] {
+                let mut v = score::attr(&self.doc.song().extra_header, key).unwrap_or("").to_string();
+                ui.label(label).on_hover_text(hint);
+                if ui.add(egui::TextEdit::singleline(&mut v).desired_width(200.0)).on_hover_text(hint).changed() {
+                    self.doc.edit_coalesced(key, |s| score::set_header_text(s, key, &v));
+                }
+                ui.end_row();
             }
         });
         let mut swing = self.doc.song().swing;

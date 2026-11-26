@@ -83,8 +83,15 @@ pub struct Settings {
     /// start). AAudio falls back to OpenSL ES by itself when it cannot open.
     pub audio_opensles: bool,
     /// File > Export > Normalise audio exports (`normalize_exports=1`, the
-    /// default): a WAV export peaks at -1 dBFS.
+    /// default): an audio export peaks at -1 dBFS.
     pub normalize_exports: bool,
+    /// The format of the last audio export (`audio_format=flac`): the save
+    /// dialog's default extension and the stems' format.
+    pub audio_format: crate::encode::AudioFormat,
+    /// File > Export > WAV bit depth (`wav_bits=16|24`), for WAV and FLAC.
+    pub wav_bits: u16,
+    /// File > Export > Quality (`export_quality=low|standard|best`), for MP3 and OGG.
+    pub export_quality: crate::encode::Quality,
 }
 
 /// `output=` in the settings file.
@@ -112,7 +119,7 @@ fn path() -> Option<PathBuf> {
 impl Settings {
     /// Settings before the file is read.
     pub fn defaults() -> Settings {
-        Settings { quant_div: 4, snap_time: true, velocity: 100, show_keys: true, show_scope: true, big_keys: crate::platform::touch_first(), key_rows: true, hints: true, midi_ch10_drums: true, show_pads: crate::platform::touch_first(), dock_open: true, show_ghosts: true, show_wheels: crate::platform::touch_first(), bend_range: 2, normalize_exports: true, ..Default::default() }
+        Settings { quant_div: 4, snap_time: true, velocity: 100, show_keys: true, show_scope: true, big_keys: crate::platform::touch_first(), key_rows: true, hints: true, midi_ch10_drums: true, show_pads: crate::platform::touch_first(), dock_open: true, show_ghosts: true, show_wheels: crate::platform::touch_first(), bend_range: 2, normalize_exports: true, wav_bits: 16, ..Default::default() }
     }
 
     pub fn load() -> Settings {
@@ -236,6 +243,18 @@ impl Settings {
         if let Some(v) = get("normalize_exports") {
             s.normalize_exports = v == "1";
         }
+        if let Some(f) = get("audio_format").and_then(crate::encode::AudioFormat::from_ext) {
+            // a format this build has no encoder for keeps the default
+            if f.available() {
+                s.audio_format = f;
+            }
+        }
+        if let Some(v) = get("wav_bits") {
+            s.wav_bits = if v == "24" { 24 } else { 16 };
+        }
+        if let Some(q) = get("export_quality").and_then(crate::encode::Quality::parse) {
+            s.export_quality = q;
+        }
         if let Some(v) = get("tutorials") {
             s.tutorials_done = v.split('|').filter(|x| !x.is_empty()).map(str::to_string).collect();
         }
@@ -258,7 +277,7 @@ impl Settings {
     /// The settings file's text.
     pub fn to_text(&self) -> String {
         format!(
-            "output={}\nmidi_port={}\ndevice_delay={}\nmidi_in_port={}\nmidi_ch10_drums={}\nquant_div={}\nquant_triplet={}\nmetronome={}\nsnap_time={}\nsnap_key={}\nvelocity={}\noctave={}\nsoundfont={}\nlast_file={}\nui_scale={}\nrecent={}\nshow_keys={}\nshow_scope={}\nbig_keys={}\nkey_rows={}\nhints={}\nshow_pads={}\npads={}\npads_track={}\nshow_channels={}\nshow_mixer={}\nroll_row_h={}\nvolume_lane={}\npan_lane={}\nshow_check={}\ndock_tab={}\ndock_open={}\nshow_ghosts={}\nshow_wheels={}\nbend_range={}\naudio_backend={}\nnormalize_exports={}\ntutorials={}\n",
+            "output={}\nmidi_port={}\ndevice_delay={}\nmidi_in_port={}\nmidi_ch10_drums={}\nquant_div={}\nquant_triplet={}\nmetronome={}\nsnap_time={}\nsnap_key={}\nvelocity={}\noctave={}\nsoundfont={}\nlast_file={}\nui_scale={}\nrecent={}\nshow_keys={}\nshow_scope={}\nbig_keys={}\nkey_rows={}\nhints={}\nshow_pads={}\npads={}\npads_track={}\nshow_channels={}\nshow_mixer={}\nroll_row_h={}\nvolume_lane={}\npan_lane={}\nshow_check={}\ndock_tab={}\ndock_open={}\nshow_ghosts={}\nshow_wheels={}\nbend_range={}\naudio_backend={}\nnormalize_exports={}\naudio_format={}\nwav_bits={}\nexport_quality={}\ntutorials={}\n",
             output_id(self.output),
             self.midi_port,
             self.device_delay.map(|ms| ms.to_string()).unwrap_or_else(|| "auto".to_string()),
@@ -296,6 +315,9 @@ impl Settings {
             self.bend_range,
             if self.audio_opensles { "opensles" } else { "aaudio" },
             self.normalize_exports as u8,
+            self.audio_format.ext(),
+            self.wav_bits,
+            self.export_quality.key(),
             self.tutorials_done.join("|")
         )
     }
@@ -388,5 +410,23 @@ mod tests {
         assert_eq!(s.device_delay, Some(MAX_DEVICE_DELAY_MS), "clamped");
         s.parse("device_delay=auto\n");
         assert_eq!(s.device_delay, None);
+    }
+
+    #[test]
+    fn the_export_choices_round_trip_and_default_to_16_bit_standard_wav() {
+        let d = Settings::defaults();
+        assert_eq!((d.audio_format, d.wav_bits, d.export_quality), (crate::encode::AudioFormat::Wav, 16, crate::encode::Quality::Standard));
+        let mut s = Settings::defaults();
+        s.pads_track = "auto".into();
+        s.audio_format = crate::encode::AudioFormat::Flac;
+        s.wav_bits = 24;
+        s.export_quality = crate::encode::Quality::Best;
+        let text = s.to_text();
+        assert!(text.contains("audio_format=flac\nwav_bits=24\nexport_quality=best\n"), "{text}");
+        let mut back = Settings::defaults();
+        back.parse(&text);
+        assert_eq!(back, s);
+        back.parse("audio_format=aiff\nwav_bits=12\nexport_quality=huge\n");
+        assert_eq!((back.audio_format, back.wav_bits, back.export_quality), (crate::encode::AudioFormat::Flac, 16, crate::encode::Quality::Best));
     }
 }

@@ -1,7 +1,10 @@
 //! Offline rendering: the same engine, driven without an audio device. Used by
-//! `retromusiclab --render out.wav song.score`, the MCP `export_wav` tool and
-//! File > Export > WAV audio (on a worker thread, see [`WavJob`]).
+//! `retromusiclab --render out.flac song.score`, the MCP `export_audio` and
+//! `render_preview` tools and File > Export > Audio / Stems (on a worker
+//! thread, see [`ExportJob`]). The files themselves are written by
+//! [`crate::encode`].
 
+use crate::encode::{AudioFormat, EncodeOptions, Tags};
 use anyhow::{Context, Result};
 use engine::Command;
 use score::Song;
@@ -27,46 +30,104 @@ pub fn render_song(song: &Song, seconds: Option<f64>, score: Option<&Path>) -> R
 
 /// Like [`render_song`], storing progress in permille into `progress`.
 pub fn render_song_with(song: &Song, seconds: Option<f64>, progress: Option<&AtomicU32>, score: Option<&Path>) -> Result<Vec<f32>> {
-    let sf_path = sf2::find_soundfont().context("no SoundFont found (set RML_SF2)")?;
-    let sf = sf2::load_soundfont(&sf_path)?;
-    let gm = sf2::GmSynth::new(&sf, &sf_path, SAMPLE_RATE)?;
+    let sf = load_sf()?;
+    let len = match seconds {
+        Some(s) => Len::Seconds(s),
+        None => Len::Song,
+    };
+    let report = |p: u32| {
+        if let Some(a) = progress {
+            a.store(p, Ordering::Relaxed);
+        }
+    };
+    let buf = render_inner(song, len, &report, score, &sf, false)?;
+    print_units(&buf.1);
+    Ok(buf.0)
+}
+
+/// The SoundFont a render plays General MIDI tracks with.
+pub struct LoadedSf {
+    sf: Arc<sf2::SoundFont>,
+    path: PathBuf,
+}
+
+/// Find and load the SoundFont (once per export, shared by the stems).
+pub fn load_sf() -> Result<LoadedSf> {
+    let path = sf2::find_soundfont().context("no SoundFont found (set RML_SF2)")?;
+    let sf = sf2::load_soundfont(&path)?;
+    Ok(LoadedSf { sf, path })
+}
+
+/// How long a render runs.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Len {
+    /// The song's length + 1 s, then the effects' tail when it has sends.
+    Song,
+    /// Exactly this long (`--seconds`; no tail).
+    Seconds(f64),
+    /// The song's length + 1 s in the same blocks as [`Len::Song`], then
+    /// more blocks up to exactly this many samples (a stem lines up with
+    /// the full mix, tail included).
+    Samples(usize),
+}
+
+/// Render `song` for `len`; `progress` gets 0..=1000. `unlimited` leaves the
+/// master limiter and the clamp out (stems). Returns the samples and the
+/// chip units used.
+fn render_inner(song: &Song, len: Len, progress: &dyn Fn(u32), score: Option<&Path>, sf: &LoadedSf, unlimited: bool) -> Result<(Vec<f32>, Vec<String>)> {
+    let gm = sf2::GmSynth::new(&sf.sf, &sf.path, SAMPLE_RATE)?;
     let (mut eng, mut handle) = engine::create(SAMPLE_RATE, 512, Some(gm));
+    eng.set_unlimited(unlimited);
     let doc = engine::Document::new(song.clone(), score.map(Path::to_path_buf));
     handle.send(Command::SetSong(doc.playable()));
     handle.send(Command::Play);
     // repeated sections play written out, so the length comes from the played song
-    let secs = seconds.unwrap_or_else(|| engine::arrange::played_song(song).duration_seconds() + 1.0);
+    let secs = match len {
+        Len::Seconds(s) => s,
+        Len::Song | Len::Samples(_) => engine::arrange::played_song(song).duration_seconds() + 1.0,
+    };
     let frames = (secs * SAMPLE_RATE as f64) as usize;
     let mut out = vec![0f32; frames * 2];
-    let chunks = out.len().div_ceil(1024).max(1);
+    let total = match len {
+        Len::Samples(n) => n.max(1),
+        _ => out.len().max(1),
+    };
     for (i, chunk) in out.chunks_mut(1024).enumerate() {
         eng.render(chunk);
-        if let Some(p) = progress {
-            if i % 64 == 0 {
-                p.store((i * 1000 / chunks) as u32, Ordering::Relaxed);
-            }
+        if i % 64 == 0 {
+            progress((i * 1024 * 1000 / total).min(1000) as u32);
         }
     }
-    // a song with reverb or chorus sends: the whole length, then the tail
-    // until it falls under -80 dBFS (at most TAIL_MAX_S more); a song
-    // without sends keeps the length it always had
-    if seconds.is_none() && eng.fx_enabled() {
-        let mut chunk = [0f32; 1024];
-        let most = (TAIL_MAX_S * SAMPLE_RATE as f64) as usize * 2;
-        let mut added = 0;
-        while added < most {
-            eng.render(&mut chunk);
-            let peak = chunk.iter().fold(0f32, |m, s| m.max(s.abs()));
-            if peak < TAIL_FLOOR {
-                break;
+    match len {
+        // a song with reverb or chorus sends: the whole length, then the
+        // tail until it falls under -80 dBFS (at most TAIL_MAX_S more); a
+        // song without sends keeps the length it always had
+        Len::Song if eng.fx_enabled() => {
+            let mut chunk = [0f32; 1024];
+            let most = (TAIL_MAX_S * SAMPLE_RATE as f64) as usize * 2;
+            let mut added = 0;
+            while added < most {
+                eng.render(&mut chunk);
+                let peak = chunk.iter().fold(0f32, |m, s| m.max(s.abs()));
+                if peak < TAIL_FLOOR {
+                    break;
+                }
+                out.extend_from_slice(&chunk);
+                added += chunk.len();
             }
-            out.extend_from_slice(&chunk);
-            added += chunk.len();
         }
+        Len::Samples(n) => {
+            let mut chunk = [0f32; 1024];
+            while out.len() < n {
+                eng.render(&mut chunk);
+                let take = (n - out.len()).min(chunk.len());
+                out.extend_from_slice(&chunk[..take]);
+            }
+            out.truncate(n);
+        }
+        _ => {}
     }
-    if let Some(p) = progress {
-        p.store(1000, Ordering::Relaxed);
-    }
+    progress(1000);
     let units: Vec<String> = chips::presets::CHIPS
         .iter()
         .enumerate()
@@ -75,80 +136,263 @@ pub fn render_song_with(song: &Song, seconds: Option<f64>, progress: Option<&Ato
             (u > 0).then(|| format!("{c} x{u}"))
         })
         .collect();
+    Ok((out, units))
+}
+
+fn print_units(units: &[String]) {
     if !units.is_empty() {
         println!("chip units used: {}", units.join(", "));
     }
-    Ok(out)
 }
 
+/// A plain 16-bit stereo WAV with no tags (the MCP preview).
 pub fn write_wav(path: &Path, interleaved: &[f32], sample_rate: u32) -> Result<()> {
-    let data_len = (interleaved.len() * 2) as u32;
-    let mut b: Vec<u8> = Vec::with_capacity(44 + data_len as usize);
-    b.extend_from_slice(b"RIFF");
-    b.extend_from_slice(&(36 + data_len).to_le_bytes());
-    b.extend_from_slice(b"WAVEfmt ");
-    b.extend_from_slice(&16u32.to_le_bytes());
-    b.extend_from_slice(&1u16.to_le_bytes()); // PCM
-    b.extend_from_slice(&2u16.to_le_bytes());
-    b.extend_from_slice(&sample_rate.to_le_bytes());
-    b.extend_from_slice(&(sample_rate * 4).to_le_bytes());
-    b.extend_from_slice(&4u16.to_le_bytes());
-    b.extend_from_slice(&16u16.to_le_bytes());
-    b.extend_from_slice(b"data");
-    b.extend_from_slice(&data_len.to_le_bytes());
-    for s in interleaved {
-        let v = (s.clamp(-1.0, 1.0) * 32767.0) as i16;
-        b.extend_from_slice(&v.to_le_bytes());
-    }
+    let b = crate::encode::wav_bytes(interleaved, sample_rate, 16, &Tags::default());
     std::fs::write(path, b).with_context(|| format!("write {}", path.display()))
 }
 
-/// A WAV export running on a worker thread: progress in permille while it
-/// renders, then the result ([`WavDone`]) or an error.
-pub struct WavJob {
-    pub path: PathBuf,
-    pub progress: Arc<AtomicU32>,
-    rx: std::sync::mpsc::Receiver<std::result::Result<WavDone, String>>,
+/// What an export writes: the format and its settings, and whether to
+/// normalise.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ExportSettings {
+    pub enc: EncodeOptions,
+    pub normalize: bool,
 }
 
-/// A finished WAV export: its length, its peak, and the gain normalising
-/// applied (None: not normalised, or silent).
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct WavDone {
+/// Where an export goes.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ExportTarget {
+    /// One file of the whole mix.
+    File(PathBuf),
+    /// One file per unmuted track in this folder (`NN Track name.ext`).
+    Stems(PathBuf),
+}
+
+/// A finished export: its length, its peak, the gain normalising applied
+/// (None: not normalised, or silent), the bytes written, and for stems the
+/// files written and the muted tracks skipped.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ExportDone {
     pub seconds: f64,
     pub peak: f32,
     pub gain_db: Option<f32>,
+    pub bytes: u64,
+    pub format: AudioFormat,
+    /// Stems: the files written, in track order.
+    pub files: Vec<PathBuf>,
+    /// Stems: the names of the muted tracks left out.
+    pub skipped: Vec<String>,
 }
 
-fn normalize_buf(buf: &mut [f32]) -> Option<f32> {
-    normalize(buf)
+impl ExportDone {
+    /// The status line after an export.
+    pub fn summary(&self, target: &ExportTarget) -> String {
+        let clip = if self.peak >= 0.999 { " (clipping)" } else { "" };
+        let norm = self.gain_db.map(|g| format!(", normalised {}", db_text(g))).unwrap_or_default();
+        match target {
+            ExportTarget::File(p) => format!("Exported {} ({:.1} s, peak {:.2}{clip}{norm}, {})", p.display(), self.seconds, self.peak, size_text(self.bytes)),
+            ExportTarget::Stems(dir) => {
+                let skipped = match self.skipped.len() {
+                    0 => String::new(),
+                    1 => format!("; muted track {} skipped", self.skipped[0]),
+                    _ => format!("; muted tracks {} skipped", self.skipped.join(", ")),
+                };
+                format!("Exported {} {} stem(s) to {} ({:.1} s each, mix peak {:.2}{norm}, {}){skipped}", self.files.len(), self.format.name(), dir.display(), self.seconds, self.peak, size_text(self.bytes))
+            }
+        }
+    }
 }
 
-impl WavJob {
+/// A file size as the status line shows it: `812 KB`, `24.4 MB`.
+pub fn size_text(bytes: u64) -> String {
+    if bytes < 1_000_000 {
+        format!("{} KB", bytes.div_ceil(1000))
+    } else {
+        format!("{:.1} MB", bytes as f64 / 1e6)
+    }
+}
+
+/// Progress shared by the parts of an export (renders and encodes), in
+/// permille of the whole.
+struct Progress<'a> {
+    /// Done so far, in weight units x 1000 (the whole is in the job's `total`).
+    done: &'a AtomicU32,
+}
+
+impl Progress<'_> {
+    /// A reporter for one part of `weight` units: it adds what the part did
+    /// since its last report.
+    fn part(&self, weight: u32) -> impl Fn(u32) + '_ {
+        let last = AtomicU32::new(0);
+        move |p: u32| {
+            let p = p.min(1000);
+            let before = last.swap(p, Ordering::Relaxed);
+            if p > before {
+                self.done.fetch_add((p - before) * weight, Ordering::Relaxed);
+            }
+        }
+    }
+    fn permille(done: &AtomicU32, total: u32) -> u32 {
+        (done.load(Ordering::Relaxed) as u64 * 1000 / total.max(1) as u64).min(1000) as u32
+    }
+}
+
+/// An export's progress in permille: `done` of `total` (the counters
+/// [`export_file`] and [`export_stems`] keep).
+pub fn progress_permille(done: &AtomicU32, total: &AtomicU32) -> u32 {
+    Progress::permille(done, total.load(Ordering::Relaxed))
+}
+
+/// The whole song without the master limiter (what stems add up to).
+#[cfg(test)]
+pub(crate) fn render_unlimited(song: &Song, sf: &LoadedSf) -> Vec<f32> {
+    render_inner(song, Len::Song, &|_| {}, None, sf, true).unwrap().0
+}
+
+/// Weight of a render against an encode in the progress bar.
+const RENDER_W: u32 = 4;
+const ENCODE_W: u32 = 1;
+
+/// Render the whole song and write it to `path` in `set`'s format.
+/// `done` counts progress (see [`ExportJob::percent`]).
+pub fn export_file(song: &Song, path: &Path, score: Option<&Path>, set: &ExportSettings, done: &AtomicU32, total: &AtomicU32) -> Result<ExportDone> {
+    total.store((RENDER_W + ENCODE_W) * 1000, Ordering::Relaxed);
+    let prog = Progress { done };
+    let sf = load_sf()?;
+    let (mut buf, units) = render_inner(song, Len::Song, &prog.part(RENDER_W), score, &sf, false)?;
+    print_units(&units);
+    let gain_db = if set.normalize { normalize(&mut buf) } else { None };
+    let bytes = crate::encode::write_file(path, &buf, SAMPLE_RATE, &set.enc, &Tags::from_song(song), &prog.part(ENCODE_W))?;
+    Ok(ExportDone { seconds: (buf.len() / 2) as f64 / SAMPLE_RATE as f64, peak: stats(&buf).0, gain_db, bytes, format: set.enc.format, files: vec![path.to_path_buf()], skipped: vec![] })
+}
+
+/// A stem's file name: `NN Track name.ext` (NN the track's number from 01),
+/// with the characters a file system refuses replaced by `_`.
+pub fn stem_name(index: usize, name: &str, ext: &str) -> String {
+    let clean: String = name.trim().chars().map(|c| if matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') || c.is_control() { '_' } else { c }).collect();
+    let clean = clean.trim_matches('.').trim();
+    let clean = if clean.is_empty() { format!("Track {}", index + 1) } else { clean.to_string() };
+    format!("{:02} {clean}.{ext}", index + 1)
+}
+
+/// The song with only track `i` playing (solo on it alone).
+fn soloed(song: &Song, i: usize) -> Song {
+    let mut s = song.clone();
+    for (j, t) in s.tracks.iter_mut().enumerate() {
+        t.attrs.retain(|(k, _)| k != "solo");
+        if j == i {
+            t.attrs.push(("solo".into(), "1".into()));
+        }
+    }
+    s
+}
+
+/// One file per track that plays (muted tracks, and with a solo the tracks
+/// not soloed, are skipped), each the song with that track soloed, all as
+/// long as the full mix (its reverb tail included) so they line up at zero.
+/// The master limiter and the clamp are left out of the stems and of the
+/// mix their length and normalising gain come from: normalising scales every
+/// stem by the one gain that puts the unlimited mix's peak at -1 dBFS, so
+/// the stems add up to that mix.
+pub fn export_stems(song: &Song, dir: &Path, score: Option<&Path>, set: &ExportSettings, done: &AtomicU32, total: &AtomicU32) -> Result<ExportDone> {
+    let mutes = engine::playable::effective_mutes(song);
+    let playing: Vec<usize> = (0..song.tracks.len()).filter(|i| !mutes.get(*i).copied().unwrap_or(false)).collect();
+    let skipped: Vec<String> = (0..song.tracks.len()).filter(|i| mutes.get(*i).copied().unwrap_or(false)).map(|i| song.tracks[i].name.clone()).collect();
+    if playing.is_empty() {
+        anyhow::bail!("no track plays (every track is muted)");
+    }
+    std::fs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
+    let units = RENDER_W + playing.len() as u32 * (RENDER_W + ENCODE_W);
+    total.store(units * 1000, Ordering::Relaxed);
+    let prog = Progress { done };
+    let sf = load_sf()?;
+    let (mix, _) = render_inner(song, Len::Song, &prog.part(RENDER_W), score, &sf, true)?;
+    let n = mix.len();
+    let peak = stats(&mix).0;
+    let gain = if set.normalize && peak >= 1e-6 { Some(NORMALIZE_PEAK / peak) } else { None };
+    drop(mix);
+    let base = Tags::from_song(song);
+    let ext = set.enc.format.ext();
+    let jobs: Vec<(usize, PathBuf)> = playing.iter().map(|&i| (i, dir.join(stem_name(i, &song.tracks[i].name, ext)))).collect();
+    let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2).clamp(1, 8).min(jobs.len());
+    let next = AtomicU32::new(0);
+    let results: Vec<Result<u64>> = std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..threads)
+            .map(|_| {
+                scope.spawn(|| {
+                    let mut mine = Vec::new();
+                    loop {
+                        let k = next.fetch_add(1, Ordering::Relaxed) as usize;
+                        let Some((i, path)) = jobs.get(k) else { break };
+                        let res = (|| {
+                            let (mut buf, _) = render_inner(&soloed(song, *i), Len::Samples(n), &prog.part(RENDER_W), score, &sf, true)?;
+                            if let Some(g) = gain {
+                                for s in buf.iter_mut() {
+                                    *s *= g;
+                                }
+                            }
+                            let name = &song.tracks[*i].name;
+                            let tags = Tags { title: if base.title.is_empty() { name.clone() } else { format!("{} - {name}", base.title) }, ..base.clone() };
+                            crate::encode::write_file(path, &buf, SAMPLE_RATE, &set.enc, &tags, &prog.part(ENCODE_W))
+                        })();
+                        mine.push((k, res));
+                    }
+                    mine
+                })
+            })
+            .collect();
+        let mut all: Vec<(usize, Result<u64>)> = workers.into_iter().flat_map(|w| w.join().unwrap_or_else(|_| vec![(usize::MAX, Err(anyhow::anyhow!("a stem thread stopped")))])).collect();
+        all.sort_by_key(|(k, _)| *k);
+        all.into_iter().map(|(_, r)| r).collect()
+    });
+    let mut bytes = 0;
+    for r in results {
+        bytes += r?;
+    }
+    let peak_out = gain.map(|g| peak * g).unwrap_or(peak);
+    Ok(ExportDone { seconds: (n / 2) as f64 / SAMPLE_RATE as f64, peak: peak_out, gain_db: gain.map(|g| 20.0 * g.log10()), bytes, format: set.enc.format, files: jobs.into_iter().map(|(_, p)| p).collect(), skipped })
+}
+
+/// An audio export running on a worker thread: progress while it renders
+/// and encodes, then the result ([`ExportDone`]) or an error.
+pub struct ExportJob {
+    pub target: ExportTarget,
+    done: Arc<AtomicU32>,
+    total: Arc<AtomicU32>,
+    rx: std::sync::mpsc::Receiver<std::result::Result<ExportDone, String>>,
+}
+
+impl ExportJob {
     /// Render `song` (saved at `score`, for its samples) and write it to
-    /// `path` (16-bit stereo, as the engine renders) on a new thread.
-    pub fn start(song: Song, path: PathBuf, score: Option<PathBuf>, normalize: bool) -> WavJob {
-        let progress = Arc::new(AtomicU32::new(0));
+    /// `target` on a new thread.
+    pub fn start(song: Song, target: ExportTarget, score: Option<PathBuf>, set: ExportSettings) -> ExportJob {
+        let (done, total) = (Arc::new(AtomicU32::new(0)), Arc::new(AtomicU32::new(1000)));
         let (tx, rx) = std::sync::mpsc::channel();
-        let (p, out) = (progress.clone(), path.clone());
+        let (d, t, tg) = (done.clone(), total.clone(), target.clone());
         std::thread::spawn(move || {
-            let res = render_song_with(&song, None, Some(&p), score.as_deref()).and_then(|mut buf| {
-                let gain = if normalize { normalize_buf(&mut buf) } else { None };
-                write_wav(&out, &buf, SAMPLE_RATE)?;
-                Ok(WavDone { seconds: (buf.len() / 2) as f64 / SAMPLE_RATE as f64, peak: stats(&buf).0, gain_db: gain })
-            });
+            let res = match &tg {
+                ExportTarget::File(p) => export_file(&song, p, score.as_deref(), &set, &d, &t),
+                ExportTarget::Stems(dir) => export_stems(&song, dir, score.as_deref(), &set, &d, &t),
+            };
             let _ = tx.send(res.map_err(|e| format!("{e:#}")));
         });
-        WavJob { path, progress, rx }
+        ExportJob { target, done, total, rx }
     }
 
     /// Progress 0..=100 percent.
     pub fn percent(&self) -> u32 {
-        self.progress.load(Ordering::Relaxed) / 10
+        progress_permille(&self.done, &self.total) / 10
+    }
+
+    /// The file or folder name the status bar shows while it runs.
+    pub fn name(&self) -> String {
+        match &self.target {
+            ExportTarget::File(p) | ExportTarget::Stems(p) => p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+        }
     }
 
     /// The result once the thread is done.
-    pub fn poll(&self) -> Option<std::result::Result<WavDone, String>> {
+    pub fn poll(&self) -> Option<std::result::Result<ExportDone, String>> {
         match self.rx.try_recv() {
             Ok(r) => Some(r),
             Err(std::sync::mpsc::TryRecvError::Empty) => None,
@@ -210,14 +454,15 @@ mod tests {
     }
 
     #[test]
-    fn wav_job_renders_in_the_background_and_reports_the_peak() {
+    fn an_export_job_renders_in_the_background_and_reports_the_peak() {
         if sf2::find_soundfont().is_none() {
             return; // no SoundFont on this machine: nothing to render with
         }
         let mut song = engine::presets::new_song("nes");
         song.tracks[0].notes.push(score::Note::new(0, score::PPQ as score::Tick, 69, 100));
         let path = std::env::temp_dir().join(format!("retromusiclab-wavjob-{}.wav", std::process::id()));
-        let job = WavJob::start(song, path.clone(), None, true);
+        let set = ExportSettings { enc: EncodeOptions::default(), normalize: true };
+        let job = ExportJob::start(song, ExportTarget::File(path.clone()), None, set);
         let t0 = std::time::Instant::now();
         let res = loop {
             if let Some(r) = job.poll() {
@@ -226,13 +471,14 @@ mod tests {
             assert!(t0.elapsed().as_secs() < 60, "render took too long");
             std::thread::sleep(std::time::Duration::from_millis(10));
         };
-        let WavDone { seconds: secs, peak, gain_db } = res.unwrap();
+        let ExportDone { seconds: secs, peak, gain_db, bytes: size, .. } = res.unwrap();
         assert_eq!(job.percent(), 100);
         assert!(secs > 1.0 && peak > 0.01, "{secs} s, peak {peak}");
         assert!((peak - NORMALIZE_PEAK).abs() < 1e-3, "normalised to -1 dBFS: {peak}");
         assert!(gain_db.is_some_and(|g| g > 0.0), "{gain_db:?}");
         let bytes = std::fs::read(&path).unwrap();
         let _ = std::fs::remove_file(&path);
+        assert_eq!(size, bytes.len() as u64);
         assert_eq!(&bytes[..4], b"RIFF");
         assert_eq!(u16::from_le_bytes([bytes[22], bytes[23]]), 2, "stereo");
         assert_eq!(u16::from_le_bytes([bytes[34], bytes[35]]), 16, "16-bit");

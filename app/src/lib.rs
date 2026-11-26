@@ -41,6 +41,9 @@ mod input_tests;
 mod usability_tests;
 #[cfg(test)]
 mod state_tests;
+mod encode;
+#[cfg(test)]
+mod export_tests;
 mod render;
 mod roll;
 mod samples_ui;
@@ -285,8 +288,8 @@ pub struct App {
     /// Each track's MIDI device channel and whether it shares it, by
     /// document revision (the Channels tab marks shared channels).
     pub dev_channels_cache: Option<(u64, Vec<(u8, bool)>)>,
-    /// File > Export > WAV audio running in the background.
-    pub wav_job: Option<render::WavJob>,
+    /// File > Export > Audio or Stems running in the background.
+    pub export_job: Option<render::ExportJob>,
     /// Time the piano roll took to build its shapes this frame
     /// (`RML_FRAME_STATS=1`).
     pub roll_time: std::time::Duration,
@@ -379,7 +382,7 @@ impl App {
             clipboard_out: None,
             check_cache: None,
             dev_channels_cache: None,
-            wav_job: None,
+            export_job: None,
             nsf_job: None,
             roll_time: std::time::Duration::ZERO,
         }
@@ -2266,6 +2269,15 @@ fn scale_pointer(ev: Event, m: f32) -> Event {
 
 /// One line about a finished NSF export: where, how long, how big, and
 /// what was left out.
+/// `FLAC 24-bit`, `MP3 V2`, `OGG Vorbis q5`: what a `--render` wrote.
+fn format_text(o: &encode::EncodeOptions) -> String {
+    match o.format {
+        encode::AudioFormat::Wav | encode::AudioFormat::Flac => format!("{} {}-bit", o.format.name(), o.bits),
+        encode::AudioFormat::Mp3 => format!("MP3 V{}", o.quality.lame_v()),
+        encode::AudioFormat::Ogg => format!("OGG Vorbis q{}", o.quality.vorbis_q()),
+    }
+}
+
 pub(crate) fn nsf_summary(path: &std::path::Path, e: &engine::nsf::NsfExport) -> String {
     let secs = e.frames as f64 / 60.0;
     let banks = if e.nsf.bankswitched { ", bankswitched" } else { "" };
@@ -2322,16 +2334,38 @@ struct Cli {
     tab: Option<String>,
     /// `--normalize`: scale a `--render` so its peak is -1 dBFS.
     normalize: bool,
+    /// `--bits 16|24`: WAV and FLAC bit depth.
+    bits: Option<u16>,
+    /// `--quality low|standard|best`: MP3 and OGG.
+    quality: Option<encode::Quality>,
+    /// `--stems DIR`: one file per playing track into DIR.
+    stems: Option<PathBuf>,
+    /// `--format ext`: the stems' format (default wav).
+    format: Option<String>,
     /// `--mixer`: open the dock on the Mixer tab (screenshots).
     mixer: bool,
 }
 
 fn parse_cli() -> Result<Cli> {
-    let mut cli = Cli { path: None, render: None, nsf: None, seconds: None, screenshot: None, frames: 30, frames_set: false, play: false, demo: None, grid: false, pads: false, no_mcp: false, midi_out: None, midi_in: None, scale: None, size: (1280, 760), check: false, save: None, export_midi: None, tutorial: None, picker: None, tab: None, normalize: false, mixer: false };
+    let mut cli = Cli { path: None, render: None, nsf: None, seconds: None, screenshot: None, frames: 30, frames_set: false, play: false, demo: None, grid: false, pads: false, no_mcp: false, midi_out: None, midi_in: None, scale: None, size: (1280, 760), check: false, save: None, export_midi: None, tutorial: None, picker: None, tab: None, normalize: false, bits: None, quality: None, stems: None, format: None, mixer: false };
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
-            "--render" => cli.render = Some(PathBuf::from(args.next().context("--render needs a .wav path")?)),
+            "--render" => cli.render = Some(PathBuf::from(args.next().with_context(|| format!("--render needs a file: {}", encode::AudioFormat::known_text()))?)),
+            "--stems" => cli.stems = Some(PathBuf::from(args.next().context("--stems needs a folder")?)),
+            "--format" => cli.format = Some(args.next().with_context(|| format!("--format needs one of {}", encode::AudioFormat::known_text()))?),
+            "--bits" => {
+                let v = args.next().context("--bits needs 16 or 24")?;
+                cli.bits = Some(match v.as_str() {
+                    "16" => 16,
+                    "24" => 24,
+                    _ => anyhow::bail!("--bits needs 16 or 24, not {v}"),
+                });
+            }
+            "--quality" => {
+                let v = args.next().context("--quality needs low, standard or best")?;
+                cli.quality = Some(encode::Quality::parse(&v).with_context(|| format!("--quality needs low, standard or best, not {v}"))?);
+            }
             "--nsf" => cli.nsf = Some(PathBuf::from(args.next().context("--nsf needs a .nsf path")?)),
             "--seconds" => cli.seconds = Some(args.next().context("--seconds needs a number")?.parse()?),
             "--screenshot" => cli.screenshot = Some(PathBuf::from(args.next().context("--screenshot needs a .ppm path")?)),
@@ -2364,7 +2398,7 @@ fn parse_cli() -> Result<Cli> {
             "--midi-in" => cli.midi_in = Some(args.next().context("--midi-in needs a port name substring or all")?),
             "--demo" => cli.demo = Some(args.next().context("--demo needs a chip: nes|gameboy|c64|atari|gm")?),
             "-h" | "--help" => {
-                println!("retromusiclab [song.score|song.mid] [--demo nes|gameboy|c64|atari|gm] [--play] [--check] [--save out.score|out.mid] [--export-midi out.mid] [--render out.wav [--seconds N] [--normalize]] [--nsf out.nsf] [--grid] [--pads] [--mixer] [--tutorial id] [--picker song|gm|chips|samples|presets] [--tab sound|assist|song|setup] [--no-mcp] [--midi-out name (every track to that MIDI device, this run only)] [--midi-in name|all] [--scale N] [--size WxH (UI points)] [--screenshot out.ppm [--frames N]]");
+                println!("retromusiclab [song.score|song.mid] [--demo nes|gameboy|c64|atari|gm] [--play] [--check] [--save out.score|out.mid] [--export-midi out.mid] [--render out.wav|.flac|.mp3|.ogg [--seconds N] [--normalize] [--bits 16|24] [--quality low|standard|best]] [--stems DIR [--format wav|flac|mp3|ogg] [--normalize] [--bits 16|24] [--quality ...]] [--nsf out.nsf] [--grid] [--pads] [--mixer] [--tutorial id] [--picker song|gm|chips|samples|presets] [--tab sound|assist|song|setup] [--no-mcp] [--midi-out name (every track to that MIDI device, this run only)] [--midi-in name|all] [--scale N] [--size WxH (UI points)] [--screenshot out.ppm [--frames N]]");
                 std::process::exit(0);
             }
             other if !other.starts_with('-') => cli.path = Some(PathBuf::from(other)),
@@ -2433,22 +2467,50 @@ pub fn run() -> Result<()> {
         }
         std::process::exit(if failed { 1 } else { 0 });
     }
-    if let Some(out) = &cli.render {
+    if cli.render.is_some() || cli.stems.is_some() {
         let song = match (&cli.demo, &cli.path) {
             (Some(chip), _) => engine::presets::demo_song(chip),
             (None, Some(path)) => score::load_path(path)?,
-            (None, None) => anyhow::bail!("--render needs a song file or --demo"),
+            (None, None) => anyhow::bail!("--render and --stems need a song file or --demo"),
         };
-        let mut buf = render::render_song(&song, cli.seconds, if cli.demo.is_some() { None } else { cli.path.as_deref() })?;
-        if cli.normalize {
-            match render::normalize(&mut buf) {
-                Some(db) => println!("normalised by {}", render::db_text(db)),
-                None => println!("silent: not normalised"),
+        let score_path = if cli.demo.is_some() { None } else { cli.path.as_deref() };
+        let opts = |format| encode::EncodeOptions { format, bits: cli.bits.unwrap_or(16), quality: cli.quality.unwrap_or_default() };
+        let given = match &cli.format {
+            Some(f) => Some(encode::AudioFormat::parse(f).map_err(anyhow::Error::msg)?),
+            None => None,
+        };
+        if let Some(out) = &cli.render {
+            // the extension picks the format
+            let format = encode::AudioFormat::for_path(out).map_err(anyhow::Error::msg)?;
+            if given.is_some_and(|g| g != format) && cli.stems.is_none() {
+                anyhow::bail!("{} is a {} file but --format says {}", out.display(), format.name(), given.map(|g| g.name()).unwrap_or_default());
             }
+            let mut buf = render::render_song(&song, cli.seconds, score_path)?;
+            if cli.normalize {
+                match render::normalize(&mut buf) {
+                    Some(db) => println!("normalised by {}", render::db_text(db)),
+                    None => println!("silent: not normalised"),
+                }
+            }
+            let (peak, rms) = render::stats(&buf);
+            let o = opts(format);
+            let bytes = encode::write_file(out, &buf, render::SAMPLE_RATE, &o, &encode::Tags::from_song(&song), &|_| {})?;
+            println!("rendered {:.1} s to {} (peak {:.3}, rms {:.4})", buf.len() as f64 / 2.0 / render::SAMPLE_RATE as f64, out.display(), peak, rms);
+            println!("{}, {}", format_text(&o), render::size_text(bytes));
         }
-        let (peak, rms) = render::stats(&buf);
-        render::write_wav(out, &buf, render::SAMPLE_RATE)?;
-        println!("rendered {:.1} s to {} (peak {:.3}, rms {:.4})", buf.len() as f64 / 2.0 / render::SAMPLE_RATE as f64, out.display(), peak, rms);
+        if let Some(dir) = &cli.stems {
+            if cli.seconds.is_some() {
+                eprintln!("--seconds does not apply to --stems: every stem is the whole song");
+            }
+            let format = given.unwrap_or(encode::AudioFormat::Wav);
+            let set = render::ExportSettings { enc: opts(format), normalize: cli.normalize };
+            let (done, total) = (std::sync::atomic::AtomicU32::new(0), std::sync::atomic::AtomicU32::new(1000));
+            let res = render::export_stems(&song, dir, score_path, &set, &done, &total)?;
+            for f in &res.files {
+                println!("wrote {}", f.display());
+            }
+            println!("{}", res.summary(&render::ExportTarget::Stems(dir.clone())));
+        }
         return Ok(());
     }
     if let Some(out) = &cli.nsf {

@@ -12,7 +12,10 @@ pub enum FilePurpose {
     OpenSong,
     SaveSong,
     ExportMidi,
-    ExportWav,
+    /// File > Export > Audio: the name's extension picks the format.
+    ExportAudio,
+    /// File > Export > Stems: the name is a new folder for the stems.
+    ExportStems,
     ExportNsf,
     LoadSf2,
     /// A WAV for a sample instrument (the Sample… buttons, File > Import sample).
@@ -25,21 +28,29 @@ impl FilePurpose {
             FilePurpose::OpenSong => "Open song",
             FilePurpose::SaveSong => "Save song as",
             FilePurpose::ExportMidi => "Export MIDI file",
-            FilePurpose::ExportWav => "Export WAV audio",
+            FilePurpose::ExportAudio => "Export audio",
+            FilePurpose::ExportStems => "Export stems into a folder",
             FilePurpose::ExportNsf => "Export NSF (NES music)",
             FilePurpose::LoadSf2 => "Load SoundFont",
             FilePurpose::Sample(_) => "Import sample (WAV)",
         }
     }
     fn saves(self) -> bool {
-        matches!(self, FilePurpose::SaveSong | FilePurpose::ExportMidi | FilePurpose::ExportWav | FilePurpose::ExportNsf)
+        matches!(self, FilePurpose::SaveSong | FilePurpose::ExportMidi | FilePurpose::ExportAudio | FilePurpose::ExportStems | FilePurpose::ExportNsf)
     }
     fn extensions(self) -> &'static [&'static str] {
         match self {
+            // the formats this build writes (the Android build: FLAC and WAV)
+            FilePurpose::ExportAudio | FilePurpose::ExportStems => {
+                if cfg!(target_os = "android") {
+                    &["flac", "wav"]
+                } else {
+                    &["flac", "mp3", "ogg", "wav"]
+                }
+            }
             FilePurpose::OpenSong => &["score", "mid", "midi"],
             FilePurpose::SaveSong => &["score"],
             FilePurpose::ExportMidi => &["mid"],
-            FilePurpose::ExportWav => &["wav"],
             FilePurpose::ExportNsf => &["nsf"],
             FilePurpose::LoadSf2 => &["sf2"],
             FilePurpose::Sample(_) => &["wav"],
@@ -47,6 +58,10 @@ impl FilePurpose {
     }
     fn default_ext(self) -> &'static str {
         self.extensions()[0]
+    }
+    /// The purpose writes audio: the window offers the formats as buttons.
+    fn audio(self) -> bool {
+        matches!(self, FilePurpose::ExportAudio | FilePurpose::ExportStems)
     }
 }
 
@@ -113,7 +128,12 @@ impl App {
             .map(Path::to_path_buf)
             .unwrap_or_else(|| root.clone());
         let stem = self.doc.path.as_ref().and_then(|p| p.file_stem()).map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "song".into());
-        let name = if purpose.saves() { format!("{stem}.{}", purpose.default_ext()) } else { String::new() };
+        let name = match purpose {
+            FilePurpose::ExportAudio => format!("{stem}.{}", self.settings.audio_format.ext()),
+            FilePurpose::ExportStems => format!("{stem} stems"),
+            p if p.saves() => format!("{stem}.{}", p.default_ext()),
+            _ => String::new(),
+        };
         self.browser = Some(FileBrowser::new(purpose, dir, name));
     }
 
@@ -124,6 +144,7 @@ impl App {
         let mut close = false;
         let mut go: Option<PathBuf> = None;
         let mut open = true;
+        let mut fmt = self.settings.audio_format;
         egui::Window::new(b.purpose.title())
             .open(&mut open)
             .collapsible(false)
@@ -144,9 +165,24 @@ impl App {
                 }
                 // the name field sits above the list so it stays visible with
                 // the soft keyboard up
+                if b.purpose.audio() {
+                    // the formats as buttons, so a finger need not type the extension
+                    ui.horizontal(|ui| {
+                        ui.label(if b.purpose == FilePurpose::ExportStems { "Stems as" } else { "Format" });
+                        for f in crate::encode::AudioFormat::available_list() {
+                            if ui.add(egui::Button::selectable(fmt == f, f.name()).min_size(egui::vec2(64.0, 30.0))).clicked() {
+                                fmt = f;
+                                if b.purpose == FilePurpose::ExportAudio {
+                                    let stem = Path::new(b.name.trim()).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "song".into());
+                                    b.name = format!("{stem}.{}", f.ext());
+                                }
+                            }
+                        }
+                    });
+                }
                 if b.purpose.saves() {
                     ui.horizontal(|ui| {
-                        ui.label("Name");
+                        ui.label(if b.purpose == FilePurpose::ExportStems { "Folder" } else { "Name" });
                         let r = ui.add(egui::TextEdit::singleline(&mut b.name).desired_width(ui.available_width() - 8.0));
                         if (r.lost_focus() || r.has_focus()) && ui.input(|i| i.key_pressed(egui::Key::Enter)) && !b.name.trim().is_empty() {
                             picked = Some(b.dir.join(b.name.trim()));
@@ -206,15 +242,20 @@ impl App {
             b.dir = d;
             b.refresh();
         }
+        if fmt != self.settings.audio_format {
+            self.settings.audio_format = fmt;
+            self.save_settings();
+        }
         if let Some(mut p) = picked {
-            if b.purpose.saves() && p.extension().is_none() {
+            if b.purpose.saves() && !b.purpose.audio() && p.extension().is_none() {
                 p.set_extension(b.purpose.default_ext());
             }
             match b.purpose {
                 FilePurpose::OpenSong => self.open(p),
                 FilePurpose::SaveSong => self.save_to(p),
                 FilePurpose::ExportMidi => self.export_midi_to(p),
-                FilePurpose::ExportWav => self.export_wav_to(p),
+                FilePurpose::ExportAudio => self.export_audio_to(p),
+                FilePurpose::ExportStems => self.export_stems_to(p),
                 FilePurpose::ExportNsf => self.export_nsf_to(p),
                 FilePurpose::LoadSf2 => self.set_soundfont(p),
                 FilePurpose::Sample(t) => self.import_sample(p, t),

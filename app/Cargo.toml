@@ -28,6 +28,8 @@ egui_sdl2_gl = { version = "0.33", default-features = false }
 egui = "0.33"
 # localtime_r for the autosave times ("restored from yesterday 14:32")
 libc = "0.2"
+# FLAC export, pure Rust (Apache-2.0); in every build, Android included
+flacenc = { version = "0.5", default-features = false, features = ["par"] }
 
 # Native file dialogs and midir have no Android backend; the Android build
 # gets an in-app file browser (filebrowser.rs) and MIDI through the host's
@@ -35,8 +37,20 @@ libc = "0.2"
 [target.'cfg(not(target_os = "android"))'.dependencies]
 midir = "0.10"
 rfd = "0.17"
+# MP3 and Ogg Vorbis export. Both build C sources the crates carry with `cc`
+# (LAME, LGPL; libogg + aoTuV libvorbis, BSD-3); the Android CI check has no
+# C cross compiler, so the Android build writes WAV and FLAC only. See
+# docs/licenses.md.
+mp3lame-encoder = "0.3"
+vorbis_rs = { version = "0.5", default-features = false }
 
 # Linux: the ALSA sequencer's announce port tells about MIDI devices coming
 # and going (midir already pulls this crate in).
 [target.'cfg(target_os = "linux")'.dependencies]
 alsa = "0.9"
+
+# decoders for the export tests (each format is read back)
+[dev-dependencies]
+claxon = "0.4"
+lewton = "0.10"
+nanomp3 = "0.2"

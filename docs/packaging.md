@@ -21,6 +21,18 @@ in the yaml:
   the snap is built from HEAD, not from the working tree (the yaml itself
   is read from the host).
 
+Audio export (wave Q, 2026-11-26): the MP3 and Ogg Vorbis encoders are C
+libraries (LAME; libogg and aoTuV libvorbis) whose crates carry the sources
+and compile them with `cc` during `cargo build`, so the rust part's
+`build-packages` gained `build-essential` (a C compiler; nothing to link
+and no runtime package). FLAC is pure Rust (`flacenc`). The snap has not
+been rebuilt since: the first build after this change is untested; check
+that `retro-music-lab --render /tmp/x.mp3 song.score` and `.ogg` work
+inside it (`snap run --shell`, as below; a confined snap reads `/tmp` as
+its own, so pick a path under `$HOME` to look at the result). The Android
+build leaves both C encoders out (`cfg(not(target_os = "android"))` in
+`app/Cargo.toml`) and writes FLAC and WAV.
+
 ## Requirements
 
 - `snapcraft` (9.x tested for expansion) and LXD initialised for your user

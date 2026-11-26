@@ -23,7 +23,7 @@ fn run(eng: &mut engine::AudioEngine, frames: usize) {
 
 /// Settings, presets and saved songs of these tests go to a scratch
 /// directory, never to the user's.
-fn scratch_config() -> std::path::PathBuf {
+pub(crate) fn scratch_config() -> std::path::PathBuf {
     let dir = std::env::temp_dir().join(format!("retromusiclab-state-tests-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     // set once for the whole test binary; every value is the same directory

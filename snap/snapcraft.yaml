@@ -13,7 +13,7 @@ description: |
   and arrange sections. Instruments are clean-room emulations of the NES 2A03,
   Game Boy APU, C64 SID and Atari POKEY chips plus General MIDI SoundFont
   sounds, mixable per track. Songs are plain text (.score) that an LLM can
-  edit, export to MIDI or WAV, and an MCP server lets a coding agent work on
+  edit, export to MIDI or audio (FLAC, MP3, OGG Vorbis, WAV, and stems), and an MCP server lets a coding agent work on
   the open song.
 license: MIT
 confinement: strict
@@ -80,6 +80,10 @@ parts:
       - libsdl2-dev
       - libgl-dev
       - libasound2-dev
+      # a C compiler for the MP3 and Ogg Vorbis encoders: mp3lame-sys and
+      # aotuv_lancer_vorbis_sys build the LAME, libogg and libvorbis sources
+      # they carry with `cc` (no -dev package is linked)
+      - build-essential
     stage-packages:
       - libsdl2-2.0-0
       - libasound2t64
