@@ -56,6 +56,9 @@ pub enum Request {
     SectionsSet { sections: Vec<(String, u32, u32, u32)> },
     SetTempo { bpm: f64 },
     SetKey { key: String },
+    /// The mixer: a track's `vol`, `pan`, `reverb`, `chorus` (with `track`),
+    /// and the song's `master`, `reverb_type`, `reverb_time`. One undo step.
+    MixSet { track: Option<usize>, vol: Option<f32>, pan: Option<f32>, reverb: Option<f32>, chorus: Option<f32>, master: Option<f32>, reverb_type: Option<String>, reverb_time: Option<f32> },
     TransportPlay { bars: Option<(u32, u32)> },
     TransportStop,
     TransportLocate { bar: u32 },

@@ -276,6 +276,34 @@ pub struct SetTempoParams {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct MixSetParams {
+    /// Track index (0-based) for `vol`, `pan`, `reverb` and `chorus`.
+    #[serde(default)]
+    pub track: Option<usize>,
+    /// Track volume in percent, 0..150 (100 = as written).
+    #[serde(default)]
+    pub vol: Option<f32>,
+    /// Track pan, -100 (left) .. 100 (right).
+    #[serde(default)]
+    pub pan: Option<f32>,
+    /// Reverb send 0..100 (0 = dry; 20 is a little room).
+    #[serde(default)]
+    pub reverb: Option<f32>,
+    /// Chorus send 0..100.
+    #[serde(default)]
+    pub chorus: Option<f32>,
+    /// Song master level in percent, 0..200 (100 = unchanged), before the limiter.
+    #[serde(default)]
+    pub master: Option<f32>,
+    /// The song's reverb room: `room`, `hall` (default) or `plate`.
+    #[serde(default)]
+    pub reverb_type: Option<String>,
+    /// Reverb decay in seconds, 0.2..10 (0 = the room's own time).
+    #[serde(default)]
+    pub reverb_time: Option<f32>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct SetKeyParams {
     /// Key as free text, e.g. `A minor`, `C major`.
     pub key: String,
@@ -643,6 +671,18 @@ impl RetroMusicLabServer {
         Parameters(p): Parameters<SetKeyParams>,
     ) -> Result<CallToolResult, ErrorData> {
         self.run(Request::SetKey { key: p.key }).await
+    }
+
+    /// The mixer: set a track's `vol`, `pan`, `reverb` and `chorus` sends (give
+    /// `track`), and/or the song's `master` level, `reverb_type` (room, hall, plate)
+    /// and `reverb_time` (seconds). Values are percent like the score keys
+    /// (`reverb=20` is a little room). Only the fields given change; one undo step.
+    #[tool(name = "mix_set")]
+    async fn mix_set(
+        &self,
+        Parameters(p): Parameters<MixSetParams>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.run(Request::MixSet { track: p.track, vol: p.vol, pan: p.pan, reverb: p.reverb, chorus: p.chorus, master: p.master, reverb_type: p.reverb_type, reverb_time: p.reverb_time }).await
     }
 
     /// Start playback in the app so the user hears the result. Optional `bars`

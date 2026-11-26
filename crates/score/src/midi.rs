@@ -39,8 +39,10 @@ pub fn import_midi(bytes: &[u8]) -> Result<Song, MidiError> {
         let mut pending: HashMap<(u8, u8), (Tick, u8)> = HashMap::new();
         let mut notes: HashMap<u8, Vec<Note>> = HashMap::new();
         let mut programs: HashMap<u8, u8> = HashMap::new();
-        // CC 7 / CC 10 a channel gets before its first note: the track's vol= and pan=
+        // CC 7 / CC 10 a channel gets before its first note: the track's
+        // vol= and pan=; CC 91 / CC 93: its reverb= and chorus=
         let mut levels: HashMap<u8, (Option<u8>, Option<u8>)> = HashMap::new();
+        let mut sends: HashMap<u8, (Option<u8>, Option<u8>)> = HashMap::new();
         let mut started: Vec<u8> = Vec::new();
         let mut order: Vec<u8> = Vec::new();
 
@@ -91,6 +93,14 @@ pub fn import_midi(bytes: &[u8]) -> Result<Song, MidiError> {
                         MidiMessage::ProgramChange { program } => {
                             programs.entry(ch).or_insert(program.as_int());
                         }
+                        MidiMessage::Controller { controller, value } if !started.contains(&ch) && matches!(controller.as_int(), 91 | 93) => {
+                            let l = sends.entry(ch).or_default();
+                            if controller.as_int() == 91 {
+                                l.0 = Some(value.as_int());
+                            } else {
+                                l.1 = Some(value.as_int());
+                            }
+                        }
                         MidiMessage::Controller { controller, value } if !started.contains(&ch) && matches!(controller.as_int(), 7 | 10) => {
                             let l = levels.entry(ch).or_default();
                             if controller.as_int() == 7 {
@@ -127,6 +137,12 @@ pub fn import_midi(bytes: &[u8]) -> Result<Song, MidiError> {
             if let Some(p) = pan.map(pan_from_cc).filter(|p| *p != 0) {
                 crate::set_attr(&mut t.attrs, "pan", p.to_string());
             }
+            let (rev, cho) = sends.get(&ch).copied().unwrap_or_default();
+            for (key, v) in [("reverb", rev), ("chorus", cho)] {
+                if let Some(v) = v.map(send_from_cc).filter(|v| *v > 0) {
+                    crate::set_attr(&mut t.attrs, key, v.to_string());
+                }
+            }
             tracks.push(t);
         }
     }
@@ -162,6 +178,27 @@ pub fn volume_cc(level: f32) -> u8 {
 /// CC 10 for a pan of -1 (left) .. 1 (right); centre is 64.
 pub fn pan_cc(pan: f32) -> u8 {
     ((pan.clamp(-1.0, 1.0) + 1.0) * 63.5).round().clamp(0.0, 127.0) as u8
+}
+
+/// CC 91 / CC 93 for a send level 0..1 (`reverb=100` is 127).
+pub fn send_cc(level: f32) -> u8 {
+    (level.clamp(0.0, 1.0) * 127.0).round() as u8
+}
+
+/// `reverb=` / `chorus=` (0..100) for a CC 91 / CC 93 read from a file.
+pub fn send_from_cc(cc: u8) -> u32 {
+    (cc.min(127) as f32 * 100.0 / 127.0).round() as u32
+}
+
+/// The CC 91 and CC 93 a track's channel gets in a file and on a MIDI
+/// device: the track's sends when any track of the song sends (0 for one
+/// without), nothing when none does.
+pub fn send_ccs(song: &Song, tr: &Track) -> (Option<u8>, Option<u8>) {
+    if crate::has_sends(song) {
+        (Some(send_cc(tr.reverb())), Some(send_cc(tr.chorus())))
+    } else {
+        (None, None)
+    }
 }
 
 /// `vol=` for a CC 7 read from a file: the inverse of [`volume_cc`].
@@ -255,6 +292,10 @@ pub struct TrackPlan {
     pub volume: Vec<(Tick, u8)>,
     /// CC 10 values from tick 0 on.
     pub pan: Vec<(Tick, u8)>,
+    /// CC 91 (reverb send) and CC 93 (chorus send) at tick 0; None: not
+    /// sent (a song with no sends at all leaves the player's defaults).
+    pub reverb: Option<u8>,
+    pub chorus: Option<u8>,
     /// Program changes on the track's channel: (tick, program, bank select
     /// to send before it). A section swap's start and its end.
     pub programs: Vec<(Tick, u8, Option<u8>)>,
@@ -319,7 +360,8 @@ impl ExportPlan {
                         PlanNote { start: n.start, end: n.end(), key: n.pitch, vel: n.vel, channel: tr.channel & 15, modulation: modulation_cc(&n.effects, 0), slide: slide_semis(&n.effects), duty: duty_cc(&n.effects) }
                     })
                     .collect();
-                TrackPlan { name: tr.name.clone(), channel: tr.channel & 15, program: export_program(song, tr), bank: if tr.is_percussion() { 128 } else { 0 }, volume, pan, programs: Vec::new(), notes }
+                let (reverb, chorus) = send_ccs(song, tr);
+                TrackPlan { name: tr.name.clone(), channel: tr.channel & 15, program: export_program(song, tr), bank: if tr.is_percussion() { 128 } else { 0 }, volume, pan, reverb, chorus, programs: Vec::new(), notes }
             })
             .collect();
         ExportPlan { tracks }
@@ -382,6 +424,12 @@ pub fn export_midi_with(song: &Song, plan: &ExportPlan) -> Result<Vec<u8>, MidiE
         }
         for &(t, v) in &tp.pan {
             evs.push((t, 0, cc(ch, 10, v)));
+        }
+        if let Some(v) = tp.reverb {
+            evs.push((0, 0, cc(ch, 91, v)));
+        }
+        if let Some(v) = tp.chorus {
+            evs.push((0, 0, cc(ch, 93, v)));
         }
         for &(t, p, bank) in &tp.programs {
             if let Some(b) = bank {
@@ -564,6 +612,30 @@ mod tests {
         assert_eq!(crate::attr(&back.tracks[0].attrs, "pan"), Some("-30"));
         assert!(back.tracks[1].attrs.is_empty(), "defaults are not written: {:?}", back.tracks[1].attrs);
         assert_eq!(export_midi(&back).unwrap(), bytes, "MIDI to score to MIDI keeps the balance");
+    }
+
+    /// Wave P: `reverb=` and `chorus=` are CC 91 and CC 93 at tick 0 (0 on a
+    /// track without, once any track sends), and come back as the keys.
+    #[test]
+    fn reverb_and_chorus_sends_are_exported_and_imported() {
+        let text = "## TRACK \"Pad\" channel=0 program=89 reverb=40 chorus=25\n001:01.00 C4 1 v90\n## TRACK \"Bass\" channel=1 program=33\n001:01.00 C2 1 v90\n";
+        let s = crate::parse_score(text).unwrap();
+        let bytes = export_midi(&s).unwrap();
+        assert_eq!(ccs(&bytes, 1, 91), vec![(0, 51)]);
+        assert_eq!(ccs(&bytes, 1, 93), vec![(0, 32)]);
+        assert_eq!(ccs(&bytes, 2, 91), vec![(0, 0)], "a dry track says so once the song sends");
+        let back = import_midi(&bytes).unwrap();
+        assert_eq!(crate::attr(&back.tracks[0].attrs, "reverb"), Some("40"));
+        assert_eq!(crate::attr(&back.tracks[0].attrs, "chorus"), Some("25"));
+        assert_eq!(crate::attr(&back.tracks[1].attrs, "reverb"), None);
+        assert_eq!(export_midi(&back).unwrap(), bytes);
+        // a song without sends writes no CC 91 / CC 93 (the file it always wrote)
+        let dry = crate::parse_score("## TRACK \"Bass\" channel=1 program=33\n001:01.00 C2 1 v90\n").unwrap();
+        let bytes = export_midi(&dry).unwrap();
+        assert!(ccs(&bytes, 1, 91).is_empty() && ccs(&bytes, 1, 93).is_empty());
+        for v in 0..=100u32 {
+            assert_eq!(send_from_cc(send_cc(v as f32 / 100.0)), v);
+        }
     }
 
     #[test]

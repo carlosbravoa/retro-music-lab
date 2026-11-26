@@ -1,7 +1,8 @@
 //! The audio callback never allocates, frees or blocks. A counting global
 //! allocator measures `AudioEngine::render` on this thread while a song with
 //! all four chips, a sampler, chip drums, effects and (when a SoundFont is
-//! installed) General MIDI plays: live notes, controllers, more notes than one
+//! installed) General MIDI plays, with reverb and chorus sends on chip,
+//! sample and SoundFont tracks and a master level: live notes, controllers, more notes than one
 //! chip has voices (extra units), and a `SetSong` swap halfway through. The
 //! lock part is a source check: the callback's files use `try_lock` only.
 
@@ -58,6 +59,9 @@ static A: Counting = Counting;
 const SONG: &str = r#"# SCORE v2
 tempo: 150 bpm
 time_signature: 4/4
+master: 80
+reverb_type: plate
+reverb_time: 2.5
 ## INSTRUMENT 0 "nes" chip=nes voice=pulse duty=25 env=lead vib=5/0.2/0.1
 ## INSTRUMENT 1 "gb" chip=gameboy voice=wave env=pad
 ## INSTRUMENT 2 "sid" chip=c64 wave=saw adsr=0,8,10,8 filter=1 cutoff=0.4
@@ -69,13 +73,13 @@ time_signature: 4/4
 ## INSTRUMENT 8 "arp chord" chip=gameboy voice=pulse env=organ arp=0,4,7 gm=81
 ## INSTRUMENT 9 "noise" chip=nes voice=noise
 ## INSTRUMENT 10 "clap" chip=nes voice=noise gmkey=Clap
-## TRACK 0 "nes" channel=0 program=80 instrument=0
+## TRACK 0 "nes" channel=0 program=80 instrument=0 reverb=40 chorus=20
 001:01.00 C4 1 v100 arp=0,4,7
 001:01.00 E4 1 v100 slide=+2
 001:01.00 G4 1 v100
 001:01.00 B4 1 v100 duty=50
 001:03.00 C5 2 v100 vib=6/0.3
-## TRACK 1 "gb" channel=1 program=80 instrument=1 pan=-60
+## TRACK 1 "gb" channel=1 program=80 instrument=1 pan=-60 reverb=50
 001:01.00 C3 4 v100
 ## TRACK 2 "sid" channel=2 program=80 instrument=2
 001:01.00 C2 2 v100
@@ -91,7 +95,7 @@ time_signature: 4/4
 001:04.00 HiHatO 1 v80
 ## TRACK 5 "smp" channel=4 program=80 instrument=5
 001:01.00 C4 2 v100
-## TRACK 6 "piano" channel=5 program=0 instrument=6
+## TRACK 6 "piano" channel=5 program=0 instrument=6 reverb=60 chorus=30
 001:01.00 C4 1 v100
 001:02.00 E4 1 v100
 ## TRACK 7 "sidkit" channel=9 program=0 instrument=7
@@ -215,7 +219,7 @@ fn the_audio_callback_never_allocates_or_frees() {
 #[test]
 fn the_audio_side_never_blocks_on_a_lock() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-    for file in ["engine/src/sequencer.rs", "engine/src/playable.rs", "chips/src/rack.rs", "chips/src/instrument.rs", "chips/src/core.rs", "chips/src/cores/nes.rs", "chips/src/cores/gb.rs", "chips/src/cores/sid.rs", "chips/src/cores/pokey.rs", "chips/src/cores/sampler.rs", "sf2/src/lib.rs"] {
+    for file in ["engine/src/sequencer.rs", "engine/src/playable.rs", "engine/src/fx.rs", "../vendor/rustysynth/src/synthesizer.rs", "chips/src/rack.rs", "chips/src/instrument.rs", "chips/src/core.rs", "chips/src/cores/nes.rs", "chips/src/cores/gb.rs", "chips/src/cores/sid.rs", "chips/src/cores/pokey.rs", "chips/src/cores/sampler.rs", "sf2/src/lib.rs"] {
         let text = std::fs::read_to_string(root.join(file)).unwrap();
         // test modules may lock (they are not the callback)
         let code = text.split("#[cfg(test)]").next().unwrap();

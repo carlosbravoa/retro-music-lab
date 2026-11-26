@@ -1,7 +1,8 @@
 //! The song as a Standard MIDI File, as the MIDI device output plays it:
 //! repeats written out, every track on the channel, program and bank the
 //! device gets ([`crate::playable`]'s routes), `vol=` / `pan=` and the
-//! lanes as CC 7 / CC 10 through the same mapping, section sound swaps as
+//! lanes as CC 7 / CC 10 through the same mapping, `reverb=` / `chorus=`
+//! as CC 91 / CC 93, section sound swaps as
 //! program changes (a percussion sound's notes on channel 10), `slide=` as
 //! pitch bend and `vib=` as CC 1. `score::midi` writes the file.
 
@@ -90,6 +91,8 @@ pub fn plan(song: &Song) -> (Arc<Song>, ExportPlan) {
         }
         let mut ns = std::mem::take(&mut notes[ti]);
         ns.sort_by_key(|n| (n.start, n.key));
+        // the channel's sends are its first track's, as on the device
+        let (reverb, chorus) = if r.shares_channel { (None, None) } else { score::midi::send_ccs(&song, tr) };
         tracks.push(TrackPlan {
             name: tr.name.clone(),
             channel: r.channel & 15,
@@ -97,6 +100,8 @@ pub fn plan(song: &Song) -> (Arc<Song>, ExportPlan) {
             bank: r.bank,
             volume,
             pan,
+            reverb,
+            chorus,
             programs: merged,
             notes: ns,
         });
@@ -139,6 +144,16 @@ mod tests {
     }
 
     const SWAP: &str = "# SCORE v2\ntempo: 120 bpm\nkey: G minor\n\n## INSTRUMENT 0 \"oboe\" sf2=gm program=68\n## INSTRUMENT 1 \"square\" chip=nes voice=pulse gm=80\n## INSTRUMENT 2 \"noise\" chip=nes voice=noise\n## INSTRUMENT 3 \"organ\" sf2=gm bank=8 program=19\n## SECTION A bars=2-2 repeat=2 inst=0:1\n## SECTION B bars=4-4 inst=0:2\n## SECTION C bars=5-5 inst=0:3\n\n## TRACK \"Lead\" channel=0 instrument=0 vol=80 pan=-30\n001:01.00 G4 1 v100\n002:01.00 A4 1 v100\n003:01.00 Bb4 1 v100\n004:01.00 C5 1 v100\n005:01.00 D5 1 v100 slide=+2\n006:01.00 G4 1 v100\n\n## TRACK \"Drums\" channel=9 vol=50\n001:01.00 Kick 1 v100\n## TRACK \"Drums 2\" channel=9 vol=50\n001:02.00 Snare 1 v100\n";
+
+    #[test]
+    fn the_sends_are_cc_91_and_93_on_the_tracks_channels() {
+        let text = "# SCORE v2\ntempo: 120 bpm\n## INSTRUMENT 0 \"sq\" chip=nes voice=pulse\n## TRACK \"Lead\" channel=0 instrument=0 reverb=60 chorus=10\n001:01.00 C4 1 v100\n## TRACK \"Pad\" channel=1 program=89 reverb=30\n001:01.00 C4 1 v100\n";
+        let bytes = export_midi(&score::parse_score(text).unwrap()).unwrap();
+        let lead = msgs(&bytes, 1);
+        assert!(lead.contains(&(0, 0, 0xB0, 91, 76)) && lead.contains(&(0, 0, 0xB0, 93, 13)), "{lead:?}");
+        let pad = msgs(&bytes, 2);
+        assert!(pad.contains(&(0, 1, 0xB0, 91, 38)) && pad.contains(&(0, 1, 0xB0, 93, 0)), "{pad:?}");
+    }
 
     /// The export test of the brief: CC 7, CC 10, the key signature, a
     /// program change at a swapped section's start and end, and a pitch

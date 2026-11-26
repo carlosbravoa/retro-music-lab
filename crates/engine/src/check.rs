@@ -541,6 +541,54 @@ pub fn check(song: &Song) -> Report {
         }
     }
 
+    // ---- reverb, chorus and the master level ---------------------------------
+    let percent = |v: &str| v.trim().trim_end_matches('%').trim().parse::<f32>().ok().filter(|x| x.is_finite());
+    if let Some(v) = score::attr(&song.extra_header, "master") {
+        match percent(v) {
+            Some(x) if (0.0..=200.0).contains(&x) => {}
+            Some(_) => r.push(Level::Warning, format!("master: {v} is out of range (0 to 200 percent); it plays clamped")),
+            None => r.push(Level::Warning, format!("master: {v} is not a percentage (0 to 200); the song plays at 100")),
+        }
+    }
+    if let Some(v) = score::attr(&song.extra_header, "reverb_type") {
+        if score::ReverbType::parse(v).is_none() {
+            r.push(Level::Warning, format!("reverb_type: {v} is not a room (room, hall or plate); hall is used"));
+        }
+    }
+    if let Some(v) = score::attr(&song.extra_header, "reverb_time") {
+        let (lo, hi) = score::REVERB_TIME_RANGE;
+        match v.trim().trim_end_matches('s').trim().parse::<f32>().ok() {
+            Some(x) if (lo..=hi).contains(&x) => {}
+            Some(_) => r.push(Level::Warning, format!("reverb_time: {v} is out of range ({lo} to {hi} seconds); it plays clamped")),
+            None => r.push(Level::Warning, format!("reverb_time: {v} is not a number of seconds; the room's own time is used")),
+        }
+    }
+    let mut nes_send = false;
+    for (ti, tr) in song.tracks.iter().enumerate() {
+        for key in ["reverb", "chorus"] {
+            let Some(v) = score::attr(&tr.attrs, key) else { continue };
+            let bad = match percent(v) {
+                Some(x) if (0.0..=100.0).contains(&x) => None,
+                Some(_) => Some("is out of range (0 to 100); it plays clamped"),
+                None => Some("is not a number (0 to 100); the track sends nothing"),
+            };
+            if let Some(why) = bad {
+                r.push(Level::Warning, format!("track {ti} \"{}\": {key}={v} {why}", tr.name));
+                r.at(Some(ti), None, Vec::new());
+            }
+        }
+        let sends = tr.reverb() > 0.0 || tr.chorus() > 0.0;
+        let chip = song.instrument_for_track(tr).and_then(|i| i.chip());
+        if sends && strict && chip.is_some() {
+            r.push(Level::Info, format!("track {ti} \"{}\": strict: 1 mixes the chips to one mono signal, so the whole chip mix goes to the reverb and chorus at the largest chip track's send", tr.name));
+            r.at(Some(ti), None, Vec::new());
+        }
+        nes_send |= sends && chip.is_some_and(|c| c.eq_ignore_ascii_case("nes"));
+    }
+    if nes_send {
+        r.push(Level::Info, "the NSF export cannot carry reverb or chorus: an NES track's sends are heard in the app, the WAV export and on a MIDI device only".to_string());
+    }
+
     // ---- tracks sharing a MIDI device channel ----------------------------------
     let chans = crate::playable::device_channels(song);
     for (ti, (ch, shares)) in chans.iter().enumerate() {
@@ -682,21 +730,36 @@ mod tests {
         }
     }
 
+    #[test]
+    fn the_sends_and_the_master_level_are_known_and_checked() {
+        let ok = "master: 80\nreverb_type: plate\nreverb_time: 1.5\n## TRACK 0 \"Pad\" channel=0 program=89 reverb=40 chorus=20\n001:01.00 C4 1 v100\n";
+        let t = check(&score::parse_score(ok).unwrap()).to_text();
+        assert!(!t.contains("warning"), "{t}");
+        let bad = "master: 300\nreverb_type: cave\nreverb_time: x\n## TRACK 0 \"Pad\" channel=0 program=89 reverb=140 chorus=lots\n001:01.00 C4 1 v100\n";
+        let r = check(&score::parse_score(bad).unwrap());
+        let t = r.to_text();
+        assert_eq!(r.warnings(), 5, "{t}");
+        assert!(t.contains("master: 300 is out of range") && t.contains("reverb_type: cave") && t.contains("reverb=140 is out of range") && t.contains("chorus=lots is not a number"), "{t}");
+        let nes = "strict: 1\n## INSTRUMENT 0 \"sq\" chip=nes voice=pulse\n## TRACK 0 \"Lead\" channel=0 instrument=0 reverb=30\n001:01.00 C4 1 v100\n";
+        let t = check(&score::parse_score(nes).unwrap()).to_text();
+        assert!(t.contains("NSF export cannot carry reverb") && t.contains("the whole chip mix goes to the reverb"), "{t}");
+    }
+
     /// Finding 3: unknown attributes on TRACK, TEMPO, SECTION and
     /// AUTOMATION lines are warnings naming the line and the key.
     #[test]
     fn unknown_block_attributes_are_warnings() {
-        let text = "tempo: 120 bpm\n## SECTION A bars=1-1 colour=red\n## TEMPO 001:03.00 60 bpm ramp=2\n## TRACK 0 \"Oboe\" channel=0 program=68 reverb=40 vol=90\n001:01.00 G4 1 v100\n## AUTOMATION track=0 param=volume step=1\n001:01.00 100\n";
+        let text = "tempo: 120 bpm\n## SECTION A bars=1-1 colour=red\n## TEMPO 001:03.00 60 bpm ramp=2\n## TRACK 0 \"Oboe\" channel=0 program=68 glow=40 vol=90\n001:01.00 G4 1 v100\n## AUTOMATION track=0 param=volume step=1\n001:01.00 100\n";
         let song = score::parse_score(text).unwrap();
         let t = check(&song).to_text();
-        assert!(t.contains("track 0 \"Oboe\": reverb=40 is not a TRACK attribute"), "{t}");
+        assert!(t.contains("track 0 \"Oboe\": glow=40 is not a TRACK attribute"), "{t}");
         assert!(!t.contains("vol=90"), "{t}");
         assert!(t.contains("TEMPO 001:03.00: ramp=2 is not a TEMPO attribute"), "{t}");
         assert!(t.contains("section \"A\": colour=red"), "{t}");
         assert!(t.contains("automation track=0 param=volume: step=1"), "{t}");
         // and they survive a save
         let out = score::write_score(&song);
-        assert!(out.contains("60 bpm  ramp=2") && out.contains("param=volume  step=1") && out.contains("reverb=40"), "{out}");
+        assert!(out.contains("60 bpm  ramp=2") && out.contains("param=volume  step=1") && out.contains("glow=40"), "{out}");
         // a rest is still an error, saying why
         let e = score::parse_score("## TRACK \"a\" channel=0\n001:01.00 r 1 v100\n").unwrap_err();
         assert!(e.msg.contains("rests are not written"), "{}", e.msg);

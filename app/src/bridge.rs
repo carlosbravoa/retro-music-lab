@@ -47,7 +47,12 @@ pub fn song_info(app: &App) -> Value {
             "program": t.program, "percussion": t.is_percussion(), "notes": t.notes.len(),
             "range": t.pitch_range().map(|(lo, hi)| [score::notes::spell(lo, s.key.as_deref()), score::notes::spell(hi, s.key.as_deref())]),
             "muted": matches!(score::attr(&t.attrs, "mute"), Some("1")),
+            "vol": (t.gain() * 100.0).round(), "pan": (t.pan() * 100.0).round(),
+            "reverb": (t.reverb() * 100.0).round(), "chorus": (t.chorus() * 100.0).round(),
         })).collect::<Vec<_>>(),
+        "master": score::master_percent(s),
+        "reverb_type": score::reverb_type(s).name(),
+        "reverb_time": score::reverb_time(s),
         "instruments": s.instruments.iter().map(|i| json!({"id": i.id, "name": i.name, "params": i.params})).collect::<Vec<_>>(),
         "sections": s.sections.iter().map(|x| json!({"name": x.name, "bars": [x.start_bar, x.end_bar], "repeat": x.repeat})).collect::<Vec<_>>(),
         "tempo_changes": s.tempos.iter().map(|t| json!({"pos": score::write::fmt_pos(s, t.tick), "bpm": t.bpm})).collect::<Vec<_>>(),
@@ -261,6 +266,41 @@ impl App {
                 let parsed = engine::theory::Key::parse(&key).ok_or_else(|| format!("cannot parse key '{key}' (try 'A minor', 'F# major', 'D dorian')"))?;
                 self.doc.edit("agent: set key", |s| s.key = Some(key.clone()));
                 Ok(json!({"key": key, "name": parsed.name()}))
+            }
+            Request::MixSet { track, vol, pan, reverb, chorus, master, reverb_type, reverb_time } => {
+                let ti = match track {
+                    Some(t) => Some(self.track_index(t)?),
+                    None if [vol, pan, reverb, chorus].iter().any(Option::is_some) => return Err("vol, pan, reverb and chorus need a track".into()),
+                    None => None,
+                };
+                let room = match reverb_type.as_deref() {
+                    Some(t) => Some(score::ReverbType::parse(t).ok_or_else(|| format!("unknown reverb_type '{t}' (room, hall or plate)"))?),
+                    None => None,
+                };
+                for (name, v, lo, hi) in [("vol", vol, 0.0, 150.0), ("pan", pan, -100.0, 100.0), ("reverb", reverb, 0.0, 100.0), ("chorus", chorus, 0.0, 100.0), ("master", master, 0.0, 200.0)] {
+                    if let Some(v) = v.filter(|v| !(lo..=hi).contains(v)) {
+                        return Err(format!("{name} {v} is out of range ({lo} to {hi})"));
+                    }
+                }
+                self.doc.edit("agent: mix", |s| {
+                    if let Some(i) = ti {
+                        for (key, v) in [("vol", vol), ("pan", pan), ("reverb", reverb), ("chorus", chorus)] {
+                            if let Some(v) = v {
+                                s.tracks[i].set_mix(key, v);
+                            }
+                        }
+                    }
+                    if let Some(m) = master {
+                        score::set_master(s, m);
+                    }
+                    if let Some(t) = room {
+                        score::set_reverb_type(s, t);
+                    }
+                    if let Some(t) = reverb_time {
+                        score::set_reverb_time(s, (t > 0.0).then_some(t));
+                    }
+                });
+                Ok(song_info(self))
             }
             Request::TransportPlay { bars } => {
                 if let Some(b) = bars {

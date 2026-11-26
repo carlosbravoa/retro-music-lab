@@ -80,6 +80,9 @@ pub struct Settings {
     /// deprecated OpenSL ES path (Setup tab > Output; applies at the next
     /// start). AAudio falls back to OpenSL ES by itself when it cannot open.
     pub audio_opensles: bool,
+    /// File > Export > Normalise audio exports (`normalize_exports=1`, the
+    /// default): a WAV export peaks at -1 dBFS.
+    pub normalize_exports: bool,
 }
 
 /// `output=` in the settings file.
@@ -107,7 +110,7 @@ fn path() -> Option<PathBuf> {
 impl Settings {
     /// Settings before the file is read.
     pub fn defaults() -> Settings {
-        Settings { quant_div: 4, snap_time: true, velocity: 100, show_keys: true, show_scope: true, big_keys: crate::platform::touch_first(), key_rows: true, hints: true, midi_ch10_drums: true, show_pads: crate::platform::touch_first(), dock_open: true, show_ghosts: true, show_wheels: crate::platform::touch_first(), bend_range: 2, ..Default::default() }
+        Settings { quant_div: 4, snap_time: true, velocity: 100, show_keys: true, show_scope: true, big_keys: crate::platform::touch_first(), key_rows: true, hints: true, midi_ch10_drums: true, show_pads: crate::platform::touch_first(), dock_open: true, show_ghosts: true, show_wheels: crate::platform::touch_first(), bend_range: 2, normalize_exports: true, ..Default::default() }
     }
 
     pub fn load() -> Settings {
@@ -225,6 +228,9 @@ impl Settings {
         if let Some(v) = get("audio_backend") {
             s.audio_opensles = v == "opensles";
         }
+        if let Some(v) = get("normalize_exports") {
+            s.normalize_exports = v == "1";
+        }
         if let Some(v) = get("tutorials") {
             s.tutorials_done = v.split('|').filter(|x| !x.is_empty()).map(str::to_string).collect();
         }
@@ -247,7 +253,7 @@ impl Settings {
     /// The settings file's text.
     pub fn to_text(&self) -> String {
         format!(
-            "output={}\nmidi_port={}\ndevice_delay={}\nmidi_in_port={}\nmidi_ch10_drums={}\nquant_div={}\nquant_triplet={}\nmetronome={}\nsnap_time={}\nsnap_key={}\nvelocity={}\noctave={}\nsoundfont={}\nlast_file={}\nui_scale={}\nrecent={}\nshow_keys={}\nshow_scope={}\nbig_keys={}\nkey_rows={}\nhints={}\nshow_pads={}\npads={}\npads_track={}\nshow_channels={}\nroll_row_h={}\nvolume_lane={}\npan_lane={}\nshow_check={}\ndock_tab={}\ndock_open={}\nshow_ghosts={}\nshow_wheels={}\nbend_range={}\naudio_backend={}\ntutorials={}\n",
+            "output={}\nmidi_port={}\ndevice_delay={}\nmidi_in_port={}\nmidi_ch10_drums={}\nquant_div={}\nquant_triplet={}\nmetronome={}\nsnap_time={}\nsnap_key={}\nvelocity={}\noctave={}\nsoundfont={}\nlast_file={}\nui_scale={}\nrecent={}\nshow_keys={}\nshow_scope={}\nbig_keys={}\nkey_rows={}\nhints={}\nshow_pads={}\npads={}\npads_track={}\nshow_channels={}\nroll_row_h={}\nvolume_lane={}\npan_lane={}\nshow_check={}\ndock_tab={}\ndock_open={}\nshow_ghosts={}\nshow_wheels={}\nbend_range={}\naudio_backend={}\nnormalize_exports={}\ntutorials={}\n",
             output_id(self.output),
             self.midi_port,
             self.device_delay.map(|ms| ms.to_string()).unwrap_or_else(|| "auto".to_string()),
@@ -283,6 +289,7 @@ impl Settings {
             self.show_wheels as u8,
             self.bend_range,
             if self.audio_opensles { "opensles" } else { "aaudio" },
+            self.normalize_exports as u8,
             self.tutorials_done.join("|")
         )
     }

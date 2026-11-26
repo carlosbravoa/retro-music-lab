@@ -69,3 +69,20 @@ fn program_names_and_kept_keys() {
     assert!(out.contains("program=68") && !out.contains("program=Oboe"), "{out}");
     assert!(out.contains("90 bpm  ramp=2") && out.contains("param=volume  step=1"), "{out}");
 }
+
+/// Wave P: the sends and the song's room and level are read from the file,
+/// kept byte for byte, and go out as CC 91 / CC 93.
+#[test]
+fn sends_room_and_master_round_trip() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/scores/reverb-chorus-master.score");
+    let text = std::fs::read_to_string(&path).unwrap();
+    let song = parse_score(&text).unwrap();
+    assert_eq!(write_score(&song), text);
+    assert_eq!((master_percent(&song), reverb_type(&song), reverb_time(&song)), (75.0, ReverbType::Plate, 1.2));
+    assert_eq!((song.tracks[0].reverb(), song.tracks[0].chorus()), (0.6, 0.35));
+    assert_eq!((song.tracks[2].reverb(), song.tracks[2].chorus()), (0.0, 0.0));
+    let back = midi::import_midi(&midi::export_midi(&song).unwrap()).unwrap();
+    assert_eq!(attr(&back.tracks[0].attrs, "reverb"), Some("60"));
+    assert_eq!(attr(&back.tracks[0].attrs, "chorus"), Some("35"));
+    assert_eq!(attr(&back.tracks[2].attrs, "reverb"), None);
+}

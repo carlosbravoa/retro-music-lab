@@ -2314,10 +2314,14 @@ struct Cli {
     picker: Option<String>,
     /// `--tab NAME`: the right panel's tab at start (sound|assist|song|setup).
     tab: Option<String>,
+    /// `--normalize`: scale a `--render` so its peak is -1 dBFS.
+    normalize: bool,
+    /// `--mixer`: open the dock on the Mixer tab (screenshots).
+    mixer: bool,
 }
 
 fn parse_cli() -> Result<Cli> {
-    let mut cli = Cli { path: None, render: None, nsf: None, seconds: None, screenshot: None, frames: 30, frames_set: false, play: false, demo: None, grid: false, pads: false, no_mcp: false, midi_out: None, midi_in: None, scale: None, size: (1280, 760), check: false, save: None, export_midi: None, tutorial: None, picker: None, tab: None };
+    let mut cli = Cli { path: None, render: None, nsf: None, seconds: None, screenshot: None, frames: 30, frames_set: false, play: false, demo: None, grid: false, pads: false, no_mcp: false, midi_out: None, midi_in: None, scale: None, size: (1280, 760), check: false, save: None, export_midi: None, tutorial: None, picker: None, tab: None, normalize: false, mixer: false };
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -2330,6 +2334,8 @@ fn parse_cli() -> Result<Cli> {
                 cli.frames_set = true;
             }
             "--play" => cli.play = true,
+            "--normalize" | "--normalise" => cli.normalize = true,
+            "--mixer" => cli.mixer = true,
             "--check" => cli.check = true,
             "--tutorial" => cli.tutorial = Some(args.next().context("--tutorial needs an id: first-beat|melody|accompany|sound|arrange")?),
             "--tab" => cli.tab = Some(args.next().context("--tab needs a tab: sound|assist|song|setup")?),
@@ -2352,7 +2358,7 @@ fn parse_cli() -> Result<Cli> {
             "--midi-in" => cli.midi_in = Some(args.next().context("--midi-in needs a port name substring or all")?),
             "--demo" => cli.demo = Some(args.next().context("--demo needs a chip: nes|gameboy|c64|atari|gm")?),
             "-h" | "--help" => {
-                println!("retromusiclab [song.score|song.mid] [--demo nes|gameboy|c64|atari|gm] [--play] [--check] [--save out.score|out.mid] [--export-midi out.mid] [--render out.wav [--seconds N]] [--nsf out.nsf] [--grid] [--pads] [--tutorial id] [--picker song|gm|chips|samples|presets] [--tab sound|assist|song|setup] [--no-mcp] [--midi-out name (every track to that MIDI device, this run only)] [--midi-in name|all] [--scale N] [--size WxH (UI points)] [--screenshot out.ppm [--frames N]]");
+                println!("retromusiclab [song.score|song.mid] [--demo nes|gameboy|c64|atari|gm] [--play] [--check] [--save out.score|out.mid] [--export-midi out.mid] [--render out.wav [--seconds N] [--normalize]] [--nsf out.nsf] [--grid] [--pads] [--mixer] [--tutorial id] [--picker song|gm|chips|samples|presets] [--tab sound|assist|song|setup] [--no-mcp] [--midi-out name (every track to that MIDI device, this run only)] [--midi-in name|all] [--scale N] [--size WxH (UI points)] [--screenshot out.ppm [--frames N]]");
                 std::process::exit(0);
             }
             other if !other.starts_with('-') => cli.path = Some(PathBuf::from(other)),
@@ -2427,7 +2433,13 @@ pub fn run() -> Result<()> {
             (None, Some(path)) => score::load_path(path)?,
             (None, None) => anyhow::bail!("--render needs a song file or --demo"),
         };
-        let buf = render::render_song(&song, cli.seconds, if cli.demo.is_some() { None } else { cli.path.as_deref() })?;
+        let mut buf = render::render_song(&song, cli.seconds, if cli.demo.is_some() { None } else { cli.path.as_deref() })?;
+        if cli.normalize {
+            match render::normalize(&mut buf) {
+                Some(db) => println!("normalised by {}", render::db_text(db)),
+                None => println!("silent: not normalised"),
+            }
+        }
         let (peak, rms) = render::stats(&buf);
         render::write_wav(out, &buf, render::SAMPLE_RATE)?;
         println!("rendered {:.1} s to {} (peak {:.3}, rms {:.4})", buf.len() as f64 / 2.0 / render::SAMPLE_RATE as f64, out.display(), peak, rms);

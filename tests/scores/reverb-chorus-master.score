@@ -1,0 +1,27 @@
+# SCORE v2
+title: Sends and master
+tempo: 120 bpm
+time_signature: 4/4
+grid: 1/16 note (4 units per beat)
+key: C major
+preset: gm
+length_bars: 1
+tracks: 3
+master: 75
+reverb_type: plate
+reverb_time: 1.2
+
+# Columns:  bar:beat  note  dur(beats)  velocity  [effect=value ...]
+# Positions are 1-based. Percussion tracks (channel=9) use GM drum names.
+
+## INSTRUMENT 0  "sq"  chip=nes  voice=pulse
+
+## TRACK 0  "Pad"  channel=0  program=89  notes=1  reverb=60  chorus=35
+001:01.00  C4          4.00  v80
+
+## TRACK 1  "Lead"  channel=1  program=80  instrument=0  notes=1  pan=-30  reverb=15
+001:01.00  E5          1.00  v100
+
+## TRACK 2  "Dry"  channel=2  program=33  notes=1
+001:01.00  C2          1.00  v100
+

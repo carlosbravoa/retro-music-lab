@@ -271,7 +271,12 @@ returns to the centre at the note-off) and `duty=` as CC 70.
 
 `## TRACK` lines accept `mute=1`, `solo=1`, `vol=0..150` (percent), `pan=-100..100`
 (every track; a panned chip track gets chip units of its own, except with
-`strict: 1`, where chip tracks stay centred on the speakers). `channel=9` or the word `Percussion` marks a drum track.
+`strict: 1`, where chip tracks stay centred on the speakers), and the sends
+`reverb=0..100` and `chorus=0..100` to the song's one reverb and chorus (every
+kind of sound: chip, sample and General MIDI tracks; a chip track with a send
+also gets chip units of its own; with `strict: 1` the whole chip mix is sent at
+the largest chip track's send; an NSF export leaves them out). `channel=9` or
+the word `Percussion` marks a drum track.
 
 ## Assist vocabulary (MCP tools and the app's Assist tab)
 

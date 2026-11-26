@@ -298,7 +298,7 @@ impl App {
             return;
         }
         self.set_status(format!("Rendering {} …", p.display()));
-        self.wav_job = Some(crate::render::WavJob::start(self.doc.song().clone(), p, self.doc.path.clone()));
+        self.wav_job = Some(crate::render::WavJob::start(self.doc.song().clone(), p, self.doc.path.clone(), self.settings.normalize_exports));
     }
 
     /// Called every frame: progress of a running WAV export, then its result.
@@ -318,9 +318,10 @@ impl App {
                 let path = job.path.clone();
                 self.wav_job = None;
                 match res {
-                    Ok((secs, peak)) => {
+                    Ok(crate::render::WavDone { seconds: secs, peak, gain_db }) => {
                         let clip = if peak >= 0.999 { " (clipping)" } else { "" };
-                        self.set_status(format!("Exported {} ({secs:.1} s, peak {peak:.2}{clip})", path.display()));
+                        let norm = gain_db.map(|g| format!(", normalised {}", crate::render::db_text(g))).unwrap_or_default();
+                        self.set_status(format!("Exported {} ({secs:.1} s, peak {peak:.2}{clip}{norm})", path.display()));
                         self.tut.exported = true;
                     }
                     Err(e) => self.set_status(format!("WAV export failed: {e}")),
@@ -486,6 +487,12 @@ impl App {
                             ui.close();
                             self.export_wav_dialog();
                         }
+                        let mut norm = self.settings.normalize_exports;
+                        if ui.checkbox(&mut norm, "Normalise audio exports").on_hover_text("Scale a WAV export so its loudest moment is at -1 dBFS (the status line says by how much); off: the mix as it plays").changed() {
+                            self.settings.normalize_exports = norm;
+                            self.save_settings();
+                        }
+                        ui.separator();
                         if ui.add_enabled(self.nsf_job.is_none(), egui::Button::new("NSF (NES music)…")).on_hover_text("The NES tracks as an NSF file for NES players and real hardware (General MIDI and other chips are left out; the status bar says what)").clicked() {
                             ui.close();
                             self.export_nsf_dialog();

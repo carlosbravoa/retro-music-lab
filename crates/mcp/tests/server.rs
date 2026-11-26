@@ -13,7 +13,7 @@ use rmcp::{
     ServiceExt,
 };
 
-const TOOL_NAMES: [&str; 37] = [
+const TOOL_NAMES: [&str; 38] = [
     "assist_drums", "assist_fill", "assist_accompany", "assist_timing", "assist_harmony", "assist_snap_strong_beats",
     "arrange_vary", "arrange_counter_line", "arrange_duplicate_bars", "arrange_insert_bars", "arrange_delete_bars",
     "song_info",
@@ -31,6 +31,7 @@ const TOOL_NAMES: [&str; 37] = [
     "sections_set",
     "set_tempo",
     "set_key",
+    "mix_set",
     "transport_play",
     "transport_stop",
     "transport_locate",
@@ -96,7 +97,7 @@ async fn tools_and_resources_over_streamable_http() -> anyhow::Result<()> {
         "instructions: {instructions}"
     );
 
-    // tools/list: all 37 names, each with a description and an object schema.
+    // tools/list: all 38 names, each with a description and an object schema.
     let tools = client.list_all_tools().await?;
     let names: Vec<&str> = tools.iter().map(|t| t.name.as_ref()).collect();
     for expected in TOOL_NAMES {

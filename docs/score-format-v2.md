@@ -52,6 +52,9 @@ tracks: 2
 | `swing` | percent: a note starting exactly on the second grid unit of each pair (the off-beat sixteenth at `grid: 4`, the off-beat eighth at `grid: 2`) plays late by that percent of half a unit; 0–60 is the useful range. Recording takes it out again before quantizing |
 | `preset` | default chip for new tracks: `gm`, `nes`, `c64`, `atari`, `gameboy` |
 | `strict` | `1` for hardware accuracy: one real chip per type (voices are stolen instead of adding a chip) and drums cut each other on the shared channel; the checker treats overflow as an error. Off by default. |
+| `master` | the song's level in percent, `0`–`200` (default `100`), applied to the whole mix before the master limiter (see "Reverb, chorus and the master level"). A WAV export can also be normalised |
+| `reverb_type` | the song's one reverb room: `room`, `hall` (default) or `plate` |
+| `reverb_time` | the reverb's decay in seconds (to fall 60 dB), `0.2`–`10`; default the room's own: room 0.8, hall 2.2, plate 1.6 |
 | `length_bars`, `tracks` | informational, recomputed on write |
 
 ## Blocks
@@ -95,13 +98,14 @@ tracks: 2
   punctuation do not matter; the full list is in the skill's `chips.md`). A
   saved file writes the number. Other keys: `vol=` (percent, 0..150; a MIDI
   device and a MIDI export get it as CC 7, `vol=100` = 100), `pan=` (−100..100,
-  CC 10), `mute=1`, `solo=1` and the echo keys below. `notes=` and `idx` are
-  informational.
+  CC 10), `reverb=` and `chorus=` (send levels 0..100, CC 91 / CC 93; see
+  "Reverb, chorus and the master level"), `mute=1`, `solo=1` and the echo keys
+  below. `notes=` and `idx` are informational.
 
 The keys each block understands are listed in one place,
 `score::known_keys` (`crates/score/src/model.rs`); `--check` warns about any
 other key on a TRACK, SECTION, TEMPO or AUTOMATION line, naming the line and
-the key (`track 0 "Oboe": reverb=40 is not a TRACK attribute`), and the
+the key (`track 0 "Oboe": glow=40 is not a TRACK attribute`), and the
 file keeps it.
 
 ## Playback settings (non-destructive)
@@ -170,6 +174,36 @@ the checker apply them the same way.
   ## AUTOMATION track=2 param=pan
   001:01.00  -100
   003:01.00  100
+  ```
+
+- **Reverb, chorus and the master level** — the song has one reverb and
+  one chorus that every track shares, so a chip lead and a SoundFont pad
+  sit in the same room. TRACK keys `reverb=<0..100>` and `chorus=<0..100>`
+  are how much of the track goes to each (a send after the track's volume
+  and pan; absent means 0: a track without them sends nothing, and a song
+  where no track sends renders exactly as it did before the keys existed).
+  The header picks the room (`reverb_type: room|hall|plate`, default
+  `hall`) and its decay (`reverb_time: <seconds>`). `reverb=20` is a little
+  room, `40` a clear space, `70` and up a wash. A chip or sample track with
+  a send plays on chip units of its own (as a panned one does); with
+  `strict: 1` the chips are one mono mix, so the whole chip mix is sent at
+  the largest chip track's send, and the checker says so. The tail rings
+  on after Stop and after the last note of a WAV export (the export adds up
+  to 6 s, until the tail falls under −80 dBFS). A MIDI device and a MIDI
+  export get the sends as CC 91 and CC 93 at the start (0 on tracks without,
+  once any track sends; a song without sends writes none), and a MIDI file's
+  CC 91 / CC 93 before a channel's first note come back as `reverb=` and
+  `chorus=`. An NSF cannot carry them (the export and the checker say so).
+  `master: <percent>` in the header (0–200, default 100) scales the whole
+  mix before the master limiter, which holds peaks under full scale and
+  leaves anything below it untouched.
+
+  ```
+  master: 130
+  reverb_type: hall
+  reverb_time: 2.5
+  ## TRACK 0  "Pad"   channel=0  program=89  reverb=45  chorus=30
+  ## TRACK 1  "Lead"  channel=1  program=80  instrument=0  reverb=20
   ```
 
 ## Samples

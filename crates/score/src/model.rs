@@ -28,7 +28,10 @@ pub fn set_attr(attrs: &mut Attrs, key: &str, value: impl Into<String>) {
 /// key adds it here.
 pub mod known_keys {
     /// TRACK line (`channel`, `program`, `instrument` and `notes` are read by the parser).
-    pub const TRACK: &[&str] = &["channel", "program", "instrument", "notes", "vol", "pan", "mute", "solo", "echo", "echo_vol", "echo_n"];
+    pub const TRACK: &[&str] = &["channel", "program", "instrument", "notes", "vol", "pan", "mute", "solo", "echo", "echo_vol", "echo_n", "reverb", "chorus"];
+    /// Header keys kept in `Song::extra_header` that the engine reads (the
+    /// parser reads title, tempo, key and the rest itself).
+    pub const HEADER: &[&str] = &["strict", "master", "reverb_type", "reverb_time"];
     /// SECTION line.
     pub const SECTION: &[&str] = &["bars", "repeat", "inst", "transpose"];
     /// TEMPO line (none besides the position and bpm).
@@ -301,6 +304,31 @@ impl Track {
     pub fn pan(&self) -> f32 {
         attr(&self.attrs, "pan").and_then(|v| v.parse::<f32>().ok()).map(|v| (v / 100.0).clamp(-1.0, 1.0)).unwrap_or(0.0)
     }
+    /// Reverb send 0..1 from `reverb=0..100` (0 without: a track sends nothing).
+    pub fn reverb(&self) -> f32 {
+        send_level(attr(&self.attrs, "reverb"))
+    }
+    /// Chorus send 0..1 from `chorus=0..100` (0 without).
+    pub fn chorus(&self) -> f32 {
+        send_level(attr(&self.attrs, "chorus"))
+    }
+    /// Set one of the mixer's keys (`vol`, `pan`, `reverb`, `chorus`) to
+    /// `value`, rounded to a whole number and clamped to the key's range;
+    /// at its default (vol 100, the others 0) the key is removed, so an
+    /// untouched track's line stays as it was.
+    pub fn set_mix(&mut self, key: &str, value: f32) {
+        let (lo, hi, default) = match key {
+            "vol" => (0.0, 150.0, 100.0),
+            "pan" => (-100.0, 100.0, 0.0),
+            _ => (0.0, 100.0, 0.0),
+        };
+        let v = value.clamp(lo, hi).round();
+        if v == default {
+            self.attrs.retain(|(k, _)| k != key);
+        } else {
+            set_attr(&mut self.attrs, key, format!("{v:.0}"));
+        }
+    }
     pub fn is_percussion(&self) -> bool {
         self.channel == 9
     }
@@ -315,6 +343,11 @@ impl Track {
         let hi = self.notes.iter().map(|n| n.pitch).max()?;
         Some((lo, hi))
     }
+}
+
+/// A send level 0..1 from a `0..100` value (0 when absent or unreadable).
+fn send_level(v: Option<&str>) -> f32 {
+    v.and_then(|v| v.trim().parse::<f32>().ok()).filter(|v| v.is_finite()).map(|v| (v / 100.0).clamp(0.0, 1.0)).unwrap_or(0.0)
 }
 
 #[derive(Debug, Clone, PartialEq)]

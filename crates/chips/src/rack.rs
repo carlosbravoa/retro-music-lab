@@ -82,6 +82,17 @@ pub struct Rack {
     pans: Vec<Option<f32>>,
     /// Scratch for one owned unit's chunk before it is panned into `mix`.
     scratch: Vec<f32>,
+    /// Reverb and chorus send per track (index = track, up to
+    /// [`LIVE_TRACKS`]), 0..1. A track with a send gets units of its own
+    /// (as a panned one does) so its signal can be sent; with `accurate`
+    /// the whole chip mix is sent by the largest send instead.
+    sends: Vec<[f32; 2]>,
+    /// The largest send of any track (the `accurate` mix's send).
+    max_send: [f32; 2],
+    /// Scratch send buses for one 60 Hz frame: reverb and chorus, stereo
+    /// interleaved, before the DC blockers and the limiter's gain.
+    send_mix: [Vec<f32>; 2],
+    send_dc: [[(f32, f32); 2]; 2],
 }
 
 /// Tracks the rack keeps live controller state for; notes of later tracks
@@ -173,7 +184,7 @@ impl Rack {
     pub fn new(sample_rate: u32) -> Self {
         let pool: Vec<Unit> = POOL_CHIPS.iter().flat_map(|c| (0..MAX_UNITS).filter_map(move |_| Unit::new(c, sample_rate))).collect();
         let spf = (sample_rate as f64 / FRAME_HZ as f64).ceil() as usize + 1;
-        Rack { sample_rate, units: Vec::with_capacity(pool.len()), pool, defs: Arc::new(HashMap::new()), max_units: 16, accurate: false, frame_acc: 0.0, age: 0, silent: VoiceState::default(), mix: vec![0.0; spf * 2], dc: [(0.0, 0.0); 2], limit: true, env: 0.0, env_release: (-1.0 / (LIMIT_RELEASE_S * sample_rate.max(1) as f32)).exp(), live: vec![LiveCtl::default(); LIVE_TRACKS], bend_range: 2.0, pans: vec![None; LIVE_TRACKS], scratch: vec![0.0; spf * 2] }
+        Rack { sample_rate, units: Vec::with_capacity(pool.len()), pool, defs: Arc::new(HashMap::new()), max_units: 16, accurate: false, frame_acc: 0.0, age: 0, silent: VoiceState::default(), mix: vec![0.0; spf * 2], dc: [(0.0, 0.0); 2], limit: true, env: 0.0, env_release: (-1.0 / (LIMIT_RELEASE_S * sample_rate.max(1) as f32)).exp(), live: vec![LiveCtl::default(); LIVE_TRACKS], bend_range: 2.0, pans: vec![None; LIVE_TRACKS], scratch: vec![0.0; spf * 2], sends: vec![[0.0; 2]; LIVE_TRACKS], max_send: [0.0; 2], send_mix: [vec![0.0; spf * 2], vec![0.0; spf * 2]], send_dc: [[(0.0, 0.0); 2]; 2] }
     }
 
     /// Replace the instrument set. Units stay (and keep sounding notes).
@@ -408,9 +419,43 @@ impl Rack {
         self.pans.fill(None);
     }
 
-    /// The unit owner a note of `track` needs: the track when it is panned.
+    /// The reverb and chorus send of `track`, 0..1 each ([0, 0]: none, the
+    /// default). A track with a send plays on units of its own.
+    pub fn set_track_sends(&mut self, track: u16, sends: [f32; 2]) {
+        if let Some(s) = self.sends.get_mut(track as usize) {
+            *s = sends.map(|v| if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.0 });
+        }
+        self.max_send = self.sends.iter().fold([0.0f32; 2], |m, s| [m[0].max(s[0]), m[1].max(s[1])]);
+    }
+
+    /// The sends [`Rack::set_track_sends`] gave `track`.
+    pub fn track_sends(&self, track: u16) -> [f32; 2] {
+        self.sends.get(track as usize).copied().unwrap_or([0.0; 2])
+    }
+
+    /// No track sends (a song swap).
+    pub fn clear_track_sends(&mut self) {
+        self.sends.fill([0.0; 2]);
+        self.max_send = [0.0; 2];
+    }
+
+    /// The unit owner a note of `track` needs: the track when it is
+    /// panned or sends to the reverb or chorus.
     fn owner_for(&self, track: u16) -> Option<u16> {
-        (!self.accurate && self.track_pan(track).is_some()).then_some(track)
+        let sends = self.track_sends(track);
+        (!self.accurate && (self.track_pan(track).is_some() || sends[0] > 0.0 || sends[1] > 0.0)).then_some(track)
+    }
+
+    /// Each sounding chip note's level as `f(track, level)`: its channel's
+    /// volume (0..1) times the chip's output at full volume, an estimate of
+    /// what the track adds to the mix (the meters). Allocation-free.
+    pub fn for_each_note_level(&self, mut f: impl FnMut(u16, f32)) {
+        for u in &self.units {
+            let amp = chip_level(u.chip) * u.gain[0].max(u.gain[1]);
+            for n in u.slots.iter().flatten() {
+                f(n.track, n.state.volume.clamp(0.0, 1.0) * amp);
+            }
+        }
     }
 
     /// Target left/right gains of a unit owned by `owner`.
@@ -610,6 +655,17 @@ impl Rack {
     }
 
     pub fn render_add(&mut self, out: &mut [f32]) {
+        self.render(out, None);
+    }
+
+    /// [`Rack::render_add`], also adding the tracks' reverb and chorus
+    /// sends into the interleaved stereo buses `reverb` and `chorus` (the
+    /// length of `out`). The dry mix is the one `render_add` gives.
+    pub fn render_add_sends(&mut self, out: &mut [f32], reverb: &mut [f32], chorus: &mut [f32]) {
+        self.render(out, Some((reverb, chorus)));
+    }
+
+    fn render(&mut self, out: &mut [f32], mut sends: Option<(&mut [f32], &mut [f32])>) {
         if self.units.is_empty() {
             return;
         }
@@ -636,6 +692,13 @@ impl Rack {
             let mix = &mut self.mix[..n * 2];
             mix.fill(0.0);
             let scratch = &mut self.scratch[..n * 2];
+            let wants_sends = sends.is_some();
+            let send_mix = &mut self.send_mix;
+            if wants_sends {
+                for b in send_mix.iter_mut() {
+                    b[..n * 2].fill(0.0);
+                }
+            }
             for u in &mut self.units {
                 if u.idle_ticks > IDLE_TICKS {
                     continue;
@@ -656,6 +719,21 @@ impl Rack {
                     m[0] += s[0] * (from[0] + (to[0] - from[0]) * t);
                     m[1] += s[1] * (from[1] + (to[1] - from[1]) * t);
                 }
+                // the track's sends, after its pan (post-fader: the
+                // volume is in the notes' velocities)
+                let send = u.owner.and_then(|t| self.sends.get(t as usize)).copied().unwrap_or([0.0; 2]);
+                if wants_sends && !self.accurate {
+                    for (bus, level) in send_mix.iter_mut().zip(send) {
+                        if level <= 0.0 {
+                            continue;
+                        }
+                        for (i, (b, s)) in bus[..n * 2].chunks_exact_mut(2).zip(scratch.chunks_exact(2)).enumerate() {
+                            let t = (i + 1) as f32 * step;
+                            b[0] += s[0] * (from[0] + (to[0] - from[0]) * t) * level;
+                            b[1] += s[1] * (from[1] + (to[1] - from[1]) * t) * level;
+                        }
+                    }
+                }
                 u.gain = to;
             }
             for (i, f) in mix.chunks_exact(2).enumerate() {
@@ -665,6 +743,7 @@ impl Rack {
                     y[ch] = f[ch] - px + 0.9995 * py;
                     self.dc[ch] = (f[ch], y[ch]);
                 }
+                let mut g = 1.0;
                 if self.limit {
                     // instant attack (the gain is right for this very sample, so
                     // nothing passes 1.0), exponential release; below full scale
@@ -672,13 +751,25 @@ impl Rack {
                     let peak = y[0].abs().max(y[1].abs());
                     self.env = if peak > self.env { peak } else { self.env * self.env_release };
                     if self.env > 1.0 {
-                        let g = 1.0 / self.env;
+                        g = 1.0 / self.env;
                         y[0] *= g;
                         y[1] *= g;
                     }
                 }
                 out[(done + i) * 2] += y[0];
                 out[(done + i) * 2 + 1] += y[1];
+                if let Some((rev, cho)) = sends.as_mut() {
+                    for (k, bus) in [&mut **rev, &mut **cho].into_iter().enumerate() {
+                        for ch in 0..2 {
+                            // strict: the one mono chip mix, by the largest send
+                            let x = if self.accurate { y[ch] * self.max_send[k] } else { self.send_mix[k][i * 2 + ch] * g };
+                            let (px, py) = self.send_dc[k][ch];
+                            let v = x - px + 0.9995 * py;
+                            self.send_dc[k][ch] = (x, if v.abs() < 1e-20 { 0.0 } else { v });
+                            bus[(done + i) * 2 + ch] += if self.accurate { x } else { v };
+                        }
+                    }
+                }
             }
             done += n;
             self.frame_acc -= n as f64;
@@ -705,6 +796,19 @@ pub fn pan_gains(p: f32) -> [f32; 2] {
     }
     let a = (p.clamp(-1.0, 1.0) + 1.0) * std::f32::consts::FRAC_PI_4;
     [a.cos() * std::f32::consts::SQRT_2, a.sin() * std::f32::consts::SQRT_2]
+}
+
+/// A chip channel's output peak at full volume, roughly (the mix before
+/// the engine's output gain), for the level estimate of
+/// [`Rack::for_each_note_level`]. Measured with one note per chip.
+pub fn chip_level(chip: &str) -> f32 {
+    match chip {
+        "nes" => 0.2,
+        "gameboy" => 0.26,
+        "c64" => 0.17,
+        "atari" => 0.26,
+        _ => 0.5,
+    }
 }
 
 /// The instrument map for [`Rack::set_defs`], built on the main thread.
@@ -767,6 +871,27 @@ mod tests {
         let mut small = vec![0f32; 2 * 64];
         r.render_add(&mut small);
         assert!(small.iter().any(|x| x.abs() > 0.001), "woken unit rendered silence");
+    }
+
+    #[test]
+    fn a_track_with_a_send_gets_units_of_its_own_and_only_it_reaches_the_bus() {
+        let mut r = Rack::new(48000);
+        r.configure(vec![def(0, &[("chip", "nes"), ("voice", "pulse")])]);
+        r.set_track_sends(1, [0.5, 0.0]);
+        r.note_on_track(0, 0, 60, 100, &[]);
+        r.note_on_track(1, 0, 64, 100, &[]);
+        assert_eq!(r.unit_count("nes"), 2, "the sending track plays on a unit of its own");
+        let (mut out, mut rev, mut cho) = (vec![0f32; 1600], vec![0f32; 1600], vec![0f32; 1600]);
+        r.render_add_sends(&mut out, &mut rev, &mut cho);
+        assert!(rev.iter().any(|x| x.abs() > 1e-3), "the reverb bus gets track 1");
+        assert!(cho.iter().all(|x| *x == 0.0), "no chorus send");
+        // without sends on the bus path: nothing reaches it
+        let mut r = Rack::new(48000);
+        r.configure(vec![def(0, &[("chip", "nes"), ("voice", "pulse")])]);
+        r.note_on_track(0, 0, 60, 100, &[]);
+        rev.fill(0.0);
+        r.render_add_sends(&mut out, &mut rev, &mut cho);
+        assert!(rev.iter().all(|x| x.abs() < 1e-6));
     }
 
     #[test]

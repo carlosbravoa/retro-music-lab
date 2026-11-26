@@ -47,13 +47,13 @@ pub fn export(song: &Song, score: Option<&Path>) -> Result<NsfExport, String> {
     let p = doc.playable();
     let mut warnings = Vec::new();
 
-    let (mut gm, mut other) = (0, 0);
+    let (mut gm, mut other, mut sends) = (0, 0, 0);
     for (ti, r) in p.routes.iter().enumerate() {
         if r.muted || p.song.tracks[ti].notes.is_empty() {
             continue;
         }
         match r.kind {
-            RouteKind::Inst(id) if p.defs.iter().any(|d| d.id == id && d.chip == "nes") => {}
+            RouteKind::Inst(id) if p.defs.iter().any(|d| d.id == id && d.chip == "nes") => sends += usize::from(r.sends != [0.0; 2]),
             RouteKind::Inst(_) | RouteKind::Chip(_) => other += 1,
             RouteKind::Gm | RouteKind::Midi => gm += 1,
         }
@@ -63,6 +63,9 @@ pub fn export(song: &Song, score: Option<&Path>) -> Result<NsfExport, String> {
     }
     if other > 0 {
         warnings.push(format!("{other} track{} on other chips left out", if other == 1 { "" } else { "s" }));
+    }
+    if sends > 0 {
+        warnings.push(format!("reverb and chorus left out ({sends} NES track{} send{}; an NSF has no effects)", if sends == 1 { "" } else { "s" }, if sends == 1 { "s" } else { "" }));
     }
 
     // the length: whole bars, so the loop comes round on the beat
@@ -265,5 +268,13 @@ mod tests {
         song.tracks.push(t);
         let e = export(&song, None).unwrap();
         assert_eq!(e.warnings, vec!["1 General MIDI track left out".to_string()]);
+    }
+
+    #[test]
+    fn a_nes_track_with_a_send_is_told_the_nsf_has_no_reverb() {
+        let mut song = song_with(&[(0, 60)]);
+        score::set_attr(&mut song.tracks[0].attrs, "reverb", "40");
+        let e = export(&song, None).unwrap();
+        assert!(e.warnings.iter().any(|w| w.starts_with("reverb and chorus left out (1 NES track sends")), "{:?}", e.warnings);
     }
 }

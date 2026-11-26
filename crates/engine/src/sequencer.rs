@@ -106,7 +106,6 @@ impl Control {
 }
 
 /// Lock-free status the UI polls every frame.
-#[derive(Default)]
 pub struct Status {
     pub position: AtomicU64,
     pub playing: AtomicBool,
@@ -131,6 +130,31 @@ pub struct Status {
     /// Every chip channel and what is on it, refreshed once per block (the
     /// channel view; try-locked by both sides like `scope`).
     pub voices: std::sync::Mutex<Vec<chips::VoiceInfo>>,
+    /// Each track's level in the output (post-fader, after the master
+    /// level), the highest since the UI last took it: f32 bits, indexed by
+    /// track, [`METER_TRACKS`] of them. See [`Status::take_track_level`].
+    pub track_levels: Vec<AtomicU32>,
+    /// The output's left and right peak since the UI last took them (f32 bits).
+    pub out_peak: [AtomicU32; 2],
+    /// The smallest gain the chip mix's limiter and the master limiter
+    /// applied since the UI last took them (f32 bits; 1.0: none).
+    pub rack_limit: AtomicU32,
+    pub master_limit: AtomicU32,
+    /// The master limiter had to act (the mix would have passed full
+    /// scale). Latches until the UI clears it (the mixer's clip light).
+    pub clipped: AtomicBool,
+}
+
+/// Tracks the meters keep a level for; later tracks show none.
+pub const METER_TRACKS: usize = 256;
+
+/// The largest of `v` and the f32 in `a` (positive floats order as their bits).
+fn store_max(a: &AtomicU32, v: f32) {
+    a.fetch_max(v.max(0.0).to_bits(), Ordering::Relaxed);
+}
+
+fn store_min(a: &AtomicU32, v: f32) {
+    a.fetch_min(v.max(0.0).to_bits(), Ordering::Relaxed);
 }
 
 impl Status {
@@ -139,6 +163,51 @@ impl Status {
     }
     pub fn is_playing(&self) -> bool {
         self.playing.load(Ordering::Relaxed)
+    }
+
+    /// Track `track`'s level since the last call (0..1 of full scale), then
+    /// starts over. The UI side of the meters.
+    pub fn take_track_level(&self, track: usize) -> f32 {
+        self.track_levels.get(track).map(|a| f32::from_bits(a.swap(0, Ordering::Relaxed))).unwrap_or(0.0)
+    }
+
+    /// The output's left and right peaks since the last call.
+    pub fn take_out_peak(&self) -> [f32; 2] {
+        [0, 1].map(|i| f32::from_bits(self.out_peak[i].swap(0, Ordering::Relaxed)))
+    }
+
+    /// The smallest gain of the chip limiter and of the master limiter
+    /// since the last call (1.0: they did nothing).
+    pub fn take_limits(&self) -> (f32, f32) {
+        let one = 1f32.to_bits();
+        (f32::from_bits(self.rack_limit.swap(one, Ordering::Relaxed)), f32::from_bits(self.master_limit.swap(one, Ordering::Relaxed)))
+    }
+}
+
+impl Default for Status {
+    fn default() -> Self {
+        let one = || AtomicU32::new(1f32.to_bits());
+        Status {
+            position: AtomicU64::new(0),
+            playing: AtomicBool::new(false),
+            underruns: AtomicU32::new(0),
+            load_pct: AtomicU32::new(0),
+            sample_rate: AtomicU32::new(0),
+            buffer_frames: AtomicU32::new(0),
+            chip_units: Default::default(),
+            chip_voices: Default::default(),
+            countin: AtomicU64::new(0),
+            loop_wraps: AtomicU32::new(0),
+            scope: std::sync::Mutex::new(Vec::new()),
+            peak: AtomicU32::new(0),
+            active_keys: Default::default(),
+            voices: std::sync::Mutex::new(Vec::new()),
+            track_levels: (0..METER_TRACKS).map(|_| AtomicU32::new(0)).collect(),
+            out_peak: Default::default(),
+            rack_limit: one(),
+            master_limit: one(),
+            clipped: AtomicBool::new(false),
+        }
     }
 }
 
@@ -275,6 +344,7 @@ impl Sequencer {
         synths.rack.max_units = if accurate { 1 } else { chips::rack::MAX_UNITS };
         let old_defs = synths.rack.set_defs(p.rack_defs.clone());
         self.rack_pans(&p, synths);
+        synths.set_fx(&p);
         // the mutes buffer was sized at creation; songs with more tracks than
         // that never mute the extra ones (no allocation here)
         self.mutes.clear();
@@ -649,9 +719,9 @@ pub struct Synths {
     pub output: Output,
     /// What the MIDI device was last sent per channel, so a song swap only
     /// sends what changed (255: unknown): program, bank (CC 0), mod (CC 1),
-    /// volume (CC 7), pan (CC 10).
+    /// volume (CC 7), pan (CC 10), reverb (CC 91), chorus (CC 93).
     dev_prog: [u8; 16],
-    dev_cc: [[u8; 4]; 16],
+    dev_cc: [[u8; 6]; 16],
     /// Channels the device got a note-on on since their last CC 123.
     dev_used: u16,
     /// Arpeggios stepping on the device (fixed size: no allocation).
@@ -671,6 +741,41 @@ pub struct Synths {
     /// so far: a message's due time is `block_start + block_offset` (+ the delay).
     block_start: std::time::Instant,
     block_offset: u32,
+    /// The song's reverb and chorus and their send buses.
+    pub fx: Fx,
+}
+
+/// Frames the effects process at once (their send buses' size).
+const FX_CHUNK: usize = 1024;
+
+/// The shared reverb and chorus, their send buses, and the master stage.
+pub struct Fx {
+    pub reverb: crate::fx::Reverb,
+    pub chorus: crate::fx::Chorus,
+    /// Interleaved stereo send buses, [`FX_CHUNK`] frames.
+    rev: Vec<f32>,
+    cho: Vec<f32>,
+    /// The song has sends: everything renders through the buses.
+    pub enabled: bool,
+    /// `master:` as a gain.
+    pub master: f32,
+    pub limiter: crate::fx::Limiter,
+}
+
+impl Fx {
+    fn new(sample_rate: u32) -> Fx {
+        Fx { reverb: crate::fx::Reverb::new(sample_rate), chorus: crate::fx::Chorus::new(sample_rate), rev: vec![0.0; FX_CHUNK * 2], cho: vec![0.0; FX_CHUNK * 2], enabled: false, master: 1.0, limiter: crate::fx::Limiter::new(sample_rate) }
+    }
+
+    /// The buses are in use: the song sends, or a tail still rings.
+    fn active(&self) -> bool {
+        self.enabled || self.reverb.ringing() || self.chorus.ringing()
+    }
+
+    /// Ringing (the WAV render waits for the tail).
+    pub fn ringing(&self) -> bool {
+        self.reverb.ringing() || self.chorus.ringing()
+    }
 }
 
 /// CC 10 for a pan of -1..1 (the MIDI export's mapping).
@@ -729,7 +834,7 @@ impl DevArp {
 
 impl Synths {
     fn new(gm: Option<Box<GmSynth>>, rack: Rack, sample_rate: u32, buffer_frames: u32) -> Synths {
-        Synths { gm, rack, chips: Vec::new(), midi: None, output: Output::Local, dev_prog: [255; 16], dev_cc: [[255; 4]; 16], dev_used: 0, sample_rate: sample_rate.max(1) as f64, buffer_frames, delay_override: None, block_start: std::time::Instant::now(), block_offset: 0, dev_arps: [DevArp::default(); DEV_ARPS], lane_sent: [[255; 2]; 16], gm_pan: [255; 16] }
+        Synths { gm, rack, chips: Vec::new(), midi: None, output: Output::Local, dev_prog: [255; 16], dev_cc: [[255; 6]; 16], dev_used: 0, sample_rate: sample_rate.max(1) as f64, buffer_frames, delay_override: None, block_start: std::time::Instant::now(), block_offset: 0, dev_arps: [DevArp::default(); DEV_ARPS], lane_sent: [[255; 2]; 16], gm_pan: [255; 16], fx: Fx::new(sample_rate) }
     }
 
     /// CC 10 on a SoundFont channel when it differs from the last one sent.
@@ -902,6 +1007,8 @@ impl Synths {
             1 => Some(1),
             7 => Some(2),
             10 => Some(3),
+            91 => Some(4),
+            93 => Some(5),
             _ => None,
         };
         if let Some(i) = slot {
@@ -923,7 +1030,7 @@ impl Synths {
             self.midi_send([0xE0 | (channel & 15), (b & 0x7f) as u8, (b >> 7) as u8]);
         }
     }
-    /// Bank, program, volume, pan, mod and bend range of every channel the
+    /// Bank, program, volume, pan, sends, mod and bend range of every channel the
     /// song uses, on the MIDI device. `force` sends them all (playback starts,
     /// the device became the output); otherwise only what changed (a song
     /// edit, a track's new sound).
@@ -933,7 +1040,7 @@ impl Synths {
         }
         if force {
             self.dev_prog = [255; 16];
-            self.dev_cc = [[255; 4]; 16];
+            self.dev_cc = [[255; 6]; 16];
         }
         let semis = self.rack.bend_range.round().clamp(1.0, 12.0) as u8;
         for (ti, r) in p.routes.iter().enumerate() {
@@ -947,6 +1054,13 @@ impl Synths {
                 self.lane_sent[ch as usize] = [vol, pan];
                 self.dev_cc(ch, 7, vol);
                 self.dev_cc(ch, 10, pan);
+                // the sends as CC 91 / CC 93 when the song has any (or the
+                // device was given one before: back to 0 when they go)
+                for (k, cc) in [(0usize, 91u8), (1, 93)] {
+                    if p.fx.any_send || !matches!(self.dev_cc[ch as usize][4 + k], 0 | 255) {
+                        self.dev_cc(ch, cc, score::midi::send_cc(r.sends[k]));
+                    }
+                }
             }
             self.dev_cc(ch, 1, r.modulation);
             if fresh {
@@ -998,16 +1112,68 @@ impl Synths {
         }
     }
     fn render_add(&mut self, out: &mut [f32]) {
-        if let Some(g) = self.gm.as_mut() {
-            g.render_add(out);
-        }
-        self.rack.render_add(out);
-        for c in &mut self.chips {
-            c.render_add(out);
+        if self.fx.active() {
+            self.render_add_fx(out);
+        } else {
+            // a song without sends: exactly the mix it had before the effects
+            if let Some(g) = self.gm.as_mut() {
+                g.render_add(out);
+            }
+            self.rack.render_add(out);
+            for c in &mut self.chips {
+                c.render_add(out);
+            }
         }
         let frames = out.len() / 2;
         self.block_offset += frames as u32;
         self.advance_arps(frames as f64 / self.sample_rate);
+    }
+}
+
+impl Synths {
+    /// The mix with the send buses: SoundFont and chips add their sends,
+    /// then the reverb and the chorus add their output.
+    fn render_add_fx(&mut self, out: &mut [f32]) {
+        for chunk in out.chunks_mut(FX_CHUNK * 2) {
+            let n = chunk.len();
+            let (rev, cho) = (&mut self.fx.rev[..n], &mut self.fx.cho[..n]);
+            rev.fill(0.0);
+            cho.fill(0.0);
+            if let Some(g) = self.gm.as_mut() {
+                g.render_add_sends(chunk, rev, cho);
+            }
+            self.rack.render_add_sends(chunk, rev, cho);
+            for c in &mut self.chips {
+                c.render_add(chunk);
+            }
+            self.fx.reverb.process_add(rev, chunk);
+            self.fx.chorus.process_add(cho, chunk);
+        }
+    }
+
+    /// Each track's sends on the SoundFont's channels and in the rack, the
+    /// reverb's room and the master level (a song swap; nothing allocates).
+    fn set_fx(&mut self, p: &Playable) {
+        let fx = p.fx;
+        if self.fx.reverb.kind() != fx.reverb || self.fx.reverb.time() != fx.reverb_time {
+            self.fx.reverb.set(fx.reverb, fx.reverb_time);
+        }
+        self.fx.enabled = fx.any_send;
+        self.fx.master = fx.master;
+        self.rack.clear_track_sends();
+        let mut chan = [[0f32; 2]; 16];
+        for (ti, r) in p.routes.iter().enumerate() {
+            if r.sends != [0.0; 2] {
+                self.rack.set_track_sends(ti as u16, r.sends);
+            }
+            let c = &mut chan[r.channel as usize & 15];
+            *c = [c[0].max(r.sends[0]), c[1].max(r.sends[1])];
+        }
+        if let Some(g) = self.gm.as_mut() {
+            for (ch, [rev, cho]) in chan.into_iter().enumerate() {
+                g.set_sends(ch as u8, rev, cho);
+            }
+        }
     }
 }
 
@@ -1018,6 +1184,8 @@ pub struct AudioEngine {
     trash: rtrb::Producer<Trash>,
     status: Arc<Status>,
     gain: f32,
+    /// Scratch for the chip tracks' levels, [`METER_TRACKS`] of them.
+    meters: Vec<f32>,
 }
 
 impl AudioEngine {
@@ -1133,6 +1301,7 @@ impl AudioEngine {
                 }
                 if let Some(p) = self.seq.playable.clone() {
                     self.seq.setup_channels(&p, &mut self.synths);
+                    self.synths.set_fx(&p);
                 }
                 let semis = self.synths.rack.bend_range.round() as u8;
                 if semis != 2 {
@@ -1165,6 +1334,8 @@ impl AudioEngine {
             Command::Panic => {
                 self.seq.all_notes_off_everywhere(&mut self.synths);
                 self.synths.rack.reset_live();
+                self.synths.fx.reverb.clear();
+                self.synths.fx.chorus.clear();
                 let device_mask = match &self.seq.playable {
                     Some(p) if self.synths.device() => p.routes.iter().fold(0u16, |m, r| m | 1 << (r.channel & 15)),
                     _ => 0,
@@ -1233,6 +1404,52 @@ impl AudioEngine {
         }
     }
 
+    /// The meters: each track's level (a SoundFont channel's measured peak,
+    /// a chip track's channels' levels) and the output's peaks, scaled like
+    /// the output. Allocation-free.
+    fn meter(&mut self, out: &[f32], master: f32) {
+        let mut l = 0f32;
+        let mut r = 0f32;
+        for f in out.chunks_exact(2) {
+            l = l.max(f[0].abs());
+            r = r.max(f[1].abs());
+        }
+        store_max(&self.status.out_peak[0], l);
+        store_max(&self.status.out_peak[1], r);
+        let scale = self.gain * master;
+        let mut chan = [0f32; 16];
+        if let Some(g) = self.synths.gm.as_mut() {
+            g.take_channel_peaks(&mut chan);
+        }
+        let levels = &mut self.meters;
+        levels.fill(0.0);
+        self.synths.rack.for_each_note_level(|t, v| {
+            if let Some(x) = levels.get_mut(t as usize) {
+                *x += v;
+            }
+        });
+        let Some(p) = self.seq.playable.as_ref() else { return };
+        for (ti, r) in p.routes.iter().enumerate().take(METER_TRACKS) {
+            let v = match r.kind {
+                RouteKind::Gm | RouteKind::Midi => chan[r.channel as usize & 15] + levels[ti],
+                _ => levels[ti] + if self.seq.active.iter().any(|a| a.0 as usize == ti && matches!(a.2, RouteKind::Gm | RouteKind::Midi)) { chan[r.channel as usize & 15] } else { 0.0 },
+            };
+            if v > 0.0 {
+                store_max(&self.status.track_levels[ti], (v * scale).min(4.0));
+            }
+        }
+    }
+
+    /// The effects are still ringing (a WAV render adds the tail).
+    pub fn fx_ringing(&self) -> bool {
+        self.synths.fx.ringing()
+    }
+
+    /// The song sends to the effects.
+    pub fn fx_enabled(&self) -> bool {
+        self.synths.fx.enabled
+    }
+
     /// The chip rack, for offline renders that read the chips' state (the
     /// NSF export). Not for the audio callback's owner to use while playing.
     pub fn rack_mut(&mut self) -> &mut Rack {
@@ -1249,9 +1466,27 @@ impl AudioEngine {
         }
         out.fill(0.0);
         self.seq.render(out, &mut self.synths);
+        let master = self.synths.fx.master;
         for s in out.iter_mut() {
-            *s = (*s * self.gain).clamp(-1.0, 1.0);
+            *s *= self.gain;
         }
+        if master != 1.0 {
+            for s in out.iter_mut() {
+                *s *= master;
+            }
+        }
+        // below full scale the limiter changes nothing (a song that never
+        // reaches it renders the samples it did before there was one)
+        let least = self.synths.fx.limiter.process(out);
+        for s in out.iter_mut() {
+            *s = s.clamp(-1.0, 1.0);
+        }
+        if least < 1.0 {
+            self.status.clipped.store(true, Ordering::Relaxed);
+        }
+        store_min(&self.status.master_limit, least);
+        store_min(&self.status.rack_limit, self.synths.rack.limiter_gain());
+        self.meter(out, master);
         self.status.position.store(self.seq.pos as Tick, std::sync::atomic::Ordering::Relaxed);
         for (i, chip) in chips::presets::CHIPS.iter().enumerate() {
             self.status.chip_units[i].store(self.synths.rack.unit_count(chip) as u32, Ordering::Relaxed);
@@ -1303,7 +1538,7 @@ pub fn create(sample_rate: u32, buffer_frames: u32, gm: Option<GmSynth>) -> (Aud
     let status = Arc::new(Status { voices: std::sync::Mutex::new(Vec::with_capacity(rack.max_channels())), scope: std::sync::Mutex::new(Vec::with_capacity(SCOPE_LEN)), ..Default::default() });
     status.sample_rate.store(sample_rate, Ordering::Relaxed);
     status.buffer_frames.store(buffer_frames, Ordering::Relaxed);
-    let engine = AudioEngine { seq: Sequencer::new(sample_rate), synths: Synths::new(gm.map(Box::new), rack, sample_rate, buffer_frames), rx, trash: trash_tx, status: status.clone(), gain: 0.8 };
+    let engine = AudioEngine { seq: Sequencer::new(sample_rate), synths: Synths::new(gm.map(Box::new), rack, sample_rate, buffer_frames), rx, trash: trash_tx, status: status.clone(), gain: 0.8, meters: vec![0.0; METER_TRACKS] };
     (engine, EngineHandle { tx, trash: trash_rx, status })
 }
 
@@ -1848,5 +2083,124 @@ mod tests {
         h.send(Command::NoteOff { track: 1, key: 64 });
         run(&mut eng, 0.01);
         assert_eq!(drain(&mut rx), vec![[0x91, 64, 90], [0xE1, 0, 0], [0x81, 64, 0]]);
+    }
+
+    // ---- reverb, chorus, master ------------------------------------------
+
+    /// `secs` seconds of `text` from the start, stopping the transport at
+    /// `stop` seconds (None: never), with a SoundFont when `gm` is set.
+    fn render_text(text: &str, secs: f64, stop: Option<f64>, gm: Option<GmSynth>) -> Vec<f32> {
+        let (mut eng, mut h) = create(48000, 256, gm);
+        h.send(Command::SetSong(Arc::new(Playable::new(Arc::new(score::parse_score(text).unwrap())))));
+        h.send(Command::Play);
+        let mut out = Vec::new();
+        let mut buf = vec![0f32; 512];
+        for i in 0..(secs * 48000.0 / 256.0) as usize {
+            if stop.is_some_and(|t| i == (t * 48000.0 / 256.0) as usize) {
+                h.send(Command::Stop);
+            }
+            eng.render(&mut buf);
+            out.extend_from_slice(&buf);
+        }
+        out
+    }
+
+    fn rms_between(buf: &[f32], from: f64, to: f64) -> f32 {
+        let (a, b) = ((from * 48000.0) as usize * 2, ((to * 48000.0) as usize * 2).min(buf.len()));
+        (buf[a..b].iter().map(|v| v * v).sum::<f32>() / (b - a).max(1) as f32).sqrt()
+    }
+
+    const CHIP_NOTE: &str = "# SCORE v2\ntempo: 120 bpm\n## INSTRUMENT 0 \"lead\" chip=nes voice=pulse env=pluck\n## TRACK 0 \"Lead\" channel=0 program=80 instrument=0{keys}\n001:01.00 C5 0.5 v110\n";
+
+    #[test]
+    fn a_chip_track_with_reverb_rings_on_after_its_last_note_and_without_it_does_not() {
+        let dry = render_text(&CHIP_NOTE.replace("{keys}", ""), 3.0, None, None);
+        let wet = render_text(&CHIP_NOTE.replace("{keys}", " reverb=60"), 3.0, None, None);
+        // the note and its pluck are over well before 1 s
+        let (d, w) = (rms_between(&dry, 1.0, 2.0), rms_between(&wet, 1.0, 2.0));
+        assert!(d < 1e-5, "no send, no tail: {d}");
+        assert!(w > 1e-4, "reverb=60 leaves a tail: {w}");
+        // reverb=0 is no send at all: the very samples of the track without the key
+        assert_eq!(render_text(&CHIP_NOTE.replace("{keys}", " reverb=0 chorus=0"), 3.0, None, None), dry);
+        // the tail rings on after Stop
+        let stopped = render_text(&CHIP_NOTE.replace("{keys}", " reverb=60"), 3.0, Some(0.6), None);
+        assert!(rms_between(&stopped, 1.0, 2.0) > 1e-4, "the tail rings out after Stop");
+    }
+
+    #[test]
+    fn a_chorus_send_adds_a_delayed_copy() {
+        let dry = render_text(&CHIP_NOTE.replace("{keys}", ""), 1.0, None, None);
+        let wet = render_text(&CHIP_NOTE.replace("{keys}", " chorus=80"), 1.0, None, None);
+        let diff: Vec<f32> = dry.iter().zip(&wet).map(|(a, b)| b - a).collect();
+        assert!(rms_between(&diff, 0.0, 0.5) > 1e-3, "the chorus is heard");
+    }
+
+    #[test]
+    fn a_strict_song_sends_its_whole_chip_mix_by_the_largest_send() {
+        let text = CHIP_NOTE.replace("{keys}", " reverb=60").replace("tempo: 120 bpm\n", "tempo: 120 bpm\nstrict: 1\n");
+        let wet = render_text(&text, 3.0, None, None);
+        assert!(rms_between(&wet, 1.0, 2.0) > 1e-4);
+    }
+
+    #[test]
+    fn master_50_halves_the_render() {
+        let full = render_text(&CHIP_NOTE.replace("{keys}", ""), 1.0, None, None);
+        let half = render_text(&CHIP_NOTE.replace("{keys}", "").replace("tempo: 120 bpm\n", "tempo: 120 bpm\nmaster: 50\n"), 1.0, None, None);
+        let peak = |b: &[f32]| b.iter().fold(0f32, |m, v| m.max(v.abs()));
+        assert!(peak(&full) > 0.1 && peak(&full) < 1.0, "the limiter is idle: {}", peak(&full));
+        assert!((peak(&half) / peak(&full) - 0.5).abs() < 1e-4, "{} / {}", peak(&half), peak(&full));
+    }
+
+    #[test]
+    fn master_200_on_a_loud_mix_is_held_under_full_scale_and_lights_the_clip() {
+        let text = CHIP_NOTE.replace("{keys}", "").replace("tempo: 120 bpm\n", "tempo: 120 bpm\nmaster: 200\n").replace("C5 0.5 v110", "C5 0.5 v127\n001:01.00 E5 0.5 v127\n001:01.00 G4 0.5 v127");
+        let (mut eng, mut h) = create(48000, 256, None);
+        h.send(Command::SetSong(Arc::new(Playable::new(Arc::new(score::parse_score(&text).unwrap())))));
+        h.send(Command::Play);
+        let mut buf = vec![0f32; 512];
+        let mut peak = 0f32;
+        for _ in 0..100 {
+            eng.render(&mut buf);
+            peak = buf.iter().fold(peak, |m, v| m.max(v.abs()));
+        }
+        assert!(peak <= 1.0);
+        assert!(h.status.clipped.load(Ordering::Relaxed), "the clip light latches");
+        assert!(h.status.take_limits().1 < 1.0, "the master limiter acted");
+        assert!(h.status.take_track_level(0) > 0.0, "the track's meter moved");
+    }
+
+    fn small_soundfont() -> Option<GmSynth> {
+        let small = std::path::PathBuf::from("/usr/share/sounds/sf2/TimGM6mb.sf2");
+        let path = if small.is_file() { Some(small) } else { sf2::find_soundfont() }?;
+        let sf = sf2::load_soundfont(&path).ok()?;
+        GmSynth::new(&sf, &path, 48000).ok()
+    }
+
+    #[test]
+    fn a_soundfont_track_and_a_chip_track_with_sends_both_reach_the_reverb() {
+        if small_soundfont().is_none() {
+            return; // no SoundFont on this machine
+        }
+        // a short marimba (no long release of its own) and a chip pluck
+        let text = "# SCORE v2\ntempo: 120 bpm\n## INSTRUMENT 0 \"lead\" chip=nes voice=pulse env=pluck\n## TRACK 0 \"Mallet\" channel=0 program=12{a}\n001:01.00 C5 0.25 v110\n## TRACK 1 \"Lead\" channel=1 program=80 instrument=0{b}\n001:01.00 C5 0.5 v110\n";
+        let tail = |a: &str, b: &str| rms_between(&render_text(&text.replace("{a}", a).replace("{b}", b), 3.0, None, small_soundfont()), 1.0, 2.0);
+        let dry = tail("", "");
+        let gm = tail(" reverb=80", "");
+        let chip = tail("", " reverb=80");
+        assert!(gm > 5.0 * dry.max(1e-5), "the SoundFont track's tail: {gm} vs {dry}");
+        assert!(chip > 5.0 * dry.max(1e-5), "the chip track's tail: {chip} vs {dry}");
+    }
+
+    #[test]
+    fn a_soundfont_track_without_sends_stays_dry_although_its_sound_has_its_own_reverb() {
+        if small_soundfont().is_none() {
+            return;
+        }
+        // with rustysynth's effects off a channel's default CC 91 of 40 and
+        // the SoundFont's instrument sends do nothing: no send, no reverb
+        let text = "# SCORE v2\ntempo: 120 bpm\n## TRACK 0 \"Mallet\" channel=0 program=12\n001:01.00 C5 0.25 v110\n";
+        let plain = render_text(text, 2.0, None, small_soundfont());
+        let zero = render_text(&text.replace("program=12", "program=12 reverb=0"), 2.0, None, small_soundfont());
+        assert_eq!(plain, zero);
     }
 }

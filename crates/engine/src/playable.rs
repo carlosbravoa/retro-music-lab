@@ -57,6 +57,27 @@ pub struct Route {
     /// The track's sound's arpeggio (`arp=` on a chip instrument), stepped
     /// on a MIDI device; live keys use it.
     pub arp: Option<Arp>,
+    /// Reverb and chorus send, 0..1 (`reverb=`, `chorus=`; 0 without).
+    pub sends: [f32; 2],
+}
+
+/// The song's effects and master level, read from the header and the tracks.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FxSettings {
+    /// `master:` as a gain (1.0 without).
+    pub master: f32,
+    pub reverb: score::ReverbType,
+    /// `reverb_time:` in seconds (the room's own without).
+    pub reverb_time: f32,
+    /// Some track sends to the reverb or the chorus: the effects run (a song
+    /// without sends renders exactly as before they existed).
+    pub any_send: bool,
+}
+
+impl FxSettings {
+    pub fn of(song: &Song) -> FxSettings {
+        FxSettings { master: score::master(song), reverb: score::reverb_type(song), reverb_time: score::reverb_time(song), any_send: score::has_sends(song) }
+    }
 }
 
 /// An arpeggio a MIDI device plays as separate keys: semitone `steps`
@@ -165,6 +186,8 @@ pub struct Playable {
     /// The same instruments as the rack's map, built here so a song swap on
     /// the audio thread is a pointer swap.
     pub rack_defs: Arc<chips::rack::DefMap>,
+    /// Reverb room, master level, whether any track sends.
+    pub fx: FxSettings,
 }
 
 impl Playable {
@@ -235,7 +258,8 @@ impl Playable {
             let lane: &Vec<(Tick, f32)> = lane;
             r.panned = if lane.is_empty() { r.pan != 0.0 } else { lane.iter().any(|(_, v)| *v != 0.0) };
         }
-        Playable { song, events, routes, end_tick, volume, pan, defs, rack_defs }
+        let fx = FxSettings::of(&song);
+        Playable { song, events, routes, end_tick, volume, pan, defs, rack_defs, fx }
     }
 
     /// Track `track`'s volume automation at `tick` as a gain factor (1.0
@@ -423,6 +447,7 @@ fn allocate_routes(song: &Song, defs: &[InstrumentDef]) -> Vec<Route> {
         .map(|(tr, muted)| {
             let inst = song.instrument_for_track(tr);
             let (gain, pan) = (track_gain(tr), track_pan(tr));
+            let sends = [tr.reverb(), tr.chorus()];
             if let Some(i) = inst.filter(|i| i.chip().is_some()) {
                 let def = defs.iter().find(|d| d.id == i.id);
                 let (table, sound_perc) = def.map(gm_for_sound).unwrap_or((0, false));
@@ -432,13 +457,13 @@ fn allocate_routes(song: &Song, defs: &[InstrumentDef]) -> Vec<Route> {
                 let program = def.and_then(|d| d.gm).unwrap_or(if tr.program != 0 { tr.program } else { table });
                 let dev_keys = def.map(|d| device_keys(d, tr.is_percussion())).unwrap_or_default();
                 let arp = def.and_then(|d| Arp::for_note(d, &[]));
-                return Route { kind: RouteKind::Inst(i.id), channel: if perc { 9 } else { 255 }, program: program & 127, bank: if perc { 128 } else { 0 }, modulation: modulation_for(def), muted, gain, pan, dev_keys, shares_channel: false, panned: false, arp };
+                return Route { kind: RouteKind::Inst(i.id), channel: if perc { 9 } else { 255 }, program: program & 127, bank: if perc { 128 } else { 0 }, modulation: modulation_for(def), muted, gain, pan, dev_keys, shares_channel: false, panned: false, arp, sends };
             }
             if let Some(i) = inst.filter(|i| i.get("midi").is_some()) {
                 let ch = i.get("channel").and_then(|c| c.parse::<u8>().ok()).unwrap_or(tr.channel) & 15;
                 let program = i.get("program").and_then(|p| p.parse::<u8>().ok()).unwrap_or(tr.program) & 127;
                 let bank = i.get("bank").and_then(|b| b.parse::<u8>().ok()).unwrap_or(0);
-                return Route { kind: RouteKind::Midi, channel: ch, program, bank, modulation: 0, muted, gain, pan, dev_keys: DevKeys::Written, shares_channel: false, panned: false, arp: None };
+                return Route { kind: RouteKind::Midi, channel: ch, program, bank, modulation: 0, muted, gain, pan, dev_keys: DevKeys::Written, shares_channel: false, panned: false, arp: None, sends };
             }
             let is_perc = tr.is_percussion()
                 || inst.map(|i| i.get("bank") == Some("128") || i.get("kit").is_some()).unwrap_or(false);
@@ -446,7 +471,7 @@ fn allocate_routes(song: &Song, defs: &[InstrumentDef]) -> Vec<Route> {
                 .and_then(|i| i.get("program"))
                 .and_then(|p| p.parse::<u8>().ok())
                 .unwrap_or(tr.program);
-            Route { kind: RouteKind::Gm, channel: if is_perc { 9 } else { 255 }, program: program & 127, bank: if is_perc { 128 } else { 0 }, modulation: 0, muted, gain, pan, dev_keys: DevKeys::Written, shares_channel: false, panned: false, arp: None }
+            Route { kind: RouteKind::Gm, channel: if is_perc { 9 } else { 255 }, program: program & 127, bank: if is_perc { 128 } else { 0 }, modulation: 0, muted, gain, pan, dev_keys: DevKeys::Written, shares_channel: false, panned: false, arp: None, sends }
         })
         .collect();
     // channels: midi=out sounds first (they name theirs), then each melodic
