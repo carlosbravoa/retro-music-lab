@@ -347,3 +347,37 @@ Desktop:
 Tablet: View > Mixer; the strips are finger-sized and the faders 30 pt
 wide; drag the dock's top edge up for longer faders; double-tap resets a
 control; tap a strip's name to select that track.
+
+### Review fixes
+
+The review ran the mixer at `--scale 2 --size 1056x660` on a five-track
+song with lanes and found the strips cut off by the piano (M and S half
+hidden, about 20 pt of fader), the master strip's texts overlapping its
+fader and clip box, and the roll squeezed to one row.
+
+- **Compact layout** for a body shorter than a whole strip
+  (`Metrics::strip_min`: name, a fader of 70 pt (90 on touch), pan,
+  reverb, chorus, M and S, the margins; the master strip's own minimum is
+  included). The master is a fixed row at the top (slider, stereo meter,
+  `pk`, `limit` reduction, clip light), then one row per track (name, meter,
+  volume, pan, reverb, chorus, M, S; 28 pt high on touch), scrolling
+  vertically. The vertical strips are drawn only when they fit, so M and S
+  are never half visible. Both layouts share the control code.
+- The master strip places its rows from fixed positions (labels at the
+  top, chips and clip at the bottom, the four texts beside the fader
+  only as tall as the minimum leaves room for), so nothing overlaps.
+- In a window under 560 pt the mixer opens at most 40 % of the area high
+  (the roll now shows several rows at the tablet size); a tall window
+  opens as before. The top edge still drags it taller, and the strips come
+  back once they fit.
+- `RML_MIXER_METERS=1` feeds fixed readings (peaks, a -2.0 dB limiter,
+  -0.6 dB on the chips) so screenshots show long texts.
+- Looked at: a five-track song (the example with lanes and `reverb=45` on
+  every track) and `concerto-four-violins.score` (10 tracks), at 1280x800
+  (vertical strips, unchanged apart from the master's texts) and at
+  `--scale 2 --size 1056x660` (compact rows).
+- Tests: the layout at every body height from 60 to 520 pt (compact only
+  when a strip would not fit; vertical faders never under their minimum and
+  never past the bottom), and a compact volume drag is one undo step.
+  `cargo test --workspace` 336 passed; clippy, release build, Android check
+  and clippy clean.
