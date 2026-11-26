@@ -221,6 +221,11 @@ pub fn dock_panel(ctx: &egui::Context, app: &mut App) {
     }
     let tab = app.uist.dock_tab;
     let (default_body, min_body) = body_size(tab);
+    // in a short window the mixer opens at most 40 % of the area high, so
+    // the roll keeps room (a short mixer turns compact; the top edge drags
+    // it taller); a tall window gets the whole strips
+    let area_h = ctx.available_rect().height();
+    let default_body = if tab == Tab::Mixer && area_h < 560.0 { default_body.min(area_h * 0.4 - chrome).max(min_body) } else { default_body };
     let panel = egui::TopBottomPanel::bottom(egui::Id::new(("dock", tab.id())));
     let panel = if tab == Tab::Check {
         let body = app.uist.check_content_h.map(|h| h.clamp(crate::check_ui::MIN_HEIGHT, crate::check_ui::HEIGHT)).unwrap_or(crate::check_ui::HEIGHT);

@@ -8,6 +8,11 @@
 //! song's `master:` level, a stereo meter, what the limiters take off, and
 //! a clip light that stays lit until tapped.
 //!
+//! A dock shorter than a whole strip (see [`Metrics::strip_min`]) gets the
+//! compact layout instead: the master as a fixed row at the top, then one
+//! row per track (name, meter, volume, pan, reverb, chorus, M, S),
+//! scrolling vertically. Both layouts share the control code.
+//!
 //! Every control writes the TRACK keys the track list writes (`vol=`,
 //! `pan=`, `reverb=`, `chorus=`) or the header's `master:`; one gesture (a
 //! drag from press to release) is one undo step, and it is heard while it
@@ -25,10 +30,47 @@ use std::sync::atomic::Ordering;
 /// Default body height of the tab, in points.
 pub const HEIGHT: f32 = 250.0;
 
-/// Smallest body height: the strip's rows and a short fader (a strip this
-/// short leaves its sound button out).
+/// Sizes of the two layouts, desktop or touch.
+#[derive(Debug, Clone, Copy)]
+pub struct Metrics {
+    /// A row: the name, M and S, the master's rows, a compact track row.
+    pub row_h: f32,
+    /// Pan, reverb and chorus under a vertical strip.
+    pub small_h: f32,
+    /// Shortest fader travel a vertical strip is drawn with.
+    pub fader_min: f32,
+    /// Spacing between a strip's rows.
+    pub gap: f32,
+}
+
+impl Metrics {
+    pub fn get() -> Metrics {
+        if crate::platform::touch_first() {
+            Metrics { row_h: 28.0, small_h: 28.0, fader_min: 90.0, gap: 3.0 }
+        } else {
+            Metrics { row_h: 18.0, small_h: 16.0, fader_min: 70.0, gap: 3.0 }
+        }
+    }
+
+    /// Height a vertical strip (and the master strip) needs at the least:
+    /// the name, the shortest fader, pan, reverb, chorus, M and S, the
+    /// strip's margins. A shorter body gets the compact layout.
+    pub fn strip_min(self) -> f32 {
+        let track = self.row_h + self.fader_min + self.small_h * 3.0 + self.row_h + self.gap * 5.0;
+        let master = self.row_h * 4.0 + self.fader_min + self.gap * 4.0;
+        track.max(master) + 10.0 + 4.0
+    }
+
+    /// Height of the compact layout at the least: the master row and one track row.
+    pub fn compact_min(self) -> f32 {
+        self.row_h * 2.0 + 8.0 + 6.0
+    }
+}
+
+/// Smallest body height: the compact layout's (the vertical strips take
+/// over when the body is taller than [`Metrics::strip_min`]).
 pub fn min_height() -> f32 {
-    if crate::platform::touch_first() { 186.0 } else { 138.0 }
+    Metrics::get().compact_min()
 }
 
 /// A mixer control of a track.
@@ -100,6 +142,8 @@ pub struct MixerState {
     /// A gesture started without changing anything yet: its first change
     /// is a new undo step.
     pub pending_fresh: bool,
+    /// The last frame drew the compact layout (one row per track).
+    pub compact: bool,
 }
 
 /// How long a peak hold stays before it falls, seconds.
@@ -248,6 +292,18 @@ impl App {
         if chip < m.chip_limit.0 || now - m.chip_limit.1 > HOLD_S {
             m.chip_limit = (chip, now);
         }
+        // RML_MIXER_METERS=1: fixed readings for screenshots (`--play`
+        // with `--screenshot` never finishes, so the meters would be still)
+        if std::env::var_os("RML_MIXER_METERS").is_some() {
+            for (i, (l, h)) in m.levels.iter_mut().zip(m.holds.iter_mut()).enumerate() {
+                *l = [0.42, 0.18, 0.66, 0.08, 0.31][i % 5];
+                *h = (*l * 1.4, now);
+            }
+            m.out = [0.71, 0.64];
+            m.out_hold = [(0.89, now), (0.83, now)];
+            m.limit = (0.79, now);
+            m.chip_limit = (0.93, now);
+        }
     }
 }
 
@@ -322,12 +378,12 @@ fn fader(ui: &mut egui::Ui, rect: Rect, id: egui::Id, value: f32, range: (f32, f
     (moved, resp)
 }
 
-/// A small horizontal slider (pan, a send) with its label and value.
-/// Double-click resets to `default`; `bipolar`: filled from the centre.
+/// A small horizontal slider (pan, a send, a compact row's volume) in
+/// `rect`, with its label and value. Double-click resets to `default`;
+/// `bipolar`: filled from the centre.
 #[allow(clippy::too_many_arguments)]
-fn mini(ui: &mut egui::Ui, id: egui::Id, label: &str, value: f32, range: (f32, f32), default: f32, bipolar: bool, auto: Option<f32>, h: f32) -> (Moved, egui::Response) {
-    let w = ui.available_width();
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(w, h), Sense::hover());
+fn mini_at(ui: &mut egui::Ui, rect: Rect, id: egui::Id, label: &str, value: f32, range: (f32, f32), default: f32, bipolar: bool, auto: Option<f32>) -> (Moved, egui::Response) {
+    let h = rect.height();
     let resp = ui.interact(rect, id, Sense::click_and_drag());
     let (lo, hi) = range;
     let x_of = |v: f32| rect.left() + (v - lo) / (hi - lo) * rect.width();
@@ -431,8 +487,16 @@ pub fn song_controls(ui: &mut egui::Ui, app: &mut App) {
 pub fn mixer_panel(ui: &mut egui::Ui, app: &mut App) {
     let now = ui.input(|i| i.time);
     app.poll_mixer(now);
-    let touch = crate::platform::touch_first();
     let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), ui.available_height().max(min_height() * 0.5)), Sense::hover());
+    let touch = crate::platform::touch_first();
+    let mx = Metrics::get();
+    // a body shorter than a whole strip gets one row per track instead, so
+    // nothing is ever cut off at the bottom
+    app.mixer.compact = rect.height() < mx.strip_min();
+    if app.mixer.compact {
+        compact_panel(ui, app, rect, mx);
+        return;
+    }
     let strip_w = if touch { 96.0 } else { 78.0 };
     let master_w = if touch { 132.0 } else { 112.0 };
     let gap = 6.0;
@@ -449,7 +513,7 @@ pub fn mixer_panel(ui: &mut egui::Ui, app: &mut App) {
             for ti in 0..n {
                 let (r, _) = ui.allocate_exact_size(Vec2::new(strip_w, h), Sense::hover());
                 let mut sui = ui.new_child(egui::UiBuilder::new().max_rect(r));
-                strip(&mut sui, app, ti, r, now);
+                strip(&mut sui, app, ti, r);
             }
             if n == 0 {
                 ui.label(RichText::new("No tracks yet: + Add track in the track list").color(TEXT_DIM));
@@ -457,158 +521,355 @@ pub fn mixer_panel(ui: &mut egui::Ui, app: &mut App) {
         });
     });
     let mut mui = ui.new_child(egui::UiBuilder::new().max_rect(master_rect));
-    master_strip(&mut mui, app, master_rect, now);
+    master_strip(&mut mui, app, master_rect);
 }
 
-fn strip(ui: &mut egui::Ui, app: &mut App, ti: usize, rect: Rect, now: f64) {
-    let touch = crate::platform::touch_first();
+/// What a strip or a row shows of track `ti`.
+struct TrackView {
+    name: String,
+    muted: bool,
+    solo: bool,
+    sound: String,
+    /// vol, pan, reverb, chorus as the keys write them.
+    vals: [f32; 4],
+    /// The volume and pan lanes' values at the playhead.
+    vlane: Option<f32>,
+    plane: Option<f32>,
+    level: f32,
+    hold: f32,
+}
+
+impl TrackView {
+    fn of(app: &App, ti: usize) -> TrackView {
+        let song = app.doc.song();
+        let tr = &song.tracks[ti];
+        let ins = song.instrument_for_track(tr);
+        let sound = match ins {
+            Some(i) => i.name.clone(),
+            None if tr.is_percussion() => "Drum kit".to_string(),
+            None => score::notes::gm_name(tr.program).to_string(),
+        };
+        let pos = app.play_pos();
+        TrackView {
+            name: tr.name.clone(),
+            muted: matches!(score::attr(&tr.attrs, "mute"), Some("1")),
+            solo: matches!(score::attr(&tr.attrs, "solo"), Some("1")),
+            sound: format!("{} {sound}", crate::sound_picker::kind_tag(ins)),
+            vals: [Ctl::Vol, Ctl::Pan, Ctl::Reverb, Ctl::Chorus].map(|c| c.value(tr).round()),
+            vlane: score::Automation::value_at(song.automation_points(ti, "volume"), pos),
+            plane: score::Automation::value_at(song.automation_points(ti, "pan"), pos),
+            level: app.mixer.levels.get(ti).copied().unwrap_or(0.0),
+            hold: app.mixer.holds.get(ti).map(|h| h.0).unwrap_or(0.0),
+        }
+    }
+}
+
+/// The track's name as a button: a tap selects the track.
+fn name_button(ui: &mut egui::Ui, app: &mut App, ti: usize, v: &TrackView, rect: Rect) {
+    // left-aligned in its rect
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(egui::Layout::left_to_right(egui::Align::Center)));
+    child.set_max_width(rect.width());
+    let lbl = child.add(egui::Label::new(RichText::new(&v.name).strong().color(if v.muted { TEXT_DIM } else { theme::TEXT })).sense(Sense::click()).truncate().selectable(false));
+    if lbl.on_hover_text(format!("{}: tap to select the track ({})", v.name, v.sound)).clicked() {
+        app.selected = Some(ti);
+        app.grid.col = ti;
+        app.roll.selection.clear();
+    }
+}
+
+/// Pan, reverb and chorus of track `ti` in the three rects, with their
+/// gestures (the vertical strip and the compact row share them).
+fn knobs(ui: &mut egui::Ui, app: &mut App, ti: usize, v: &TrackView, rects: [Rect; 3]) {
+    let (m, resp) = mini_at(ui, rects[0], egui::Id::new(("mix_pan", ti)), if v.plane.is_some() { "auto" } else { "pan" }, v.vals[1], Ctl::Pan.range(), Ctl::Pan.default(), true, v.plane);
+    resp.on_hover_text(if v.plane.is_some() { "Pan: its pan lane decides while it exists (orange mark); this is the track's own pan. Double-click: centre" } else { "Pan (double-click: centre)" });
+    if let Some(x) = m.value {
+        app.mixer_set(ti, Ctl::Pan, x, m.fresh);
+    }
+    let (m, resp) = mini_at(ui, rects[1], egui::Id::new(("mix_rev", ti)), "rev", v.vals[2], Ctl::Reverb.range(), Ctl::Reverb.default(), false, None);
+    resp.on_hover_text("Reverb send: how much of the track goes to the song's reverb (double-click: 0, dry)");
+    if let Some(x) = m.value {
+        app.mixer_set(ti, Ctl::Reverb, x, m.fresh);
+    }
+    let (m, resp) = mini_at(ui, rects[2], egui::Id::new(("mix_cho", ti)), "cho", v.vals[3], Ctl::Chorus.range(), Ctl::Chorus.default(), false, None);
+    resp.on_hover_text("Chorus send (double-click: 0)");
+    if let Some(x) = m.value {
+        app.mixer_set(ti, Ctl::Chorus, x, m.fresh);
+    }
+}
+
+/// A button drawn to fill `rect` exactly (a widget's own size could spill
+/// out of a short row): `on` fills it with `on_color`.
+fn rect_button(ui: &mut egui::Ui, rect: Rect, id: egui::Id, text: &str, on: bool, on_color: Color32) -> egui::Response {
+    let resp = ui.interact(rect, id, Sense::click());
+    let fill = if on { on_color } else if resp.hovered() { theme::BORDER } else { theme::PANEL_2 };
+    let p = ui.painter();
+    p.rect_filled(rect, CornerRadius::same(4), fill);
+    let size = (rect.height() * 0.5).clamp(10.0, 15.0);
+    p.text(rect.center(), Align2::CENTER_CENTER, text, FontId::proportional(size), if on { Color32::BLACK } else { TEXT_DIM });
+    resp
+}
+
+/// M and S of track `ti` in two rects.
+fn mute_solo(ui: &mut egui::Ui, app: &mut App, ti: usize, v: &TrackView, rects: [Rect; 2]) {
+    if rect_button(ui, rects[0], egui::Id::new(("mix_mute", ti)), "M", v.muted, theme::WARN).on_hover_text("Mute").clicked() {
+        app.toggle_mute(ti);
+    }
+    if rect_button(ui, rects[1], egui::Id::new(("mix_solo", ti)), "S", v.solo, theme::ACCENT).on_hover_text("Solo").clicked() {
+        app.toggle_solo(ti);
+    }
+}
+
+/// A horizontal level meter in `rect` (the compact rows).
+fn hmeter(ui: &egui::Ui, rect: Rect, level: f32, hold: f32) {
+    let p = ui.painter();
+    p.rect_filled(rect, CornerRadius::same(2), theme::BG);
+    let w = rect.width() * meter_pos(level);
+    if w > 0.0 {
+        let color = if level >= 1.0 { theme::REC } else if level > 0.5 { theme::ACCENT } else { theme::OK };
+        p.rect_filled(Rect::from_min_size(rect.left_top(), Vec2::new(w, rect.height())), CornerRadius::same(2), color);
+    }
+    if hold > 0.0 {
+        let x = rect.left() + rect.width() * meter_pos(hold);
+        p.line_segment([Pos2::new(x, rect.top()), Pos2::new(x, rect.bottom())], Stroke::new(1.5_f32, if hold >= 1.0 { theme::REC } else { theme::TEXT }));
+    }
+    let x0 = rect.left() + rect.width() * meter_pos(1.0);
+    p.line_segment([Pos2::new(x0, rect.top()), Pos2::new(x0, rect.bottom())], Stroke::new(1.0_f32, theme::faint(theme::REC, 110)));
+}
+
+/// Track `ti`'s volume as a horizontal slider in `rect` (compact rows).
+fn volume_row_slider(ui: &mut egui::Ui, app: &mut App, ti: usize, v: &TrackView, rect: Rect) {
+    let (m, resp) = mini_at(ui, rect, egui::Id::new(("mix_vol", ti)), if v.vlane.is_some() { "vol auto" } else { "vol" }, v.vals[0], Ctl::Vol.range(), Ctl::Vol.default(), false, v.vlane);
+    app.mixer.fader_rects.push(rect);
+    resp.on_hover_text(volume_tip(v));
+    if let Some(x) = m.value {
+        app.mixer_set(ti, Ctl::Vol, x, m.fresh);
+    }
+}
+
+fn volume_tip(v: &TrackView) -> String {
+    let auto_txt = if v.vlane.is_some() { "\nauto: its volume lane scales it (the mark)" } else { "" };
+    format!("Volume {:.0} % (double-click: 100){auto_txt}", v.vals[0])
+}
+
+/// Split `r` left to right into pieces of the given widths (the last
+/// takes what is left when its width is 0), `gap` apart.
+fn split_h(r: Rect, widths: &[f32], gap: f32) -> Vec<Rect> {
+    let mut x = r.left();
+    widths
+        .iter()
+        .enumerate()
+        .map(|(i, w)| {
+            let w = if *w <= 0.0 && i == widths.len() - 1 { (r.right() - x).max(0.0) } else { *w };
+            let piece = Rect::from_min_size(Pos2::new(x, r.top()), Vec2::new(w, r.height()));
+            x += w + gap;
+            piece
+        })
+        .collect()
+}
+
+fn strip(ui: &mut egui::Ui, app: &mut App, ti: usize, rect: Rect) {
+    let mx = Metrics::get();
     let color = track_color(ti);
     let selected = app.selected == Some(ti);
     let painter = ui.painter().clone();
     painter.rect_filled(rect, CornerRadius::same(6), if selected { theme::faint(color, 34) } else { theme::PANEL });
     painter.rect_filled(Rect::from_min_size(rect.left_top(), Vec2::new(rect.width(), 3.0)), CornerRadius::same(2), color);
-    let song = app.doc.song();
-    let tr = &song.tracks[ti];
-    let name = tr.name.clone();
-    let muted = matches!(score::attr(&tr.attrs, "mute"), Some("1"));
-    let solo = matches!(score::attr(&tr.attrs, "solo"), Some("1"));
-    let ins = song.instrument_for_track(tr);
-    let sound = match ins {
-        Some(i) => i.name.clone(),
-        None if tr.is_percussion() => "Drum kit".to_string(),
-        None => score::notes::gm_name(tr.program).to_string(),
-    };
-    let tag = crate::sound_picker::kind_tag(ins);
-    let vals = [Ctl::Vol, Ctl::Pan, Ctl::Reverb, Ctl::Chorus].map(|c| c.value(tr).round());
-    // the lanes' values at the playhead (written time)
-    let pos = app.play_pos();
-    let vlane = score::Automation::value_at(song.automation_points(ti, "volume"), pos);
-    let plane = score::Automation::value_at(song.automation_points(ti, "pan"), pos);
-    let level = app.mixer.levels.get(ti).copied().unwrap_or(0.0);
-    let hold = app.mixer.holds.get(ti).map(|h| h.0).unwrap_or(0.0);
-
+    let v = TrackView::of(app, ti);
     let inner = rect.shrink2(Vec2::new(4.0, 5.0));
-    let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(egui::Layout::top_down(egui::Align::Min)));
-    ui.spacing_mut().item_spacing.y = 3.0;
-    let row_h = if touch { 26.0 } else { 17.0 };
-    // name: tap selects
-    let lbl = ui.add(egui::Button::new(RichText::new(&name).strong().color(if muted { TEXT_DIM } else { theme::TEXT })).frame(false).min_size(Vec2::new(inner.width(), row_h)).truncate());
-    if lbl.on_hover_text(format!("{name}: tap to select the track")).clicked() {
-        app.selected = Some(ti);
-        app.grid.col = ti;
-        app.roll.selection.clear();
-    }
-    // the bottom rows have a fixed height and the fader takes the rest; a
-    // short strip leaves the sound button out (the track list shows it)
-    let small_h = if touch { 26.0 } else { 16.0 };
-    let bottom = small_h * 3.0 + row_h + 3.0 * 5.0 + 2.0;
-    if inner.bottom() - ui.cursor().min.y - bottom > row_h + 3.0 + 60.0 {
-        let b = egui::Button::new(RichText::new(format!("{tag} {sound}")).small().color(theme::TEXT)).fill(theme::PANEL_2).min_size(Vec2::new(inner.width(), row_h)).truncate();
-        if ui.add(b).on_hover_text("Change this track's sound").clicked() {
+    let (row_h, small_h, gap) = (mx.row_h, mx.small_h, mx.gap);
+    // from the bottom up: M and S, chorus, reverb, pan; then the name at
+    // the top, the sound under it when there is room, the fader between
+    let ms = Rect::from_min_max(Pos2::new(inner.left(), inner.bottom() - row_h), inner.right_bottom());
+    let cho = Rect::from_min_size(Pos2::new(inner.left(), ms.top() - gap - small_h), Vec2::new(inner.width(), small_h));
+    let rev = cho.translate(Vec2::new(0.0, -(small_h + gap)));
+    let pan = rev.translate(Vec2::new(0.0, -(small_h + gap)));
+    let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(inner));
+    name_button(&mut ui, app, ti, &v, Rect::from_min_size(inner.left_top(), Vec2::new(inner.width(), row_h)));
+    let mut top = inner.top() + row_h + gap;
+    if pan.top() - gap - top - (row_h + gap) >= mx.fader_min + 20.0 {
+        let b = egui::Button::new(RichText::new(&v.sound).small().color(theme::TEXT)).fill(theme::PANEL_2).truncate();
+        if ui.put(Rect::from_min_size(Pos2::new(inner.left(), top), Vec2::new(inner.width(), row_h)), b).on_hover_text("Change this track's sound").clicked() {
             app.open_picker(ti);
         }
+        top += row_h + gap;
     }
-    let top = ui.cursor().min.y;
-    let fader_h = (inner.bottom() - top - bottom).max(30.0);
-    let area = Rect::from_min_size(Pos2::new(inner.left(), top), Vec2::new(inner.width(), fader_h));
-    ui.allocate_rect(area, Sense::hover());
+    let area = Rect::from_min_max(Pos2::new(inner.left(), top), Pos2::new(inner.right(), pan.top() - gap));
+    let touch = crate::platform::touch_first();
     let meter_w = if touch { 12.0 } else { 9.0 };
     let fader_w = if touch { 30.0 } else { 22.0 };
     let meter_r = Rect::from_min_size(Pos2::new(area.left() + 2.0, area.top()), Vec2::new(meter_w, area.height()));
     let fader_r = Rect::from_min_size(Pos2::new(meter_r.right() + 6.0, area.top()), Vec2::new(fader_w, area.height()));
-    meter(&ui, meter_r, level, hold);
-    let (m, resp) = fader(&mut ui, fader_r, egui::Id::new(("mix_vol", ti)), vals[0], Ctl::Vol.range(), Ctl::Vol.default(), vlane, color);
+    meter(&ui, meter_r, v.level, v.hold);
+    let (m, resp) = fader(&mut ui, fader_r, egui::Id::new(("mix_vol", ti)), v.vals[0], Ctl::Vol.range(), Ctl::Vol.default(), v.vlane, color);
     app.mixer.fader_rects.push(fader_r);
-    let auto_txt = if vlane.is_some() { "\nauto: its volume lane scales it (blue mark)" } else { "" };
-    resp.on_hover_text(format!("Volume {:.0} % (double-click: 100){auto_txt}", vals[0]));
-    if let Some(v) = m.value {
-        app.mixer_set(ti, Ctl::Vol, v, m.fresh);
+    resp.on_hover_text(volume_tip(&v));
+    if let Some(x) = m.value {
+        app.mixer_set(ti, Ctl::Vol, x, m.fresh);
     }
-    // the value and "auto" beside the fader
+    // the value, "auto" and the level in dB beside the fader
     let tx = fader_r.right() + 4.0;
-    painter.text(Pos2::new(tx, area.top()), Align2::LEFT_TOP, format!("{:.0}", vals[0]), FontId::proportional(11.0), theme::TEXT);
-    if vlane.is_some() {
+    painter.text(Pos2::new(tx, area.top()), Align2::LEFT_TOP, format!("{:.0}", v.vals[0]), FontId::proportional(11.0), theme::TEXT);
+    if v.vlane.is_some() {
         painter.text(Pos2::new(tx, area.top() + 14.0), Align2::LEFT_TOP, "auto", FontId::proportional(10.0), theme::ACCENT_2);
     }
-    let db = if level > 0.0 { format!("{:.0}", 20.0 * level.log10()) } else { "−∞".into() };
-    painter.text(Pos2::new(tx, area.bottom()), Align2::LEFT_BOTTOM, db, FontId::proportional(10.0), TEXT_DIM);
-    let _ = now;
+    painter.text(Pos2::new(tx, area.bottom()), Align2::LEFT_BOTTOM, db_short(v.level), FontId::proportional(10.0), TEXT_DIM);
+    knobs(&mut ui, app, ti, &v, [pan, rev, cho]);
+    let half = split_h(ms, &[(inner.width() - 4.0) / 2.0, 0.0], 4.0);
+    mute_solo(&mut ui, app, ti, &v, [half[0], half[1]]);
+}
 
-    let (m, resp) = mini(&mut ui, egui::Id::new(("mix_pan", ti)), if plane.is_some() { "auto" } else { "pan" }, vals[1], Ctl::Pan.range(), Ctl::Pan.default(), true, plane, small_h);
-    resp.on_hover_text(if plane.is_some() { "Pan: its pan lane decides while it exists (orange mark); this is the track's own pan. Double-click: centre" } else { "Pan (double-click: centre)" });
+/// A level in whole dB ("−12"), "−∞" for silence.
+fn db_short(level: f32) -> String {
+    if level > 0.0 { format!("{:.0}", 20.0 * level.log10()) } else { "−∞".into() }
+}
+
+/// The output's peak as the master shows it ("pk −3.2").
+fn peak_text(app: &App) -> String {
+    let peak = app.mixer.out_hold[0].0.max(app.mixer.out_hold[1].0);
+    if peak > 0.0 { format!("pk {:.1}", 20.0 * peak.log10()) } else { "pk −∞".into() }
+}
+
+/// The master level's fader or slider and its gesture.
+fn master_moved(app: &mut App, m: Moved) {
     if let Some(v) = m.value {
-        app.mixer_set(ti, Ctl::Pan, v, m.fresh);
+        app.master_set(v, m.fresh);
     }
-    let (m, resp) = mini(&mut ui, egui::Id::new(("mix_rev", ti)), "rev", vals[2], Ctl::Reverb.range(), Ctl::Reverb.default(), false, None, small_h);
-    resp.on_hover_text("Reverb send: how much of the track goes to the song's reverb (double-click: 0, dry)");
-    if let Some(v) = m.value {
-        app.mixer_set(ti, Ctl::Reverb, v, m.fresh);
+}
+
+fn master_tip(master: f32) -> String {
+    format!("Master level {master:.0} % (the song's master:, before the limiter; double-click: 100)")
+}
+
+fn limit_tip(app: &App) -> String {
+    format!("The master limiter took {} off lately and the chip mix's limiter {} (0 dB: nothing). Lower the master level or a loud track if it stays on.", reduction_text(app.mixer.limit.0), reduction_text(app.mixer.chip_limit.0))
+}
+
+/// The clip light in `rect`: lit while latched, a tap clears it.
+fn clip_light(ui: &mut egui::Ui, app: &mut App, rect: Rect) {
+    let clipped = app.handle.status.clipped.load(Ordering::Relaxed);
+    if rect_button(ui, rect, egui::Id::new("mix_clip"), if clipped { "CLIP" } else { "clip" }, clipped, theme::REC).on_hover_text("Lights when the mix would have passed full scale and the master limiter held it; stays lit until you tap it").clicked() {
+        app.handle.status.clipped.store(false, Ordering::Relaxed);
     }
-    let (m, resp) = mini(&mut ui, egui::Id::new(("mix_cho", ti)), "cho", vals[3], Ctl::Chorus.range(), Ctl::Chorus.default(), false, None, small_h);
-    resp.on_hover_text("Chorus send (double-click: 0)");
-    if let Some(v) = m.value {
-        app.mixer_set(ti, Ctl::Chorus, v, m.fresh);
-    }
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 4.0;
-        let w = (inner.width() - 4.0) / 2.0;
-        let mb = ui.add(egui::Button::new(RichText::new("M").strong().color(if muted { Color32::BLACK } else { TEXT_DIM })).fill(if muted { theme::WARN } else { theme::PANEL_2 }).min_size(Vec2::new(w, row_h)));
-        if mb.on_hover_text("Mute").clicked() {
-            app.toggle_mute(ti);
+}
+
+/// The compact layout for a short dock: the master as a fixed row at the
+/// top, then one row per track, scrolling vertically.
+fn compact_panel(ui: &mut egui::Ui, app: &mut App, rect: Rect, mx: Metrics) {
+    let row_h = mx.row_h;
+    let gap = 6.0;
+    let master_r = Rect::from_min_size(rect.left_top(), Vec2::new(rect.width(), row_h + 6.0));
+    let mut mui = ui.new_child(egui::UiBuilder::new().max_rect(master_r));
+    master_row(&mut mui, app, master_r, mx);
+    let rows_r = Rect::from_min_max(Pos2::new(rect.left(), master_r.bottom() + 4.0), rect.right_bottom());
+    let n = app.doc.song().tracks.len();
+    app.mixer.fader_rects.clear();
+    let mut rui = ui.new_child(egui::UiBuilder::new().max_rect(rows_r));
+    egui::ScrollArea::vertical().id_salt("mixer_rows").auto_shrink([false, false]).show(&mut rui, |ui| {
+        let w = ui.available_width();
+        for ti in 0..n {
+            let (r, _) = ui.allocate_exact_size(Vec2::new(w, row_h + 6.0), Sense::hover());
+            let mut sui = ui.new_child(egui::UiBuilder::new().max_rect(r));
+            track_row(&mut sui, app, ti, r, mx, gap);
         }
-        let sb = ui.add(egui::Button::new(RichText::new("S").strong().color(if solo { Color32::BLACK } else { TEXT_DIM })).fill(if solo { theme::ACCENT } else { theme::PANEL_2 }).min_size(Vec2::new(w, row_h)));
-        if sb.on_hover_text("Solo").clicked() {
-            app.toggle_solo(ti);
+        if n == 0 {
+            ui.label(RichText::new("No tracks yet: + Add track in the track list").color(TEXT_DIM));
         }
     });
 }
 
-fn master_strip(ui: &mut egui::Ui, app: &mut App, rect: Rect, now: f64) {
-    let touch = crate::platform::touch_first();
+/// Widths of a compact row's pieces for a row `w` wide: name, meter,
+/// volume, pan, reverb, chorus, M, S.
+fn row_widths(w: f32, row_h: f32, gap: f32) -> [f32; 8] {
+    let ms = row_h * 1.3;
+    let rest = (w - 6.0 - ms * 2.0 - gap * 7.0).max(160.0);
+    [rest * 0.17, rest * 0.12, rest * 0.22, rest * 0.17, rest * 0.16, rest * 0.16, ms, ms]
+}
+
+fn track_row(ui: &mut egui::Ui, app: &mut App, ti: usize, rect: Rect, mx: Metrics, gap: f32) {
+    let color = track_color(ti);
+    let painter = ui.painter().clone();
+    let selected = app.selected == Some(ti);
+    painter.rect_filled(rect.shrink2(Vec2::new(0.0, 1.0)), CornerRadius::same(5), if selected { theme::faint(color, 34) } else { theme::PANEL });
+    painter.rect_filled(Rect::from_min_size(rect.left_top() + Vec2::new(0.0, 1.0), Vec2::new(3.0, rect.height() - 2.0)), CornerRadius::same(2), color);
+    let v = TrackView::of(app, ti);
+    let inner = Rect::from_min_max(Pos2::new(rect.left() + 6.0, rect.top() + 3.0), Pos2::new(rect.right(), rect.bottom() - 3.0));
+    let p = split_h(inner, &row_widths(rect.width(), mx.row_h, gap), gap);
+    name_button(ui, app, ti, &v, p[0]);
+    let meter_r = p[1].shrink2(Vec2::new(0.0, inner.height() * 0.25));
+    hmeter(ui, meter_r, v.level, v.hold);
+    volume_row_slider(ui, app, ti, &v, p[2]);
+    knobs(ui, app, ti, &v, [p[3], p[4], p[5]]);
+    mute_solo(ui, app, ti, &v, [p[6], p[7]]);
+}
+
+/// The master as one row (compact layout): name, stereo meter, the master
+/// slider, the peak, the limiter's reduction and the clip light.
+fn master_row(ui: &mut egui::Ui, app: &mut App, rect: Rect, mx: Metrics) {
+    let painter = ui.painter().clone();
+    painter.rect_filled(rect, CornerRadius::same(5), theme::PANEL);
+    painter.rect_filled(Rect::from_min_size(rect.left_top(), Vec2::new(3.0, rect.height())), CornerRadius::same(2), theme::ACCENT);
+    let gap = 6.0;
+    let inner = Rect::from_min_max(Pos2::new(rect.left() + 6.0, rect.top() + 3.0), Pos2::new(rect.right(), rect.bottom() - 3.0));
+    let w = row_widths(rect.width(), mx.row_h, gap);
+    // the same columns as the track rows: name, meter, slider; then the
+    // texts and the clip light over pan / reverb / chorus / M S
+    let p = split_h(inner, &[w[0], w[1], w[2], w[3], w[4], w[5] + w[6] + w[7] + gap * 2.0], gap);
+    let master = score::master_percent(app.doc.song());
+    ui.put(p[0], egui::Label::new(RichText::new("Master").strong()).selectable(false));
+    let m = p[1].shrink2(Vec2::new(0.0, inner.height() * 0.18));
+    let (top, bottom) = (Rect::from_min_max(m.left_top(), Pos2::new(m.right(), m.center().y - 1.0)), Rect::from_min_max(Pos2::new(m.left(), m.center().y + 1.0), m.right_bottom()));
+    hmeter(ui, top, app.mixer.out[0], app.mixer.out_hold[0].0);
+    hmeter(ui, bottom, app.mixer.out[1], app.mixer.out_hold[1].0);
+    let (mv, resp) = mini_at(ui, p[2], egui::Id::new("mix_master"), "master", master, (0.0, 200.0), 100.0, false, None);
+    resp.on_hover_text(master_tip(master));
+    master_moved(app, mv);
+    let room = score::reverb_type(app.doc.song());
+    ui.put(p[3], egui::Label::new(RichText::new(peak_text(app)).small().color(TEXT_DIM)).selectable(false)).on_hover_text(format!("The output's peak lately, in dB of full scale. Reverb: {} {:.1} s (Song tab)", room.name(), score::reverb_time(app.doc.song())));
+    let lim = app.mixer.limit.0.min(app.mixer.chip_limit.0);
+    let lt = limit_tip(app);
+    ui.put(p[4], egui::Label::new(RichText::new(format!("limit {}", reduction_text(lim))).small().color(if lim < 0.9999 { theme::ACCENT } else { TEXT_DIM })).selectable(false)).on_hover_text(lt);
+    clip_light(ui, app, p[5]);
+}
+
+fn master_strip(ui: &mut egui::Ui, app: &mut App, rect: Rect) {
+    let mx = Metrics::get();
     let painter = ui.painter().clone();
     painter.rect_filled(rect, CornerRadius::same(6), theme::PANEL);
     painter.rect_filled(Rect::from_min_size(rect.left_top(), Vec2::new(rect.width(), 3.0)), CornerRadius::same(2), theme::ACCENT);
     let inner = rect.shrink2(Vec2::new(5.0, 5.0));
-    let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(egui::Layout::top_down(egui::Align::Min)));
-    ui.spacing_mut().item_spacing.y = 3.0;
-    let row_h = if touch { 26.0 } else { 17.0 };
+    let (row_h, gap) = (mx.row_h, mx.gap);
     let master = score::master_percent(app.doc.song());
-    ui.add_sized(Vec2::new(inner.width(), row_h), egui::Label::new(RichText::new("Master").strong()).selectable(false));
+    let row = |k: f32| Rect::from_min_size(Pos2::new(inner.left(), inner.top() + k * (row_h + gap)), Vec2::new(inner.width(), row_h));
+    ui.put(row(0.0), egui::Label::new(RichText::new("Master").strong()).selectable(false));
     let room = score::reverb_type(app.doc.song());
-    ui.add_sized(Vec2::new(inner.width(), row_h), egui::Label::new(RichText::new(format!("{} {:.1} s", room.name(), score::reverb_time(app.doc.song()))).small().color(TEXT_DIM)).selectable(false)).on_hover_text("The song's reverb room and decay (Song tab)");
-    let clipped = app.handle.status.clipped.load(Ordering::Relaxed);
-    let bottom = row_h * 2.0 + 3.0 * 3.0;
-    let top = ui.cursor().min.y;
-    let area = Rect::from_min_size(Pos2::new(inner.left(), top), Vec2::new(inner.width(), (inner.bottom() - top - bottom).max(40.0)));
-    ui.allocate_rect(area, Sense::hover());
+    ui.put(row(1.0), egui::Label::new(RichText::new(format!("{} {:.1} s", room.name(), score::reverb_time(app.doc.song()))).small().color(TEXT_DIM)).selectable(false)).on_hover_text("The song's reverb room and decay (Song tab)");
+    // from the bottom: the clip light, the chip limiter; the fader between
+    let clip_r = Rect::from_min_max(Pos2::new(inner.left(), inner.bottom() - row_h), inner.right_bottom());
+    let chips_r = clip_r.translate(Vec2::new(0.0, -(row_h + gap)));
+    let area = Rect::from_min_max(Pos2::new(inner.left(), row(1.0).bottom() + gap), Pos2::new(inner.right(), chips_r.top() - gap));
+    let touch = crate::platform::touch_first();
     let mw = if touch { 10.0 } else { 8.0 };
     let fader_w = if touch { 30.0 } else { 22.0 };
     let ml = Rect::from_min_size(Pos2::new(area.left() + 2.0, area.top()), Vec2::new(mw, area.height()));
     let mr = Rect::from_min_size(Pos2::new(ml.right() + 2.0, area.top()), Vec2::new(mw, area.height()));
-    meter(&ui, ml, app.mixer.out[0], app.mixer.out_hold[0].0);
-    meter(&ui, mr, app.mixer.out[1], app.mixer.out_hold[1].0);
+    meter(ui, ml, app.mixer.out[0], app.mixer.out_hold[0].0);
+    meter(ui, mr, app.mixer.out[1], app.mixer.out_hold[1].0);
     let fr = Rect::from_min_size(Pos2::new(mr.right() + 6.0, area.top()), Vec2::new(fader_w, area.height()));
-    let (m, resp) = fader(&mut ui, fr, egui::Id::new("mix_master"), master, (0.0, 200.0), 100.0, None, theme::ACCENT);
-    resp.on_hover_text(format!("Master level {master:.0} % (the song's master:, before the limiter; double-click: 100)"));
-    if let Some(v) = m.value {
-        app.master_set(v, m.fresh);
-    }
+    let (m, resp) = fader(ui, fr, egui::Id::new("mix_master"), master, (0.0, 200.0), 100.0, None, theme::ACCENT);
+    resp.on_hover_text(master_tip(master));
+    master_moved(app, m);
+    // four short texts in a column right of the fader, top and bottom pairs
+    // (the strip's minimum height leaves room for all four)
     let tx = fr.right() + 4.0;
-    painter.text(Pos2::new(tx, area.top()), Align2::LEFT_TOP, format!("{master:.0} %"), FontId::proportional(11.0), theme::TEXT);
-    let peak = app.mixer.out_hold[0].0.max(app.mixer.out_hold[1].0);
-    let pk = if peak > 0.0 { format!("pk {:.1}", 20.0 * peak.log10()) } else { "pk −∞".into() };
-    painter.text(Pos2::new(tx, area.top() + 15.0), Align2::LEFT_TOP, pk, FontId::proportional(10.0), TEXT_DIM);
-    painter.text(Pos2::new(tx, area.bottom() - 14.0), Align2::LEFT_BOTTOM, "limit", FontId::proportional(10.0), TEXT_DIM);
     let lim = app.mixer.limit.0.min(app.mixer.chip_limit.0);
-    painter.text(Pos2::new(tx, area.bottom()), Align2::LEFT_BOTTOM, reduction_text(lim), FontId::proportional(10.0), if lim < 0.9999 { theme::ACCENT } else { TEXT_DIM });
-    let _ = now;
-    // what the limiters take off, and the clip light
-    let lim_tip = format!("The master limiter took {} off lately and the chip mix's limiter {} (0 dB: nothing). Lower the master level or a loud track if it stays on.", reduction_text(app.mixer.limit.0), reduction_text(app.mixer.chip_limit.0));
-    ui.add_sized(Vec2::new(inner.width(), row_h), egui::Label::new(RichText::new(format!("chips {}", reduction_text(app.mixer.chip_limit.0))).small().color(TEXT_DIM)).selectable(false)).on_hover_text(lim_tip);
-    let clip = egui::Button::new(RichText::new(if clipped { "CLIP" } else { "clip" }).strong().color(if clipped { Color32::BLACK } else { TEXT_DIM })).fill(if clipped { theme::REC } else { theme::PANEL_2 }).min_size(Vec2::new(inner.width(), row_h));
-    if ui.add(clip).on_hover_text("Lights when the mix would have passed full scale and the master limiter held it; stays lit until you tap it").clicked() {
-        app.handle.status.clipped.store(false, Ordering::Relaxed);
-    }
+    let font = FontId::proportional(10.0);
+    painter.text(Pos2::new(tx, area.top()), Align2::LEFT_TOP, format!("{master:.0} %"), FontId::proportional(11.0), theme::TEXT);
+    painter.text(Pos2::new(tx, area.top() + 15.0), Align2::LEFT_TOP, peak_text(app), font.clone(), TEXT_DIM);
+    painter.text(Pos2::new(tx, area.bottom() - 13.0), Align2::LEFT_BOTTOM, "limit", font.clone(), TEXT_DIM);
+    painter.text(Pos2::new(tx, area.bottom()), Align2::LEFT_BOTTOM, reduction_text(lim), font, if lim < 0.9999 { theme::ACCENT } else { TEXT_DIM });
+    let lt = limit_tip(app);
+    ui.put(chips_r, egui::Label::new(RichText::new(format!("chips {}", reduction_text(app.mixer.chip_limit.0))).small().color(TEXT_DIM)).selectable(false)).on_hover_text(lt);
+    clip_light(ui, app, clip_r);
 }
 
 #[cfg(test)]
@@ -709,6 +970,69 @@ mod tests {
             let comp = app.doc.song().tracks.iter().find(|t| t.name == "Comp").expect("a comp track");
             assert_eq!(score::attr(&comp.attrs, "reverb"), want, "{preset}");
         }
+    }
+
+    /// Run the panel in a window of `h` points and return the volume
+    /// controls' rects and whether it was compact.
+    fn panel_at(app: &mut App, ctx: &egui::Context, h: f32, time: f64, events: Vec<egui::Event>) {
+        let raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1000.0, h))), time: Some(time), events, ..Default::default() };
+        let _ = ctx.run(raw, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| mixer_panel(ui, app));
+        });
+    }
+
+    /// A body shorter than a whole strip is drawn compact, so a strip is
+    /// never cut off; taller, the strips keep at least their shortest fader.
+    #[test]
+    fn a_short_body_turns_compact_and_a_strip_is_never_cut_off() {
+        let mut app = app("gm");
+        let ctx = egui::Context::default();
+        let mx = Metrics::get();
+        let mut t = 0.0;
+        let mut seen = (false, false);
+        for h in (60..520).step_by(10) {
+            t += 0.02;
+            panel_at(&mut app, &ctx, h as f32, t, vec![]);
+            panel_at(&mut app, &ctx, h as f32, t + 0.01, vec![]);
+            let body = h as f32 - 16.0; // the central panel's margins
+            seen = (seen.0 || app.mixer.compact, seen.1 || !app.mixer.compact);
+            if app.mixer.compact {
+                assert!(body < mx.strip_min() + 1.0, "{h}: compact although a strip fits");
+            } else {
+                for r in &app.mixer.fader_rects {
+                    assert!(r.height() >= mx.fader_min - 0.5, "{h}: a fader of {} pt", r.height());
+                    assert!(r.bottom() <= h as f32, "{h}: the strip runs off the bottom");
+                }
+            }
+        }
+        assert_eq!(seen, (true, true), "both layouts drawn");
+    }
+
+    /// The compact rows: a drag on a volume slider is one undo step, as on
+    /// a fader.
+    #[test]
+    fn a_compact_volume_drag_is_one_step() {
+        let mut app = app("gm");
+        let ctx = egui::Context::default();
+        panel_at(&mut app, &ctx, 110.0, 0.0, vec![]);
+        panel_at(&mut app, &ctx, 110.0, 0.02, vec![]);
+        assert!(app.mixer.compact);
+        assert_eq!(app.mixer.fader_rects.len(), app.doc.song().tracks.len());
+        let r = app.mixer.fader_rects[0];
+        let before = app.doc.undo_labels().count();
+        let press = |p: Pos2, pressed: bool| egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        let start = Pos2::new(r.left() + r.width() * 0.6, r.center().y);
+        let mut t = 0.1;
+        panel_at(&mut app, &ctx, 110.0, t, vec![egui::Event::PointerMoved(start), press(start, true)]);
+        for k in 1..=6 {
+            t += 0.02;
+            panel_at(&mut app, &ctx, 110.0, t, vec![egui::Event::PointerMoved(Pos2::new(start.x - k as f32 * 6.0, start.y))]);
+        }
+        panel_at(&mut app, &ctx, 110.0, t + 0.02, vec![press(Pos2::new(start.x - 36.0, start.y), false)]);
+        assert_eq!(app.doc.undo_labels().count(), before + 1);
+        assert_eq!(app.doc.undo_labels().next(), Some("mixer volume"));
+        let vol: f32 = score::attr(&app.doc.song().tracks[0].attrs, "vol").unwrap().parse().unwrap();
+        assert!(vol < 100.0, "{vol}");
     }
 
     #[test]

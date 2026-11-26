@@ -473,8 +473,13 @@ level and controls side by side, and the song's master level.
   it had to, and stays lit until you tap it. The room's name and decay
   are shown above (change them in the Song tab).
 
-On a tablet the strips are finger-sized and the faders wide; drag the
-dock's top edge up for longer faders.
+When the dock is too short for whole strips (a small window, a tablet),
+the mixer turns compact: the master is a row at the top (its slider,
+stereo meter, peak, limiter reduction and clip light) and each track is one
+row under it with its name, a meter, a volume slider, pan, reverb, chorus,
+M and S, scrolling up and down; the gestures are the same. Drag the dock's
+top edge up to get the strips back. On a tablet every control is
+finger-sized.
 
 ## Saving and exporting
 
