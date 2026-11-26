@@ -533,16 +533,57 @@ finger-sized.
   file reads its key signature into `key:` and each track's starting CC 7,
   CC 10, CC 91 and CC 93 into `vol=`, `pan=`, `reverb=` and `chorus=`.
   `retromusiclab song.score --export-midi out.mid` does the same headless.
-- **File > Export > WAV audio** renders the song to 16-bit stereo in the
-  background; the status bar counts the percent, then shows the length and
-  peak. A song with reverb or chorus gets its tail: the export goes on
-  after the last note until the tail falls under −80 dBFS (at most 6 s more).
-  **Normalise audio exports** (a check item in File > Export, on by
-  default, remembered) scales the export so its loudest moment is at
+- **File > Export > Audio…** renders the song to an audio file in the
+  background; the status bar counts the percent, then shows the length,
+  the peak, the normalise gain and the file size (`Exported song.flac
+  (127.0 s, peak 0.89, normalised +4.5 dB, 14.2 MB)`). The file name's
+  extension picks the format, and the save dialog lists the four (on the
+  tablet the browser has a button per format instead):
+  - **FLAC** (`.flac`): lossless, about half the size of a WAV; for an
+    archive or another program.
+  - **MP3** (`.mp3`): about 190 kbit/s (LAME V2), for a phone, a chat or a
+    video; the file carries LAME's Info frame, so players start on the
+    first sample and show the right length.
+  - **OGG Vorbis** (`.ogg`): about 160 kbit/s (q5), smaller than an MP3 at
+    the same quality.
+  - **WAV** (`.wav`): uncompressed, as before.
+
+  The last format used is remembered and is the next export's default
+  extension. **WAV bit depth** (16 or 24, remembered) sets WAV and FLAC:
+  24-bit keeps quiet fades finer. **Quality** (Smaller, Standard, Best,
+  remembered) sets MP3 (LAME V5 / V2 / V0, about 130 / 190 / 245 kbit/s)
+  and OGG (q3 / q5 / q8, about 112 / 160 / 256 kbit/s). The tablet build
+  writes FLAC and WAV only: the MP3 and Vorbis encoders are C libraries
+  the Android build leaves out.
+
+  Every file carries the song's tags: the title, the Song tab's **Artist**
+  and **Album** (`artist:` and `album:` in the file), the year and `Retro
+  Music Lab` as the encoder, as comments in FLAC and OGG, ID3v2 in MP3 and
+  a LIST/INFO chunk at the end of a WAV (only when the song has a title,
+  artist or album). A song with reverb or chorus gets its tail: the export
+  goes on after the last note until the tail falls under −80 dBFS (at most
+  6 s more). **Normalise audio exports** (a check item in File > Export, on
+  by default, remembered) scales the export so its loudest moment is at
   −1 dBFS and the status line says by how much (`normalised +9.4 dB`);
   silence is left alone. Off, the file is the mix as it plays (the
-  `master:` level included). `retromusiclab song.score --render out.wav`
-  does the same headless, writing the raw mix unless you add `--normalize`.
+  `master:` level included). `retromusiclab song.score --render out.flac`
+  does the same headless (the extension picks the format; `--bits 24`,
+  `--quality best`), writing the raw mix unless you add `--normalize`.
+- **File > Export > Stems…** asks for a folder (on the tablet: a name for
+  a new folder) and writes one file per track into it, `01 Lead.flac`,
+  `02 Bass.flac` and so on, in the last audio export's format (the menu
+  item names it: *Stems (FLAC)…*). Each stem is the song with that track
+  soloed, with its own share of the reverb and the chorus, and every stem
+  is as long as the whole mix (its tail included), so they line up at zero
+  in any editor and add up to the mix. Muted tracks are skipped (with a
+  solo on, the tracks not soloed), and the status line names them.
+  Normalise gives every stem the one gain that puts the full mix at
+  −1 dBFS, so the stems still add up to the normalised mix. The master
+  limiter acts on the sum and cannot be split, so the stems are written
+  without it: where the limiter worked (a mix pushed past full scale with
+  `master:`) the sum of the stems is louder there than the mix export.
+  `retromusiclab song.score --stems DIR --format flac` does the same
+  headless.
 - **File > Export > NSF (NES music)** writes the NES tracks as an NSF file
   for NES music players and the console, looping from the start. It plays
   what Hardware accurate plays (echoes, section sounds and transpose,
@@ -678,7 +719,9 @@ The Android build (`../chipsmith-android`, its README covers building it)
 is the same app on a touch screen: tap where a mouse clicks, long-press
 where it right-clicks, two fingers to pinch and pan the roll, several
 fingers on the big piano keys and the pads at once. Files open and save
-through an in-app browser on the app's documents folder. MIDI in and out
+through an in-app browser on the app's documents folder; File > Export >
+Audio there has a button per format (FLAC and WAV: the MP3 and Vorbis
+encoders are not in the Android build), and Stems names a new folder. MIDI in and out
 work over USB OTG, with hot-plug. Sound goes out through AAudio, Android's
 current audio API; Setup tab > Output > Audio engine switches to the older
 OpenSL ES path at the next start, and the app falls back to it by itself if
@@ -712,12 +755,20 @@ Headless, no window or audio device:
 ```sh
 retromusiclab song.score --check        # validate; exit 1 on errors
 retromusiclab song.score --render out.wav [--seconds N] [--normalize]
+retromusiclab song.score --render out.flac --bits 24   # the extension picks: .wav .flac .mp3 .ogg
+retromusiclab song.score --render out.mp3 --quality best  # low|standard|best (MP3 V5/V2/V0, OGG q3/q5/q8)
+retromusiclab song.score --stems DIR --format flac [--normalize]  # one file per playing track
 retromusiclab song.score --nsf out.nsf  # NES tracks as an NSF
 retromusiclab song.score --export-midi out.mid  # a MIDI file, as Export > MIDI file
 retromusiclab song.mid --save song.score    # convert (MIDI to score)
 retromusiclab song.score --save out.mid     # convert (the extension picks: .mid/.midi is MIDI)
 retromusiclab --demo c64 --save demo.score  # write a demo to study
 ```
+
+An unknown extension is an error that lists the known ones; a format the
+build has no encoder for (MP3 and OGG on Android) says so. `--bits` (16 or
+24) sets WAV and FLAC, `--quality` MP3 and OGG; `--normalize` puts the peak
+at −1 dBFS (stems: all by the full mix's gain).
 
 `--screenshot out.ppm [--frames N]` renders N frames (default 30), writes
 the window as a PPM and quits. `--picker song|gm|chips|samples|presets|advanced`

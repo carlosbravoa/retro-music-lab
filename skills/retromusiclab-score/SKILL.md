@@ -61,6 +61,9 @@ Headless flags, no window or audio device needed:
 retromusiclab song.score --check                   # validate, exit 1 on errors
 retromusiclab song.score --render out.wav --seconds 20 # offline render
 retromusiclab song.score --render out.wav --normalize  # whole song (+ reverb tail), peak at -1 dBFS
+retromusiclab song.score --render out.flac --normalize # by extension: .wav .flac .mp3 .ogg (tags: title, artist:, album:)
+retromusiclab song.score --render out.mp3 --quality best # MP3/OGG: low|standard|best; WAV/FLAC: --bits 16|24
+retromusiclab song.score --stems stems/ --format flac  # one file per playing track, all the mix's length
 retromusiclab song.score --nsf out.nsf             # NES tracks as a looping NSF
 retromusiclab --demo nes --save nes.score          # write a demo to study
 retromusiclab song.mid --save song.score           # MIDI -> .score (GM tracks)

@@ -10,7 +10,8 @@ open song over MCP.
 ![Retro Music Lab with the NES demo](docs/img/main.png)
 
 Songs are plain text (`.score` v2, see `docs/score-format-v2.md`) and export
-to MIDI, WAV and, for NES songs, NSF. **The manual, with every feature in
+to MIDI, audio (FLAC, MP3, OGG Vorbis or WAV, with tags, and one file per
+track as stems) and, for NES songs, NSF. **The manual, with every feature in
 the order you meet it, is [docs/manual.md](docs/manual.md).** Scope and
 milestones: `SCOPE.md`.
 
@@ -47,7 +48,8 @@ retromusiclab                          # the start page (or the unsaved work of 
 retromusiclab song.score --play        # or song.mid
 retromusiclab --demo nes               # a demo per chip: nes gameboy c64 atari gm
 retromusiclab song.score --check       # validate (headless; exit 1 on errors)
-retromusiclab song.score --render out.wav  # headless WAV render (--normalize: peak at -1 dBFS)
+retromusiclab song.score --render out.flac  # headless audio: .wav .flac .mp3 .ogg (--normalize: peak at -1 dBFS)
+retromusiclab song.score --stems stems/ --format flac  # one file per track, lined up at zero
 retromusiclab song.score --export-midi out.mid  # headless MIDI file (or --save out.mid)
 retromusiclab song.score --nsf out.nsf # the NES tracks as an NSF
 retromusiclab --midi-out DOREMiDi      # every track and the keys to a hardware synth (this run)
@@ -61,7 +63,7 @@ automate a track's volume and pan. One reverb (room, hall or plate) and
 one chorus are shared by every track, chips and SoundFont alike, each
 track sending as much as its `reverb=` and `chorus=` say; View > Mixer
 shows every track's meter, fader, pan and sends side by side with the
-song's master level, its limiter and a clip light, and WAV exports can be
+song's master level, its limiter and a clip light, and audio exports can be
 normalised to -1 dBFS.
 
 Closing never asks to save: unsaved work is autosaved to a side file (never

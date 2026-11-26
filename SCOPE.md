@@ -22,6 +22,12 @@ app; a test proves the audio thread allocation-free; the SoundFont loads on a
 thread; a crash writes an autosave; and the UI got a dock and a two-row
 transport for touch and narrow windows.
 
+2026-11-26, product round (`docs/plans/product-round.md`): MIDI export and
+save keep what the song says (wave O); one reverb and chorus for every
+track, a master level and limiter, and a mixer (wave P); audio export as
+FLAC, MP3, OGG Vorbis or WAV with tags, stems, and `--render` by extension
+(wave Q).
+
 ## 1. What it is
 
 A Linux desktop retro music maker for someone with a good ear but no
