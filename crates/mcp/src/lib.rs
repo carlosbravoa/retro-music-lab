@@ -66,6 +66,11 @@ pub enum Request {
     /// Render bars (default: whole song) to a WAV file and return its path.
     RenderPreview { bars: Option<(u32, u32)>, path: Option<String> },
     ExportMidi { path: String },
+    /// Render the whole song to an audio file (`path`, format by extension:
+    /// .wav .flac .mp3 .ogg) and/or one file per playing track into the
+    /// folder `stems` (in `format`, default the path's or wav). `normalize`
+    /// None: the app's Export menu setting.
+    ExportAudio { path: Option<String>, stems: Option<String>, format: Option<String>, normalize: Option<bool>, bits: Option<u16>, quality: Option<String> },
     FileSave { path: Option<String> },
     FileOpen { path: String },
     /// Selected track, selected notes, playhead, view.

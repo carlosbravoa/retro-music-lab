@@ -283,6 +283,34 @@ fn app_with(song: score::Song) -> crate::App {
 }
 
 #[test]
+fn mcp_export_audio_writes_the_mix_and_the_stems() {
+    if !has_sf() {
+        return;
+    }
+    let mut app = app_with(two_bars());
+    let p = tmp("mcp.flac");
+    let dir = tmp("mcp-stems");
+    let _ = std::fs::remove_dir_all(&dir);
+    let v = app
+        .handle_mcp(mcp::Request::ExportAudio { path: Some(p.display().to_string()), stems: Some(dir.display().to_string()), format: None, normalize: Some(false), bits: Some(24), quality: None })
+        .unwrap();
+    assert_eq!(v["format"], "FLAC");
+    assert!(v["normalised_db"].is_null());
+    assert_eq!(flac_read(&p).0, 24);
+    let files = v["stems"]["files"].as_array().unwrap();
+    assert_eq!(files.len(), 3);
+    assert!(files.iter().all(|f| f.as_str().unwrap().ends_with(".flac")), "the stems follow the path's format: {files:?}");
+    assert_eq!(v["stems"]["seconds"], v["seconds"]);
+    let e = app.handle_mcp(mcp::Request::ExportAudio { path: Some(tmp("x.aiff").display().to_string()), stems: None, format: None, normalize: None, bits: None, quality: None }).unwrap_err();
+    assert!(e.contains("unknown audio format") && e.contains(".flac"), "{e}");
+    let e = app.handle_mcp(mcp::Request::ExportAudio { path: None, stems: None, format: None, normalize: None, bits: None, quality: None }).unwrap_err();
+    assert!(e.contains("path") && e.contains("stems"), "{e}");
+    let e = app.handle_mcp(mcp::Request::ExportAudio { path: Some(tmp("x.wav").display().to_string()), stems: None, format: None, normalize: None, bits: Some(8), quality: None }).unwrap_err();
+    assert!(e.contains("16 or 24"), "{e}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn the_export_menu_path_picks_the_format_and_remembers_it() {
     if !has_sf() {
         return;

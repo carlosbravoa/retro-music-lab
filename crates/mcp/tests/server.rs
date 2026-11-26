@@ -13,7 +13,7 @@ use rmcp::{
     ServiceExt,
 };
 
-const TOOL_NAMES: [&str; 38] = [
+const TOOL_NAMES: [&str; 39] = [
     "assist_drums", "assist_fill", "assist_accompany", "assist_timing", "assist_harmony", "assist_snap_strong_beats",
     "arrange_vary", "arrange_counter_line", "arrange_duplicate_bars", "arrange_insert_bars", "arrange_delete_bars",
     "song_info",
@@ -38,6 +38,7 @@ const TOOL_NAMES: [&str; 38] = [
     "transport_loop",
     "render_preview",
     "export_midi",
+    "export_audio",
     "file_save",
     "file_open",
     "ui_selection",

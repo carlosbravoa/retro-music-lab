@@ -35,7 +35,7 @@ the `.score` text (one note per line: `bar:beat note dur vNN [effects]`, positio
 looking at and work there. Edit with `track_replace` (rewrite one track) or `notes_add` / \
 `notes_remove` (small changes); use `song_replace` only for a whole new song. Listen with \
 `transport_play` (optionally a bar range) and stop with `transport_stop`; `render_preview` \
-writes a WAV you can analyse. Every edit tool is one undo step in the app (`undo` / `redo` \
+writes a WAV you can analyse, `export_audio` the finished FLAC/MP3/OGG/WAV file or stems. Every edit tool is one undo step in the app (`undo` / `redo` \
 mirror the user's history), so prefer a few meaningful edits over many tiny ones.";
 
 /// A note as agents write it (mirrors `mcp::NoteSpec`, `.score` vocabulary).
@@ -330,6 +330,28 @@ pub struct RenderPreviewParams {
     /// Output WAV path; omit to let the app choose a temporary file.
     #[serde(default)]
     pub path: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ExportAudioParams {
+    /// Output file for the whole mix; the extension picks the format: `.wav`, `.flac`, `.mp3` or `.ogg` (the reply says if this build lacks one).
+    #[serde(default)]
+    pub path: Option<String>,
+    /// A folder for stems: one file per playing track (`NN Track name.ext`), all the song's length; muted tracks are skipped.
+    #[serde(default)]
+    pub stems: Option<String>,
+    /// The stems' format (`wav`, `flac`, `mp3`, `ogg`); default: the extension of `path`, else `wav`.
+    #[serde(default)]
+    pub format: Option<String>,
+    /// Scale to a -1 dBFS peak (stems: all by the full mix's gain). Omit to follow the app's File > Export setting.
+    #[serde(default)]
+    pub normalize: Option<bool>,
+    /// WAV / FLAC bit depth, 16 (default) or 24.
+    #[serde(default)]
+    pub bits: Option<u16>,
+    /// MP3 / OGG quality: `low`, `standard` (default; MP3 ~190 kbit/s, OGG ~160) or `best`.
+    #[serde(default)]
+    pub quality: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -745,6 +767,19 @@ impl RetroMusicLabServer {
         Parameters(p): Parameters<PathParams>,
     ) -> Result<CallToolResult, ErrorData> {
         self.run(Request::ExportMidi { path: p.path }).await
+    }
+
+    /// Render the whole song to an audio file and/or stems, offline (playback is not
+    /// touched). `path`'s extension picks the format: `.wav`, `.flac`, `.mp3`, `.ogg`.
+    /// `stems` is a folder for one file per playing track. Tags: the song's title,
+    /// `artist:` and `album:`. Returns the length, peak, normalise gain, sizes and files.
+    /// For a quick listen use `render_preview` (always WAV).
+    #[tool(name = "export_audio")]
+    async fn export_audio(
+        &self,
+        Parameters(p): Parameters<ExportAudioParams>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.run(Request::ExportAudio { path: p.path, stems: p.stems, format: p.format, normalize: p.normalize, bits: p.bits, quality: p.quality }).await
     }
 
     /// Save the song as `.score` text. Omit `path` to save to the file the song was opened

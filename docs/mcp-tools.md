@@ -93,6 +93,7 @@ with line numbers for `.score` parse errors.
 | `transport_loop` | `bars?: [first, last]` (omit to clear) | ok |
 | `render_preview` | `bars?: [first, last]`, `path?: string` | path of the rendered WAV |
 | `export_midi` | `path: string` | ok; the file plays as a MIDI device would: `vol=`/`pan=` and lanes as CC 7/CC 10, section swaps as program changes, `key:` as a key signature, `slide=` as pitch bend |
+| `export_audio` | `path?: string`, `stems?: string` (a folder), `format?: wav\|flac\|mp3\|ogg`, `normalize?: bool`, `bits?: 16\|24`, `quality?: low\|standard\|best` | `path`'s extension picks the format (`.wav .flac .mp3 .ogg`; the error says which this build lacks); `stems` writes `NN Track name.ext` per playing track (muted ones skipped), all the mix's length, in `format` (default: `path`'s, else WAV); tags from `title:`, `artist:`, `album:`. `normalize` omitted: the app's File > Export setting. Returns seconds, peak, `normalised_db`, bytes, and for stems the files. Runs in the app's thread: a long song takes a few seconds |
 | `file_save` | `path?: string` | saved path; a `.mid`/`.midi` path writes a MIDI file instead (as `export_midi`), the song keeps its own file |
 | `file_open` | `path: string` | ok |
 | `ui_selection` | none | JSON: selected track, selected notes, visible bars, playhead |
@@ -144,6 +145,9 @@ parameter names and shapes mirror the variant fields.
 4. `render_preview { bars: [1, 8] }` → inspect the WAV offline, or
    `transport_play` for the user.
 5. `export_midi { path: "/abs/path/out.mid" }` to hand the result to other tools.
+6. `export_audio { path: "/abs/path/out.flac" }` for the finished audio
+   (`.mp3`/`.ogg` to share), or `export_audio { stems: "/abs/path/stems", format: "flac" }`
+   for one file per track to mix elsewhere.
 
 ## Implementation notes
 

@@ -367,6 +367,59 @@ impl App {
                 std::fs::write(&path, bytes).map_err(|e| format!("write {path}: {e}"))?;
                 Ok(json!({"path": path}))
             }
+            Request::ExportAudio { path, stems, format, normalize, bits, quality } => {
+                use crate::encode::{AudioFormat, Quality};
+                if path.is_none() && stems.is_none() {
+                    return Err("give a path (the whole mix) or stems (a folder), or both".into());
+                }
+                let bits = match bits {
+                    None if self.settings.wav_bits == 24 => 24,
+                    None => 16,
+                    Some(b @ (16 | 24)) => b,
+                    Some(b) => return Err(format!("bits must be 16 or 24, not {b}")),
+                };
+                let quality = match quality.as_deref() {
+                    None => self.settings.export_quality,
+                    Some(q) => Quality::parse(q).ok_or_else(|| format!("quality must be low, standard or best, not {q}"))?,
+                };
+                let normalize = normalize.unwrap_or(self.settings.normalize_exports);
+                let set = |f| crate::render::ExportSettings { enc: crate::encode::EncodeOptions { format: f, bits, quality }, normalize };
+                let song = self.doc.song().clone();
+                let score_path = self.doc.path.clone();
+                let mut answer = serde_json::Map::new();
+                let file_format = match &path {
+                    Some(p) => Some(AudioFormat::for_path(std::path::Path::new(p))?),
+                    None => None,
+                };
+                let stems_format = match &format {
+                    Some(f) => AudioFormat::parse(f)?,
+                    None => file_format.unwrap_or(AudioFormat::Wav),
+                };
+                let (done, total) = (std::sync::atomic::AtomicU32::new(0), std::sync::atomic::AtomicU32::new(1000));
+                if let (Some(p), Some(f)) = (&path, file_format) {
+                    let d = crate::render::export_file(&song, std::path::Path::new(p), score_path.as_deref(), &set(f), &done, &total).map_err(|e| format!("{e:#}"))?;
+                    answer.insert("path".into(), json!(p));
+                    answer.insert("format".into(), json!(f.name()));
+                    answer.insert("seconds".into(), json!(d.seconds));
+                    answer.insert("peak".into(), json!(d.peak));
+                    answer.insert("normalised_db".into(), json!(d.gain_db));
+                    answer.insert("bytes".into(), json!(d.bytes));
+                }
+                if let Some(dir) = &stems {
+                    let d = crate::render::export_stems(&song, std::path::Path::new(dir), score_path.as_deref(), &set(stems_format), &done, &total).map_err(|e| format!("{e:#}"))?;
+                    answer.insert("stems".into(), json!({
+                        "folder": dir,
+                        "format": stems_format.name(),
+                        "files": d.files.iter().map(|f| f.display().to_string()).collect::<Vec<_>>(),
+                        "skipped_muted": d.skipped,
+                        "seconds": d.seconds,
+                        "mix_peak": d.peak,
+                        "normalised_db": d.gain_db,
+                        "bytes": d.bytes,
+                    }));
+                }
+                Ok(serde_json::Value::Object(answer))
+            }
             Request::FileSave { path } => {
                 if let Some(p) = path {
                     self.doc.save_as(&PathBuf::from(&p)).map_err(|e| e.to_string())?;
