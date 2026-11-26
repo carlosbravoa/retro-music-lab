@@ -143,6 +143,29 @@ pub fn set_reverb_time(song: &mut model::Song, secs: Option<f32>) {
     }
 }
 
+/// `artist:` in the header (empty when absent): who made the song, for the
+/// tags of an audio export.
+pub fn artist(song: &model::Song) -> &str {
+    attr(&song.extra_header, "artist").map(str::trim).unwrap_or("")
+}
+
+/// `album:` in the header (empty when absent), for the tags of an audio export.
+pub fn album(song: &model::Song) -> &str {
+    attr(&song.extra_header, "album").map(str::trim).unwrap_or("")
+}
+
+/// Set a free-text header line such as `artist:` or `album:` (an empty or
+/// blank value removes the line). A line break in `value` becomes a space,
+/// since a header value is one line.
+pub fn set_header_text(song: &mut model::Song, key: &str, value: &str) {
+    let v: String = value.chars().map(|c| if c == '\n' || c == '\r' { ' ' } else { c }).collect();
+    if v.trim().is_empty() {
+        song.extra_header.retain(|(k, _)| k != key);
+    } else {
+        set_attr(&mut song.extra_header, key, v);
+    }
+}
+
 /// Any track sends to the reverb or the chorus.
 pub fn has_sends(song: &model::Song) -> bool {
     song.tracks.iter().any(|t| t.reverb() > 0.0 || t.chorus() > 0.0)

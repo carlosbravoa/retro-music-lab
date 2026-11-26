@@ -86,3 +86,20 @@ fn sends_room_and_master_round_trip() {
     assert_eq!(attr(&back.tracks[0].attrs, "chorus"), Some("35"));
     assert_eq!(attr(&back.tracks[2].attrs, "reverb"), None);
 }
+
+/// `artist:` and `album:` (free text, for an audio export's tags) are read
+/// and the file is written back byte for byte.
+#[test]
+fn artist_and_album_header_keys() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/scores/artist-and-album.score");
+    let text = std::fs::read_to_string(&path).unwrap();
+    let mut song = parse_score(&text).unwrap();
+    assert_eq!(artist(&song), "Carla Chip & the Blips");
+    assert_eq!(album(&song), "Songs for Ñandú (2026)");
+    assert_eq!(write_score(&song), text);
+    set_header_text(&mut song, "artist", "  ");
+    set_header_text(&mut song, "album", "Two\nlines");
+    assert_eq!(artist(&song), "");
+    assert_eq!(album(&song), "Two lines");
+    assert!(!write_score(&song).contains("artist:"));
+}

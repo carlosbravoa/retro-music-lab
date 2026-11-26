@@ -1,0 +1,18 @@
+# SCORE v2
+title: Tagged tune
+tempo: 120 bpm
+time_signature: 4/4
+grid: 1/16 note (4 units per beat)
+preset: gm
+length_bars: 1
+tracks: 1
+artist: Carla Chip & the Blips
+album: Songs for Ñandú (2026)
+
+# Columns:  bar:beat  note  dur(beats)  velocity  [effect=value ...]
+# Positions are 1-based. Percussion tracks (channel=9) use GM drum names.
+
+## TRACK 0  "Lead"  channel=0  program=80  notes=2
+001:01.00  C5          1.00  v100
+001:02.00  E5          1.00  v100
+

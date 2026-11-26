@@ -31,7 +31,7 @@ pub mod known_keys {
     pub const TRACK: &[&str] = &["channel", "program", "instrument", "notes", "vol", "pan", "mute", "solo", "echo", "echo_vol", "echo_n", "reverb", "chorus"];
     /// Header keys kept in `Song::extra_header` that the engine reads (the
     /// parser reads title, tempo, key and the rest itself).
-    pub const HEADER: &[&str] = &["strict", "master", "reverb_type", "reverb_time"];
+    pub const HEADER: &[&str] = &["strict", "master", "reverb_type", "reverb_time", "artist", "album"];
     /// SECTION line.
     pub const SECTION: &[&str] = &["bars", "repeat", "inst", "transpose"];
     /// TEMPO line (none besides the position and bpm).

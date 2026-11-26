@@ -127,6 +127,9 @@ same file.
   raises or lowers the whole mix before the limiter; a quiet render (peak
   well under 1) wants it, or `--render --normalize`. A track without the
   keys sends nothing, so old songs sound as they did.
+- **Tags.** `artist:` and `album:` in the header (free text, beside
+  `title:`) go into an audio export's tags (FLAC/OGG comments, MP3 ID3v2,
+  WAV LIST/INFO) with the year and the encoder name.
 - **On a hardware synth.** When the user plays songs on a MIDI device, a chip
   sound can name what it becomes there: `gm=81` (a GM program) or
   `gmkey=Snare` (a drum on channel 10). A noise track written at pitches

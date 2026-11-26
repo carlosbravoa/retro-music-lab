@@ -8,6 +8,8 @@ a valid v2 file, and a v2 file without the new blocks is a valid v1 file.
 ```
 # SCORE v2
 title: Cave Theme
+artist: Carla Chip
+album: Underground
 source: cave.mid
 tempo: 150 bpm
 time_signature: 4/4
@@ -55,6 +57,8 @@ tracks: 2
 | `master` | the song's level in percent, `0`–`200` (default `100`), applied to the whole mix before the master limiter (see "Reverb, chorus and the master level"). A WAV export can also be normalised |
 | `reverb_type` | the song's one reverb room: `room`, `hall` (default) or `plate` |
 | `reverb_time` | the reverb's decay in seconds (to fall 60 dB), `0.2`–`10`; default the room's own: room 0.8, hall 2.2, plate 1.6 |
+| `artist` | who made the song: free text, written into the tags of an audio export (FLAC and OGG comments, MP3 ID3v2, the WAV's LIST/INFO chunk) with the title, the year and `Retro Music Lab` as the encoder |
+| `album` | the album or collection the song belongs to, free text, for the same tags |
 | `length_bars`, `tracks` | informational, recomputed on write |
 
 ## Blocks
