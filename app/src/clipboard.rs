@@ -21,11 +21,11 @@ pub struct Clip {
 impl Clip {
     /// A clip of `notes` (absolute ticks in `song`); None when `notes` is empty.
     pub fn from_notes(song: &Song, notes: &[Note], percussion: bool) -> Option<Clip> {
-        let tpb = song.ticks_per_bar().max(1);
         let first = notes.iter().map(|n| n.start).min()?;
-        let anchor = first / tpb * tpb;
-        let end = notes.iter().map(|n| n.end()).max().unwrap_or(first);
-        let span_ticks = (end - anchor).div_ceil(tpb).max(1) * tpb;
+        let anchor = song.bar_start(first);
+        let end = notes.iter().map(|n| n.end()).max().unwrap_or(first).max(anchor + 1);
+        // to the bar line after the last note, in the song's own bars
+        let span_ticks = song.tick_of_bar(song.bar_at(end - 1) + 1) - anchor;
         let mut rel: Vec<Note> = notes.iter().map(|n| Note { start: n.start - anchor, ..n.clone() }).collect();
         rel.sort_by_key(|n| (n.start, n.pitch));
         Some(Clip { notes: rel, span_ticks, percussion })
@@ -74,7 +74,7 @@ mod tests {
     #[test]
     fn from_notes_rebases_to_the_bar_start_and_rounds_the_span_up() {
         let s = song();
-        let bar = s.ticks_per_bar();
+        let bar = s.bar_ticks(1);
         let q = PPQ as Tick;
         // bar 3 beat 2 and bar 4 beat 4 (ends just past bar 4)
         let notes = vec![Note::new(2 * bar + q, q, 60, 100), Note::new(3 * bar + 3 * q, q + 1, 64, 90)];
@@ -91,7 +91,7 @@ mod tests {
     #[test]
     fn paste_at_shifts_across_bars() {
         let s = song();
-        let bar = s.ticks_per_bar();
+        let bar = s.bar_ticks(1);
         let q = PPQ as Tick;
         let c = Clip::from_notes(&s, &[Note::new(bar + q, q, 60, 100), Note::new(bar + 2 * q, q, 62, 100)], false).unwrap();
         let p = c.paste_at(5 * bar);
@@ -104,7 +104,7 @@ mod tests {
     #[test]
     fn score_lines_round_trip_through_the_parser() {
         let s = song();
-        let bar = s.ticks_per_bar();
+        let bar = s.bar_ticks(1);
         let q = PPQ as Tick;
         let mut n = Note::new(2 * bar + q / 2, q, 69, 90);
         n.effects.push(("arp".into(), "0,3,7".into()));

@@ -19,11 +19,13 @@ pub struct GridView {
     scroll_to_row: Option<usize>,
     /// The bpm being edited in a bar row's tempo menu.
     tempo_buf: f64,
+    /// The signature being edited in a bar row's menu.
+    time_buf: score::TimeSig,
 }
 
 impl Default for GridView {
     fn default() -> Self {
-        GridView { row: 0, col: 0, step: 1, scroll_to_cursor: true, follow_play: false, scroll_to_row: None, tempo_buf: 120.0 }
+        GridView { row: 0, col: 0, step: 1, scroll_to_cursor: true, follow_play: false, scroll_to_row: None, tempo_buf: 120.0, time_buf: score::TimeSig::default() }
     }
 }
 
@@ -32,6 +34,8 @@ pub enum GridAction {
     SetCursor(usize, usize),
     /// Place or change (Some bpm) or remove (None) the tempo change at this tick.
     SetTempo { tick: Tick, bpm: Option<f64> },
+    /// Set (Some) or remove (None) the time signature from written bar `bar` on.
+    SetTimeSig { bar: u32, sig: Option<score::TimeSig> },
 }
 
 impl GridView {
@@ -47,7 +51,6 @@ impl GridView {
         self.col = self.col.min(song.tracks.len().saturating_sub(1));
         let mut action = GridAction::None;
         let row_h = 18.0;
-        let tpb = song.ticks_per_bar();
         let play_row = (playhead / step_ticks) as usize;
         let ncols = song.tracks.len();
         let col_w = 90.0;
@@ -92,7 +95,7 @@ impl GridView {
             for r in range {
                 let tick = r as Tick * step_ticks;
                 let (bar, beat) = song.bar_beat(tick);
-                let is_bar = tick.is_multiple_of(tpb);
+                let is_bar = song.is_bar_line(tick);
                 let is_beat = tick.is_multiple_of(score::PPQ as Tick);
                 let is_play = r == play_row;
                 ui.horizontal(|ui| {
@@ -102,22 +105,43 @@ impl GridView {
                     // a tempo change in this row: orange, with the bpm on hover
                     let tempo = song.tempos.iter().skip(1).find(|t| t.tick >= tick && t.tick < tick + step_ticks);
                     let pos_text = if tempo.is_some() { pos_text.color(Color32::from_rgb(255, 170, 60)) } else { pos_text };
+                    // a time signature change on this bar row: teal, with the signature on hover
+                    let time = if is_bar { song.time_changes.iter().find(|c| c.bar == bar) } else { None };
+                    let pos = if let Some(c) = time { format!("{bar:03} {}", c.sig) } else { String::new() };
+                    let pos_text = match time {
+                        Some(_) if is_play => RichText::new(pos).monospace().color(Color32::from_rgb(70, 200, 180)).background_color(Color32::from_rgb(120, 40, 40)),
+                        Some(_) => RichText::new(pos).monospace().color(Color32::from_rgb(70, 200, 180)),
+                        None => pos_text,
+                    };
                     // bar rows: right-click (long press) for the tempo menu
                     let lr = ui.add_sized([70.0, row_h], egui::Label::new(pos_text).sense(if is_bar { egui::Sense::click() } else { egui::Sense::hover() }));
                     let lr = match tempo {
                         Some(t) => lr.on_hover_text(format!("{} bpm from here (right-click or long-press a bar row to change)", crate::roll::fmt_bpm(t.bpm))),
                         None => lr,
                     };
+                    let lr = match time {
+                        Some(c) => lr.on_hover_text(format!("{} from bar {bar} (right-click or long-press a bar row to change)", c.sig)),
+                        None => lr,
+                    };
                     if is_bar {
                         if lr.secondary_clicked() || lr.long_touched() {
                             self.tempo_buf = song.bpm_at(tick);
+                            self.time_buf = song.sig_at(tick);
                         }
-                        let mut buf = self.tempo_buf;
-                        let mut pick = None;
-                        lr.context_menu(|ui| pick = crate::roll::tempo_menu(ui, song, tick, &mut buf));
+                        let (mut buf, mut tbuf) = (self.tempo_buf, self.time_buf);
+                        let (mut pick, mut tpick) = (None, None);
+                        lr.context_menu(|ui| {
+                            pick = crate::roll::tempo_menu(ui, song, tick, &mut buf);
+                            ui.separator();
+                            tpick = crate::roll::time_menu(ui, song, tick, &mut tbuf);
+                        });
                         self.tempo_buf = buf;
+                        self.time_buf = tbuf;
                         if let Some(bpm) = pick {
                             action = GridAction::SetTempo { tick, bpm };
+                        }
+                        if let Some(sig) = tpick {
+                            action = GridAction::SetTimeSig { bar, sig };
                         }
                     }
                     for ti in 0..ncols {

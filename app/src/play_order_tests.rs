@@ -61,7 +61,7 @@ fn the_order_renders_the_same_samples_as_its_twin() {
 #[test]
 fn recording_in_a_later_pass_lands_in_the_written_bars() {
     let (_eng, mut app) = app_with(ordered());
-    let bar = app.doc.song().ticks_per_bar();
+    let bar = app.doc.song().bar_ticks(1);
     // the third time B plays (played bar 5), a note at its second beat
     app.add_to_take(0, 4 * bar + score::PPQ as Tick, 4 * bar + 2 * score::PPQ as Tick, 64, 90);
     let (t, n) = app.take.last().unwrap().clone();
@@ -71,7 +71,7 @@ fn recording_in_a_later_pass_lands_in_the_written_bars() {
 #[test]
 fn seeking_and_looping_in_the_third_appearance_and_the_transport_text() {
     let (mut eng, mut app) = app_with(ordered());
-    let bar = app.doc.song().ticks_per_bar();
+    let bar = app.doc.song().bar_ticks(1);
     app.handle.send(engine::Command::Seek(4 * bar + 10));
     run(&mut eng, 512);
     assert_eq!(app.play_pos(), bar + 10, "the written bar under the playhead");
@@ -128,5 +128,5 @@ fn the_order_row_actions_and_mcp() {
     // Unroll writes it out and drops the order
     app.doc.edit("unroll", engine::arrange::unroll_repeats);
     assert!(app.doc.song().play.is_empty());
-    assert_eq!(app.doc.song().ticks_per_bar() * 5, engine::arrange::RepeatMap::new(app.doc.song()).to_played(app.doc.song().ticks_per_bar() * 5));
+    assert_eq!(app.doc.song().bar_ticks(1) * 5, engine::arrange::RepeatMap::new(app.doc.song()).to_played(app.doc.song().bar_ticks(1) * 5));
 }

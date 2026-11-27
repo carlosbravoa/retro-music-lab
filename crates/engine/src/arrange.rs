@@ -866,7 +866,7 @@ mod tests {
     #[test]
     fn repeat_map_goes_both_ways() {
         let s = repeated();
-        let bar = s.ticks_per_bar();
+        let bar = s.bar_ticks(1);
         let m = RepeatMap::new(&s);
         assert!(!m.is_identity());
         assert!(RepeatMap::new(&demo_song("nes")).is_identity());
@@ -893,7 +893,7 @@ mod tests {
     #[test]
     fn played_song_writes_the_repeats_out_and_lasts_longer() {
         let mut s = repeated();
-        let bar = s.ticks_per_bar();
+        let bar = s.bar_ticks(1);
         s.set_tempo_at(bar, 200.0);
         s.set_tempo_at(7 * bar, 90.0);
         s.set_automation(0, "volume", vec![(0, 50.0), (bar, 100.0)]);

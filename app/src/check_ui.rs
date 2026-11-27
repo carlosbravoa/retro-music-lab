@@ -208,7 +208,7 @@ mod tests {
         let (_eng, handle) = engine::create(48000, 256, None);
         let mut app = App::new(handle, "none".into());
         app.load_song(engine::presets::new_song("nes"), None, String::new());
-        let bar = app.doc.song().ticks_per_bar();
+        let bar = app.doc.song().bar_ticks(1);
         let q = PPQ as Tick;
         app.doc.edit("setup", |s| {
             s.key = Some("C major".into());

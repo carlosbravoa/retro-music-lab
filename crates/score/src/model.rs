@@ -559,13 +559,6 @@ impl Song {
         self.tempos.first().map(|t| t.bpm).unwrap_or(120.0)
     }
 
-    /// The length of bar 1. Only for code that has not been told which
-    /// bar it asks about; bar math uses [`Song::bar_ticks`] of a bar.
-    #[doc(hidden)]
-    pub fn ticks_per_bar(&self) -> Tick {
-        self.time_sig.bar_ticks()
-    }
-
     pub fn end_tick(&self) -> Tick {
         self.tracks.iter().map(Track::end_tick).max().unwrap_or(0)
     }
@@ -1089,7 +1082,7 @@ mod tests {
     #[test]
     fn positions() {
         let s = Song::default();
-        assert_eq!(s.ticks_per_bar(), 4 * PPQ as Tick);
+        assert_eq!(s.bar_ticks(1), 4 * PPQ as Tick);
         assert_eq!(s.tick_at(1, 1.0), 0);
         assert_eq!(s.tick_at(3, 2.5), 2 * 4 * PPQ as Tick + (PPQ as f64 * 1.5) as Tick);
         let (bar, beat) = s.bar_beat(s.tick_at(5, 3.25));

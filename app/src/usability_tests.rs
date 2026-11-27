@@ -14,7 +14,7 @@ fn app(preset: &str) -> App {
 /// Lead track with two notes in bar 1 (beats 2 and 3) and one in bar 2.
 fn with_notes(app: &mut App) {
     let q = PPQ as Tick;
-    let bar = app.doc.song().ticks_per_bar();
+    let bar = app.doc.song().bar_ticks(1);
     app.doc.edit("setup", |s| s.tracks[0].notes.extend([Note::new(q, q, 60, 100), Note::new(2 * q, q, 64, 90), Note::new(bar + q, q, 67, 80)]));
     app.selected = Some(0);
 }
@@ -24,7 +24,7 @@ fn copy_then_paste_at_a_later_bar_keeps_the_beats() {
     let mut app = app("nes");
     with_notes(&mut app);
     let q = PPQ as Tick;
-    let bar = app.doc.song().ticks_per_bar();
+    let bar = app.doc.song().bar_ticks(1);
     assert!(!app.copy_selection(), "nothing selected yet");
     assert!(app.status_line.starts_with("Select notes first"));
     app.roll.selection = [0, 1].into_iter().collect();
@@ -136,7 +136,7 @@ fn undo_history_steps_several_at_once() {
 #[test]
 fn undo_far_right_of_the_view_scrolls_the_roll_there() {
     let mut app = app("nes");
-    let bar = app.doc.song().ticks_per_bar();
+    let bar = app.doc.song().bar_ticks(1);
     // an edit on the bass in bar 40, low down, while the roll shows bar 1 of the lead
     let bass = 1;
     app.doc.edit("add note", |s| s.tracks[bass].notes.push(Note::new(39 * bar, PPQ as Tick, 30, 100)));
@@ -193,7 +193,7 @@ fn hints_follow_the_state() {
     assert!(app.hint().unwrap().starts_with("Snap key does nothing"));
     app.snap_key = false;
     app.looping = true;
-    app.loop_custom = Some((0, app.doc.song().ticks_per_bar()));
+    app.loop_custom = Some((0, app.doc.song().bar_ticks(1)));
     assert!(app.hint().unwrap().starts_with("Looping bars 1-1"), "{:?}", app.hint());
     // a fresh message wins over the hint, an old one does not
     app.set_status("Saved x");
@@ -212,7 +212,7 @@ fn start_jamming_sets_up_a_loop_to_play_over() {
     app.start_jamming();
     let song = app.doc.song();
     let drums = song.tracks.iter().find(|t| t.is_percussion()).unwrap();
-    let bar = song.ticks_per_bar();
+    let bar = song.bar_ticks(1);
     assert!(drums.notes.iter().any(|n| n.start < bar) && drums.notes.iter().any(|n| n.start >= bar && n.start < 2 * bar));
     assert!(drums.notes.iter().all(|n| n.start < 2 * bar));
     let sel = app.selected.unwrap();
@@ -300,7 +300,7 @@ fn repeats_map_the_playhead_recording_and_midi_export_to_written_bars() {
     let mut app = app("nes");
     with_notes(&mut app);
     let q = PPQ as Tick;
-    let bar = app.doc.song().ticks_per_bar();
+    let bar = app.doc.song().bar_ticks(1);
     app.doc.edit("repeat", |s| s.sections.push(score::Section { name: "A".into(), start_bar: 1, end_bar: 2, repeat: 2, ..Default::default() }));
     // the transport in the second pass of bar 1: the written bar 1
     app.handle.status.position.store(2 * bar + q, std::sync::atomic::Ordering::Relaxed);
@@ -617,7 +617,7 @@ fn roll_with_snap_time_off_places_and_moves_notes_at_the_pointer() {
 #[test]
 fn a_transposed_ghost_pass_edits_the_written_notes() {
     let song = crate::play_order_tests::ordered();
-    let bar = song.ticks_per_bar();
+    let bar = song.bar_ticks(1);
     let lead = song.tracks[0].notes.clone();
     let mut rig = RollRig { ctx: egui::Context::default(), roll: crate::roll::RollView::default(), song, time: 0.0, mods: egui::Modifiers::NONE, pos: egui::pos2(600.0, 500.0), playhead: 0, playing: false };
     rig.roll.follow = false;

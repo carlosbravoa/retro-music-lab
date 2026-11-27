@@ -117,7 +117,7 @@ fn section_keys_round_trip_and_reach_the_key_signature() {
     assert_eq!(song.sections[1].key.as_deref(), Some("Bb major"));
     assert_eq!(song.sections[3].key.as_deref(), Some("E blues"));
     assert!(song.tracks[0].notes.iter().all(|n| n.written.is_none()), "every name is the default spelling of its section's key");
-    let tpb = song.ticks_per_bar();
+    let tpb = song.bar_ticks(1);
     assert_eq!(song.key_text_at(0), Some("G minor"));
     assert_eq!(song.key_text_at(tpb), Some("Bb major"));
     let bytes = midi::export_midi(&song).unwrap();

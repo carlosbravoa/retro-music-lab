@@ -487,14 +487,17 @@ impl RetroMusicLabServer {
         self.run(Request::ArrangeInsertBars { at_bar: p.at_bar, count: p.count }).await
     }
 
-    /// Delete a bar range (all tracks), closing the gap.
+    /// Delete a bar range (all tracks), closing the gap; the bars after keep their time signatures.
     #[tool(name = "arrange_delete_bars")]
     async fn arrange_delete_bars(&self, Parameters(p): Parameters<BarsParams>) -> Result<CallToolResult, ErrorData> {
         self.run(Request::ArrangeDeleteBars { bars: p.bars }).await
     }
 
-    /// Summary of the open song: title, key, tempo, time signature, length in bars,
-    /// tracks (index, name, channel, instrument, note count), instruments and sections.
+    /// Summary of the open song: title, key, tempo, time signature (bar 1's; with `## TIME`
+    /// lines also `time_changes`: `[{"bar": 9, "time_signature": "6/8"}]`, and `pickup_beats`
+    /// when bar 1 is an upbeat), length in bars, tracks (index, name, channel, instrument,
+    /// note count), instruments and sections. Positions everywhere are `bar:beat` of written
+    /// bars, each bar in its own signature (beats are quarter notes).
     /// Cheap; call it to orient yourself before reading or editing, or after the user
     /// changed something. Returns JSON.
     #[tool(name = "song_info")]

@@ -44,6 +44,8 @@ mod usability_tests;
 mod state_tests;
 #[cfg(test)]
 mod play_order_tests;
+#[cfg(test)]
+mod time_sig_tests;
 mod encode;
 #[cfg(test)]
 mod export_tests;
@@ -1005,7 +1007,7 @@ impl App {
         }
         let song = self.doc.song();
         let end = song.tick_of_bar(song.length_bars() + 1);
-        (0, end.max(song.ticks_per_bar()))
+        (0, end.max(song.tick_of_bar(2)))
     }
 
     pub fn apply_loop(&mut self) {
@@ -1208,7 +1210,8 @@ impl App {
         self.last_wraps = self.handle.status.loop_wraps.load(Ordering::Relaxed);
         let track = self.selected.unwrap_or(0) + 1;
         if !self.handle.status.is_playing() {
-            let bar = self.doc.song().ticks_per_bar();
+            // one bar of the signature at the record point
+            let bar = self.doc.song().sig_at(self.play_pos()).bar_ticks();
             if self.looping {
                 self.handle.send(Command::PlayCountIn(bar));
                 self.set_status(format!("Count-in, then recording track {track} over the loop; every pass adds notes. ● or Space stops"));
@@ -2044,8 +2047,10 @@ impl App {
     pub fn paste_at_end(&mut self) {
         let Some(ti) = self.selected.filter(|t| *t < self.doc.song().tracks.len()) else { return };
         let song = self.doc.song();
-        let tpb = song.ticks_per_bar().max(1);
-        let end = song.tracks[ti].end_tick().div_ceil(tpb) * tpb;
+        let end = match song.tracks[ti].end_tick() {
+            0 => 0,
+            e => song.tick_of_bar(song.bar_at(e - 1) + 1),
+        };
         self.paste(Some(end));
     }
 
@@ -2226,19 +2231,19 @@ impl App {
     pub fn duplicate_selection(&mut self) {
         let Some(ti) = self.selected else { return };
         let song = self.doc.song();
-        let tpb = song.ticks_per_bar();
         let sel: Vec<Note> = if self.roll.selection.is_empty() {
-            let last_bar = song.tracks[ti].notes.iter().map(|n| n.start / tpb).max().unwrap_or(0);
-            song.tracks[ti].notes.iter().filter(|n| n.start / tpb == last_bar).cloned().collect()
+            let last_bar = song.tracks[ti].notes.iter().map(|n| song.bar_at(n.start)).max().unwrap_or(1);
+            song.tracks[ti].notes.iter().filter(|n| song.bar_at(n.start) == last_bar).cloned().collect()
         } else {
             self.roll.selection.iter().filter_map(|i| song.tracks[ti].notes.get(*i)).cloned().collect()
         };
         if sel.is_empty() {
             return;
         }
-        let lo = sel.iter().map(|n| n.start).min().unwrap() / tpb * tpb;
+        let lo = song.bar_start(sel.iter().map(|n| n.start).min().unwrap());
         let hi = sel.iter().map(|n| n.end()).max().unwrap();
-        let span = (hi - lo).div_ceil(tpb).max(1) * tpb;
+        // whole bars of the song's own signatures, from the first one's line
+        let span = song.tick_of_bar(song.bar_at(hi.max(lo + 1) - 1) + 1) - lo;
         let copies: Vec<Note> = sel.iter().map(|n| Note { start: n.start + span, ..n.clone() }).collect();
         let count = copies.len();
         self.doc.edit(format!("duplicate {count} notes"), |s| s.tracks[ti].notes.extend(copies.clone()));

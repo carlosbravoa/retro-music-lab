@@ -161,7 +161,9 @@ impl App {
         let style = self.assist.drum_style.clone();
         self.replace_range(ti, self.assist.bars, notes, &format!("drums: {style}"));
         self.selected = Some(ti);
-        self.set_status(format!("Wrote {} drums into bars {}-{}", style, self.assist.bars.0, self.assist.bars.1));
+        // bars outside 4/4, 3/4 and 6/8 take the 4/4 pattern cut or run on
+        let fit = assist::drum_fit_note(self.doc.song(), self.assist.bars).map(|n| format!(" ({n})")).unwrap_or_default();
+        self.set_status(format!("Wrote {} drums into bars {}-{}{fit}", style, self.assist.bars.0, self.assist.bars.1));
     }
 
     /// One-bar fill before the next section (or in the current bar).

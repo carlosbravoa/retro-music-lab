@@ -76,6 +76,14 @@ pub fn song_info(app: &App) -> Value {
     if !s.play.is_empty() {
         v["play"] = json!(s.play.iter().map(score::write::play_entry_text).collect::<Vec<_>>());
     }
+    // signature changes (written bars), and a pickup's length in beats
+    if s.has_time_changes() {
+        v["time_changes"] = json!(s.time_changes.iter().map(|c| json!({"bar": c.bar, "time_signature": c.sig.to_string()})).collect::<Vec<_>>());
+        let pickup = engine::arrange::pickup_ticks(s);
+        if pickup > 0 {
+            v["pickup_beats"] = json!(pickup as f64 / score::PPQ as f64);
+        }
+    }
     v
 }
 
@@ -90,7 +98,8 @@ fn pass_json(app: &App, v: &mut Value, at: Option<Tick>) {
         v["played"] = json!(false);
         return;
     };
-    v["played_bar"] = json!(t / song.ticks_per_bar().max(1) + 1);
+    // the played song's bar (each pass in its own signatures)
+    v["played_bar"] = json!(app.doc.playable().song.bar_at(t));
     if let Some(seg) = map.segment_at(t).filter(|_| !map.is_identity()) {
         if let Some(s) = seg.section.and_then(|i| song.sections.get(i)) {
             v["section"] = json!(s.name);
@@ -108,6 +117,10 @@ fn pass_json(app: &App, v: &mut Value, at: Option<Tick>) {
 fn parse_notes(song: &Song, track: &Track, text: &str) -> Result<Vec<Note>, String> {
     let has_header = text.lines().any(|l| l.trim_start().starts_with("## TRACK") || l.trim_start().starts_with("##TRACK"));
     let mut full = format!("# SCORE v2\ntempo: {} bpm\ntime_signature: {}/{}\n", song.initial_bpm(), song.time_sig.num, song.time_sig.den);
+    // positions are bars of this song, with its signature changes
+    for c in &song.time_changes {
+        full.push_str(&format!("## TIME {} {}\n", c.bar, c.sig));
+    }
     if !has_header {
         full.push_str(&format!("## TRACK \"{}\" channel={} program={}\n", track.name.replace('"', "'"), track.channel, track.program));
     }
@@ -542,7 +555,11 @@ impl App {
                 let n = notes.len();
                 let ti = self.role_track("drums", 0, "kit");
                 self.replace_range(ti, bars, notes, &format!("agent: drums {style}"));
-                Ok(json!({"track": ti, "notes": n}))
+                let mut v = json!({"track": ti, "notes": n});
+                if let Some(note) = engine::assist::drum_fit_note(self.doc.song(), bars) {
+                    v["note"] = json!(note);
+                }
+                Ok(v)
             }
             Request::AssistFill { bar, style, variant } => {
                 let bar = bar.max(1);

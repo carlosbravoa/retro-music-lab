@@ -67,6 +67,10 @@ pub struct UiState {
     /// Song tab tempo list: the change being dragged or typed (tick, bpm),
     /// committed as one undo step when the drag ends or the field loses focus.
     pub tempo_edit: Option<(Tick, f64)>,
+    /// Song tab: the signature being edited in a time change's menu, and
+    /// the pickup's beats in the Pickup… menu.
+    pub time_buf: Option<score::TimeSig>,
+    pub pickup_buf: Option<f64>,
 }
 
 #[cfg(not(target_os = "android"))]
@@ -119,15 +123,15 @@ impl App {
     pub fn loop_selection(&mut self) {
         let Some(ti) = self.selected else { return };
         let song = self.doc.song();
-        let tpb = song.ticks_per_bar();
         let t = &song.tracks[ti];
         let sel: Vec<&Note> = self.roll.selection.iter().filter_map(|i| t.notes.get(*i)).collect();
         if sel.is_empty() {
             return;
         }
-        let lo = sel.iter().map(|n| n.start).min().unwrap() / tpb * tpb;
-        let hi = sel.iter().map(|n| n.end()).max().unwrap().div_ceil(tpb) * tpb;
-        self.loop_custom = Some((lo, hi.max(lo + tpb)));
+        let lo = song.bar_start(sel.iter().map(|n| n.start).min().unwrap());
+        let end = sel.iter().map(|n| n.end()).max().unwrap().max(lo + 1);
+        let hi = song.tick_of_bar(song.bar_at(end - 1) + 1);
+        self.loop_custom = Some((lo, hi));
         self.looping = true;
         self.apply_loop();
         self.seek_src(lo);
@@ -1032,6 +1036,8 @@ impl App {
                     RollAction::Cut => self.cut_selection(),
                     RollAction::Paste(t) => self.paste(Some(t)),
                     RollAction::SetTempo { tick, bpm } => self.set_tempo_change(tick, bpm),
+                    RollAction::SetTimeSig { bar, sig: Some(sig) } => self.set_time_sig(bar, sig),
+                    RollAction::SetTimeSig { bar, sig: None } => self.remove_time_sig(bar),
                     RollAction::SetLanePoints { param, points, label } => self.set_lane_points(param, points, label),
                     RollAction::None => {}
                 }
@@ -1045,6 +1051,8 @@ impl App {
                         self.selected = Some(c);
                     }
                     GridAction::SetTempo { tick, bpm } => self.set_tempo_change(tick, bpm),
+                    GridAction::SetTimeSig { bar, sig: Some(sig) } => self.set_time_sig(bar, sig),
+                    GridAction::SetTimeSig { bar, sig: None } => self.remove_time_sig(bar),
                     GridAction::None => {}
                 }
             }
@@ -1567,6 +1575,7 @@ impl App {
             self.doc.edit_coalesced("swing", |s| s.swing = swing);
         }
         self.tempo_list(ui);
+        self.time_list(ui);
         let preset = self.doc.song().preset.clone();
         ui.horizontal(|ui| {
             ui.label("Default chip for new sounds");
@@ -1670,6 +1679,92 @@ impl App {
         }
     }
 
+    /// The Song tab's time signatures: bar 1's and every change, each with
+    /// its bar (tap to go there), its signature (tap to change it) and a
+    /// remove button; a change at the playhead's bar; the pickup.
+    fn time_list(&mut self, ui: &mut egui::Ui) {
+        theme::section(ui, "Time signature");
+        let h = if crate::platform::touch_first() { 30.0 } else { 0.0 };
+        let song = self.doc.song();
+        let mut rows: Vec<(u32, score::TimeSig)> = vec![(1, song.time_sig)];
+        rows.extend(song.time_changes.iter().map(|c| (c.bar, c.sig)));
+        let mut set: Option<(u32, Option<score::TimeSig>)> = None;
+        for (bar, sig) in rows {
+            ui.horizontal(|ui| {
+                let at = self.doc.song().tick_of_bar(bar);
+                if ui.add(egui::Button::new(RichText::new(format!("bar {bar:03}")).monospace()).min_size(Vec2::new(0.0, h))).on_hover_text("Go there").clicked() {
+                    self.seek_reveal(at);
+                }
+                let r = ui.menu_button(RichText::new(sig.to_string()).strong(), |ui| {
+                    let mut buf = self.uist.time_buf.unwrap_or(sig);
+                    if let Some(pick) = crate::roll::time_menu(ui, self.doc.song(), at, &mut buf) {
+                        set = Some((bar, pick));
+                    }
+                    self.uist.time_buf = Some(buf);
+                });
+                if r.response.clicked() {
+                    self.uist.time_buf = Some(sig);
+                }
+                if bar > 1 && ui.add(egui::Button::new("✕").min_size(Vec2::new(h, h))).on_hover_text("Remove this time change").clicked() {
+                    set = Some((bar, None));
+                }
+                if bar == 1 && engine::arrange::pickup_ticks(self.doc.song()) > 0 {
+                    ui.label(RichText::new("pickup").small().color(TEXT_DIM));
+                }
+            });
+        }
+        ui.horizontal_wrapped(|ui| {
+            let bar = self.doc.song().bar_at(self.play_pos());
+            let at = self.doc.song().tick_of_bar(bar);
+            if bar > 1 {
+                let r = ui.menu_button(format!("+ Time change at bar {bar}"), |ui| {
+                    let mut buf = self.uist.time_buf.unwrap_or(self.doc.song().sig_at_bar(bar));
+                    if let Some(pick) = crate::roll::time_menu(ui, self.doc.song(), at, &mut buf) {
+                        set = Some((bar, pick));
+                    }
+                    self.uist.time_buf = Some(buf);
+                });
+                if r.response.clicked() {
+                    self.uist.time_buf = Some(self.doc.song().sig_at_bar(bar));
+                }
+                r.response.on_hover_text("Also: right-click (long-press) a bar number in the roll");
+            } else {
+                ui.label(RichText::new("A change: move the playhead past bar 1, or right-click (long-press) a bar number").small().color(TEXT_DIM));
+            }
+            let pickup = engine::arrange::pickup_ticks(self.doc.song()) as f64 / score::PPQ as f64;
+            let label = if pickup == 1.0 {
+                "Pickup… (1 beat)".to_string()
+            } else if pickup > 0.0 {
+                format!("Pickup… ({pickup} beats)")
+            } else {
+                "Pickup…".to_string()
+            };
+            let r = ui.menu_button(label, |ui| {
+                ui.label(RichText::new("An upbeat before the first full bar: bar 1 gets this many beats (quarter notes) and the song's first full bar is bar 2").small().weak());
+                let mut b = self.uist.pickup_buf.unwrap_or(if pickup > 0.0 { pickup } else { 1.0 });
+                ui.add(egui::DragValue::new(&mut b).range(0.25..=15.75).speed(0.05).fixed_decimals(2).suffix(" beats"));
+                self.uist.pickup_buf = Some(b);
+                if ui.add(egui::Button::new(if pickup > 0.0 { "Resize the pickup" } else { "Put a pickup in front" }).min_size(Vec2::new(0.0, h))).clicked() {
+                    let q = (b * 4.0).round() / 4.0;
+                    self.set_pickup_beats(q);
+                    self.uist.pickup_buf = None;
+                    ui.close();
+                }
+                if pickup > 0.0 && ui.add(egui::Button::new("No pickup (deletes bar 1 and its notes)").min_size(Vec2::new(0.0, h))).clicked() {
+                    self.set_pickup_beats(0.0);
+                    self.uist.pickup_buf = None;
+                    ui.close();
+                }
+            });
+            r.response.on_hover_text("A short first bar (an upbeat): put one in front, resize it, or take it out");
+        });
+        match set {
+            Some((bar, Some(sig))) => self.set_time_sig(bar, sig),
+            Some((bar, None)) => self.remove_time_sig(bar),
+            None => {}
+        }
+    }
+
     fn help_window(&mut self, ctx: &egui::Context) {
         if self.uist.show_help {
             let mut open = true;
@@ -1744,7 +1839,10 @@ impl App {
                             ("File > Export > Stems…", "one file per track in a folder (01 Lead.flac...), each as long as the mix so they line up at zero; muted tracks skipped; the last audio format"),
                             ("File > Export > WAV bit depth, Quality", "16 or 24-bit for WAV and FLAC; Smaller / Standard / Best for MP3 (LAME V5/V2/V0) and OGG (q3/q5/q8)"),
                             ("File > Export > Normalise audio exports", "on by default: an audio export is scaled so its peak is -1 dBFS (stems: all by the mix's gain), and the status line says by how much; a song with reverb gets its tail"),
-                            ("Right-click a bar number", "roll and grid: tempo change from that bar (touch: long-press); Song tab > Tempo lists them"),
+                            ("Right-click a bar number", "roll and grid: tempo change, and time signature change (1 to 16 over 2, 4, 8 or 16), from that bar (touch: long-press); Song tab > Tempo and Time signature list them; a teal flag marks a signature change"),
+                            ("Time signature (transport)", "the signature at the playhead (◆: the song has changes); picking one changes the signature in force there, the notes keep their place and the bar lines after it move"),
+                            ("Song tab > Pickup…", "a short first bar (an upbeat) of that many beats: put in front, resized or taken out; the first full bar is then bar 2"),
+                            ("Metronome in other metres", "each bar clicks its own beat: quarters in 3/4, eighths in 6/8 with the fourth lighter, 5/4 as 3+2, 7/8 as 2+2+3; the count-in is one bar of the signature at the playhead"),
                             ("Ctrl+Z / Ctrl+Y", "undo / redo (also ↶ ↷ in the transport); the view scrolls to the change and selects its track"),
                             ("Edit > History", "jump back or forward several steps at once"),
                             ("Follow (transport)", "scroll the roll with the playhead; scrolling away pauses it (the button dims) until the playhead is back in view, you press play, or you click Follow again"),
@@ -1834,18 +1932,24 @@ impl App {
         if r.changed() {
             self.doc.edit_coalesced("tempo", |s| s.tempos[0].bpm = bpm);
         }
-        // time signature
-        let ts = self.doc.song().time_sig;
+        // time signature: the one at the playhead; picking one changes the
+        // signature in force there (the header's or the last TIME line)
+        let ts = self.doc.song().sig_at(pos);
+        let changed_here = self.doc.song().has_time_changes();
         let mut pick: Option<(u8, u8)> = None;
-        egui::ComboBox::from_id_salt("tsig").selected_text(format!("{}/{}", ts.num, ts.den)).width(60.0).show_ui(ui, |ui| {
-            for (n, d) in [(4, 4), (3, 4), (2, 4), (6, 8), (5, 4), (7, 8), (12, 8)] {
+        let label = if changed_here { format!("{ts}◆") } else { ts.to_string() };
+        let r = egui::ComboBox::from_id_salt("tsig").selected_text(label).width(60.0).show_ui(ui, |ui| {
+            for (n, d) in [(4, 4), (3, 4), (2, 4), (6, 8), (5, 4), (7, 8), (9, 8), (12, 8), (2, 2)] {
                 if ui.selectable_label(ts.num == n && ts.den == d, format!("{n}/{d}")).clicked() {
                     pick = Some((n, d));
                 }
             }
         });
+        if changed_here {
+            r.response.on_hover_text("The time signature at the playhead (◆: the song has changes); picking one changes the signature in force here. Changes: right-click (long-press) a bar number, or the Song tab");
+        }
         if let Some((n, d)) = pick {
-            self.doc.edit("time signature", |s| s.time_sig = score::TimeSig { num: n, den: d });
+            self.set_time_sig_at_playhead(score::TimeSig { num: n, den: d });
         }
         // key: the key at the playhead, its picker (and the section's)
         self.key_control(ui);

@@ -41,6 +41,8 @@ pub struct RollView {
     /// the tempo menu, with the bpm being edited in it.
     ctx_header: Option<Tick>,
     tempo_buf: f64,
+    /// The signature being edited in a bar header's menu.
+    time_buf: score::TimeSig,
     /// The app has a clip to paste; set by the caller every frame.
     pub can_paste: bool,
     /// Drag on empty space draws a selection box (the header's Select toggle).
@@ -167,7 +169,7 @@ pub fn notes_in_rect(notes: &[Note], map: &engine::arrange::RepeatMap, drums: bo
 
 impl Default for RollView {
     fn default() -> Self {
-        RollView { px_per_beat: 48.0, row_h: if crate::platform::touch_first() { 18.0 } else { 10.0 }, scroll_x: 0.0, scroll_pitch: 84.0, follow: true, follow_pref: true, selection: HashSet::new(), loop_range: None, drag: None, ctx_note: None, ctx_empty: None, ctx_header: None, tempo_buf: 120.0, can_paste: false, select_mode: false, key: None, shade_scale: true, reveal_at: None, view: Vec2::new(800.0, 500.0), show_volume: false, show_pan: false, auto_drag: None, vel_drag: false, hover_selected: false, show_ghosts: true, repeats: Default::default(), snap_time: true, marks: Vec::new(), marks_rev: 0 }
+        RollView { px_per_beat: 48.0, row_h: if crate::platform::touch_first() { 18.0 } else { 10.0 }, scroll_x: 0.0, scroll_pitch: 84.0, follow: true, follow_pref: true, selection: HashSet::new(), loop_range: None, drag: None, ctx_note: None, ctx_empty: None, ctx_header: None, tempo_buf: 120.0, time_buf: score::TimeSig::default(), can_paste: false, select_mode: false, key: None, shade_scale: true, reveal_at: None, view: Vec2::new(800.0, 500.0), show_volume: false, show_pan: false, auto_drag: None, vel_drag: false, hover_selected: false, show_ghosts: true, repeats: Default::default(), snap_time: true, marks: Vec::new(), marks_rev: 0 }
     }
 }
 
@@ -202,6 +204,8 @@ pub enum RollAction {
     Paste(Tick),
     /// Place or change (Some bpm) or remove (None) the tempo change at this tick.
     SetTempo { tick: Tick, bpm: Option<f64> },
+    /// Set (Some) or remove (None) the time signature from written bar `bar` on.
+    SetTimeSig { bar: u32, sig: Option<score::TimeSig> },
     /// New automation points of the selected track for lane `param`
     /// (`volume`, `pan`), with the undo label.
     SetLanePoints { param: &'static str, points: Vec<(Tick, f32)>, label: &'static str },
@@ -265,6 +269,65 @@ pub fn tempo_menu(ui: &mut egui::Ui, song: &Song, tick: Tick, buf: &mut f64) -> 
         ui.close();
     }
     if existing && ui.add(egui::Button::new("Remove this tempo change").min_size(Vec2::new(0.0, h))).clicked() {
+        out = Some(None);
+        ui.close();
+    }
+    out
+}
+
+/// The bar lines drawn from `lo` to `hi` (drawn ticks): (drawn tick,
+/// written bar, pass, signature). Without repeats or an order the written
+/// bars; with them each segment's bars where it is drawn; past the end of
+/// a play order's drawn axis nothing.
+pub fn drawn_bars(song: &Song, rm: &engine::arrange::RepeatMap, lo: Tick, hi: Tick) -> Vec<(Tick, u32, u32, score::TimeSig)> {
+    if rm.is_identity() {
+        return song.bar_lines(lo, hi).into_iter().map(|(b, t, s)| (t, b, 0, s)).collect();
+    }
+    let mut out = Vec::new();
+    for seg in rm.segments() {
+        if seg.end() <= lo || seg.at >= hi {
+            continue;
+        }
+        let from = seg.lo + lo.saturating_sub(seg.at);
+        let to = seg.lo.saturating_add(hi - seg.at).min(seg.hi);
+        for (b, t, sig) in song.bar_lines(song.bar_start(from), to) {
+            if t >= seg.lo && t < seg.hi && seg.played_at(t) >= lo {
+                out.push((seg.played_at(t), b, seg.pass, sig));
+            }
+        }
+    }
+    out.sort_by_key(|b| b.0);
+    out.dedup_by_key(|b| b.0);
+    out
+}
+
+/// The time signature part of a bar header's menu (roll and grid): the
+/// numerator 1 to 16, the denominator 2, 4, 8 or 16, and Set / Remove.
+/// Returns Some(Some(sig)) to set it from the bar, Some(None) to remove the
+/// change there.
+pub fn time_menu(ui: &mut egui::Ui, song: &Song, tick: Tick, buf: &mut score::TimeSig) -> Option<Option<score::TimeSig>> {
+    let bar = song.bar_at(tick);
+    let existing = bar > 1 && song.time_changes.iter().any(|c| c.bar == bar);
+    let h: f32 = if crate::platform::touch_first() { 32.0 } else { 0.0 };
+    let mut out = None;
+    ui.label(egui::RichText::new(format!("bar {bar} · in {}", song.sig_at_bar(bar))).small().weak());
+    ui.horizontal(|ui| {
+        let mut n = buf.num.clamp(1, 16);
+        ui.add(egui::DragValue::new(&mut n).range(1..=16).speed(0.1));
+        buf.num = n;
+        ui.label("/");
+        for d in [2u8, 4, 8, 16] {
+            if ui.add(egui::Button::selectable(buf.den == d, d.to_string()).min_size(Vec2::new(h.max(22.0), h))).clicked() {
+                buf.den = d;
+            }
+        }
+    });
+    let set = if bar == 1 { "Time signature of the song" } else if existing { "Change the signature here" } else { "Time signature change here" };
+    if ui.add(egui::Button::new(set).min_size(Vec2::new(0.0, h))).on_hover_text("From this bar on, until the next change; the notes keep their place and the bar lines after it move").clicked() {
+        out = Some(Some(*buf));
+        ui.close();
+    }
+    if existing && ui.add(egui::Button::new("Remove this time change").min_size(Vec2::new(0.0, h))).clicked() {
         out = Some(None);
         ui.close();
     }
@@ -752,10 +815,10 @@ impl RollView {
             self.ctx_header = None;
             if let Some(pos) = resp.interact_pointer_pos() {
                 if pos.x >= grid.min.x && pos.y < grid.min.y {
-                    let tpb = song.ticks_per_bar().max(1);
-                    let bar_start = tick_at(pos.x) as Tick / tpb * tpb;
+                    let bar_start = song.bar_start(tick_at(pos.x) as Tick);
                     self.ctx_header = Some(bar_start);
                     self.tempo_buf = song.bpm_at(bar_start);
+                    self.time_buf = song.sig_at(bar_start);
                 } else if pos.x >= grid.min.x && pos.y >= grid.min.y && pos.y < lane.min.y {
                     if let Some((i, _)) = note_at(pos) {
                         self.ctx_note = Some(i);
@@ -770,21 +833,30 @@ impl RollView {
             }
         }
         if let Some(t) = self.ctx_header {
-            let mut buf = self.tempo_buf;
-            let mut pick = None;
-            resp.context_menu(|ui| pick = tempo_menu(ui, song, t, &mut buf));
+            let (mut buf, mut tbuf) = (self.tempo_buf, self.time_buf);
+            let (mut pick, mut tpick) = (None, None);
+            resp.context_menu(|ui| {
+                pick = tempo_menu(ui, song, t, &mut buf);
+                ui.separator();
+                tpick = time_menu(ui, song, t, &mut tbuf);
+            });
             self.tempo_buf = buf;
+            self.time_buf = tbuf;
             if let Some(bpm) = pick {
                 action = RollAction::SetTempo { tick: t, bpm };
                 self.ctx_header = None;
             }
+            if let Some(sig) = tpick {
+                action = RollAction::SetTimeSig { bar: song.bar_at(t), sig };
+                self.ctx_header = None;
+            }
         }
         if let (Some(t), None) = (self.ctx_empty, self.ctx_note) {
-            let tpb = song.ticks_per_bar().max(1);
-            let bar_start = t / tpb * tpb;
+            let bar_start = song.bar_start(t);
+            let bar_end = song.tick_of_bar(song.bar_at(t) + 1);
             let mut close = false;
             resp.context_menu(|ui| {
-                ui.label(egui::RichText::new(format!("bar {}", bar_start / tpb + 1)).small().weak());
+                ui.label(egui::RichText::new(format!("bar {}", song.bar_at(t))).small().weak());
                 if self.can_paste && ui.button("Paste here").clicked() {
                     action = RollAction::Paste(bar_start);
                     close = true;
@@ -792,7 +864,7 @@ impl RollView {
                 }
                 if ui.button("Select all in this bar").clicked() {
                     if let Some(tr) = track {
-                        self.selection = tr.notes.iter().enumerate().filter(|(_, n)| n.start >= bar_start && n.start < bar_start + tpb).map(|(i, _)| i).collect();
+                        self.selection = tr.notes.iter().enumerate().filter(|(_, n)| n.start >= bar_start && n.start < bar_end).map(|(i, _)| i).collect();
                     }
                     close = true;
                     ui.close();
@@ -1017,10 +1089,9 @@ impl RollView {
         }
 
         // quantize grid, beat and bar lines
-        let tpb = song.ticks_per_bar() as f32;
-        let first_bar = (self.scroll_x / tpb).floor() as i64;
-        let last_bar = ((self.scroll_x + visible_ticks) / tpb).ceil() as i64;
-        let beats_per_bar = song.time_sig.quarters_per_bar() as i64;
+        // the bar lines on screen: each written bar where it is drawn, in
+        // its own signature (later passes and unplayed stretches too)
+        let bars_drawn = drawn_bars(song, &rm, self.scroll_x.max(0.0) as Tick, (self.scroll_x + visible_ticks).max(0.0) as Tick + 1);
         if quant as f32 * px_per_tick >= 6.0 {
             let mut t = (self.scroll_x / quant as f32).floor() * quant as f32;
             while t < self.scroll_x + visible_ticks {
@@ -1031,15 +1102,11 @@ impl RollView {
                 t += quant as f32;
             }
         }
-        for b in first_bar..=last_bar {
-            let bt = b as f32 * tpb;
+        for &(drawn, wbar, pass, sig) in &bars_drawn {
+            let bt = drawn as f32;
             let x = xa(bt);
-            // the written bar this one plays (a repeat's later pass: dimmed)
-            let (src, pass) = rm.to_source(bt.max(0.0) as Tick);
-            let sb = (src / song.ticks_per_bar().max(1)) as i64;
-            // past the drawn end of a play order no written bar is there
-            let past_end = rm.has_order() && rm.segments().last().is_some_and(|l| bt as Tick >= l.end());
-            if x >= grid.min.x && x <= grid.max.x && !past_end {
+            let sb = wbar as i64 - 1;
+            if x >= grid.min.x && x <= grid.max.x {
                 painter.line_segment([Pos2::new(x, grid.min.y), Pos2::new(x, grid.max.y)], Stroke::new(1.0_f32, Color32::from_gray(90)));
                 painter.text(Pos2::new(x + 3.0, rect.min.y + 2.0), Align2::LEFT_TOP, format!("{}", sb + 1), FontId::monospace(11.0), Color32::from_gray(if pass > 0 { 110 } else { 180 }));
                 if let (Some(a), 0) = (ann, pass) {
@@ -1051,8 +1118,8 @@ impl RollView {
                 }
             }
             if self.px_per_beat >= 16.0 {
-                for q in 1..beats_per_bar {
-                    let x = xa(bt + q as f32 * PPQ as f32);
+                for off in sig.beat_offsets() {
+                    let x = xa(bt + off as f32);
                     if x >= grid.min.x && x <= grid.max.x {
                         painter.line_segment([Pos2::new(x, grid.min.y), Pos2::new(x, grid.max.y)], Stroke::new(1.0_f32, Color32::from_gray(58)));
                     }
@@ -1072,7 +1139,6 @@ impl RollView {
         let mut unplayed: Vec<(f32, f32)> = Vec::new();
         let mut ghost_passes_order: Vec<(f32, f32)> = Vec::new();
         if rm.has_order() {
-            let tpb_t = song.ticks_per_bar().max(1);
             for seg in rm.segments() {
                 let (a0, a1) = (xa(seg.at as f32), xa(seg.end() as f32));
                 if a1 < grid.min.x || a0 > grid.max.x {
@@ -1080,7 +1146,7 @@ impl RollView {
                 }
                 let r = Rect::from_min_max(Pos2::new(a0.max(grid.min.x), rect.min.y), Pos2::new(a1.min(grid.max.x), rect.min.y + HEADER_H));
                 let name = seg.section.and_then(|i| song.sections.get(i)).map(|x| x.name.clone()).unwrap_or_default();
-                let digits = format!("{}", seg.lo / tpb_t + 1).len() as f32;
+                let digits = format!("{}", song.bar_at(seg.lo)).len() as f32;
                 let tx = Pos2::new(a0 + 8.0 + 7.0 * digits, rect.min.y + 2.0);
                 if !seg.played {
                     unplayed.push((a0.max(grid.min.x), a1.min(grid.max.x)));
@@ -1154,7 +1220,7 @@ impl RollView {
                 let r = Rect::from_min_max(Pos2::new(a0.max(grid.min.x), rect.min.y + HEADER_H - 6.0), Pos2::new(a1.min(grid.max.x), rect.min.y + HEADER_H - 3.0));
                 painter.rect_filled(r, CornerRadius::ZERO, Color32::from_rgba_unmultiplied(140, 180, 255, 90));
                 if let Some(s) = song.sections.iter().find(|s| song.tick_of_bar(s.start_bar) == lo) {
-                    let digits = format!("{}", lo / song.ticks_per_bar().max(1) + 1).len() as f32;
+                    let digits = format!("{}", song.bar_at(lo)).len() as f32;
                     painter.text(Pos2::new(a0 + 8.0 + 7.0 * digits, rect.min.y + 2.0), Align2::LEFT_TOP, format!("{} {}/{}", s.name, k + 1, times), FontId::proportional(11.0), Color32::from_gray(140));
                 }
             }
@@ -1173,6 +1239,29 @@ impl RollView {
             painter.rect_filled(flag, CornerRadius::same(2), Color32::from_rgb(90, 55, 15));
             painter.galley(Pos2::new(flag.min.x + 3.0, flag.center().y - galley.size().y * 0.5), galley, Color32::WHITE);
             painter.line_segment([Pos2::new(x, rect.min.y), Pos2::new(x, grid.min.y)], Stroke::new(2.0_f32, orange));
+        }
+
+        // time signature changes: a teal flag with the signature, left of
+        // the bar line it starts at (left of a tempo flag on the same line)
+        for c in &song.time_changes {
+            let wt = song.tick_of_bar(c.bar);
+            for d in rm.copies(wt) {
+                let mut x = xa(d as f32);
+                if x < grid.min.x || x > grid.max.x + 120.0 {
+                    continue;
+                }
+                if let Some(tc) = song.tempos.iter().skip(1).find(|t| t.tick == wt) {
+                    let g = painter.layout_no_wrap(format!("{} bpm", fmt_bpm(tc.bpm)), FontId::proportional(10.0), Color32::WHITE);
+                    x -= g.size().x + 8.0;
+                }
+                let galley = painter.layout_no_wrap(c.sig.to_string(), FontId::proportional(10.0), Color32::from_rgb(190, 245, 235));
+                let w = galley.size().x + 6.0;
+                let flag = Rect::from_min_max(Pos2::new(x - w, rect.min.y + 1.0), Pos2::new(x, rect.min.y + HEADER_H - 4.0));
+                painter.rect_filled(flag, CornerRadius::same(2), Color32::from_rgb(20, 80, 75));
+                painter.galley(Pos2::new(flag.min.x + 3.0, flag.center().y - galley.size().y * 0.5), galley, Color32::WHITE);
+                let lx = xa(d as f32);
+                painter.line_segment([Pos2::new(lx, rect.min.y), Pos2::new(lx, grid.min.y)], Stroke::new(2.0_f32, Color32::from_rgb(70, 200, 180)));
+            }
         }
 
         // notes
@@ -1505,7 +1594,7 @@ mod tests {
         let mut song = engine::presets::new_song("nes");
         song.sections.push(score::Section { name: "A".into(), start_bar: 1, end_bar: 2, repeat: 2, ..Default::default() });
         let map = engine::arrange::RepeatMap::new(&song);
-        let two = 2 * song.ticks_per_bar();
+        let two = 2 * song.bar_ticks(1);
         assert_eq!(notes_in_rect(&notes, &map, false, two + 100, two + 200, 61, 64), vec![1, 2, 6]);
     }
 

@@ -61,7 +61,7 @@ fn a_play_order_plays_and_exports_as_its_written_out_twin() {
 #[test]
 fn the_map_answers_for_every_pass_and_shows_what_does_not_play() {
     let s = ordered();
-    let bar = s.ticks_per_bar();
+    let bar = s.bar_ticks(1);
     let m = RepeatMap::new(&s);
     assert!(m.has_order() && !m.is_identity());
     assert_eq!(m.played_end(), Some(5 * bar));
@@ -109,7 +109,7 @@ fn a_tempo_change_and_a_lane_follow_the_jumps() {
 ## AUTOMATION track=0 param=volume\n001:01.00 100\n002:01.00 100\n002:04.00 20\n"
     );
     let s = parse_score(&text).unwrap();
-    let bar = s.ticks_per_bar();
+    let bar = s.bar_ticks(1);
     let p = played_song(&s);
     assert_eq!(p.tempos.iter().map(|t| (t.tick / bar, t.bpm)).collect::<Vec<_>>(), vec![(0, 120.0), (1, 90.0), (2, 120.0)]);
     let lane = p.automation_points(0, "volume");

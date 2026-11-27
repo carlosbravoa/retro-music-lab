@@ -7,7 +7,12 @@ use crate::theme::TEXT_DIM;
 use crate::App;
 use egui::{RichText, Vec2};
 use score::expand::Echo;
-use score::Tick;
+use score::{Tick, TimeSig};
+
+/// Beats as a short number: `1`, `1.5`.
+fn fmt_beats(b: f64) -> String {
+    if (b - b.round()).abs() < 1e-9 { format!("{b:.0}") } else { format!("{b}") }
+}
 
 /// Echo a new echo starts with: a dotted eighth, half as loud, once.
 pub const DEFAULT_ECHO: Echo = Echo { beats: 0.75, vol: 50.0, repeats: 1 };
@@ -41,6 +46,80 @@ impl App {
                 self.set_status(format!("Tempo change at {at} removed"));
             }
         }
+    }
+
+    /// Bars from written bar `bar` on get signature `sig` (bar 1: the
+    /// header's), as one undo step; the music keeps its ticks and the bar
+    /// lines after it move. The status line says what moved.
+    pub fn set_time_sig(&mut self, bar: u32, sig: TimeSig) {
+        let bar = bar.max(1);
+        let what = if bar == 1 { format!("Time signature {sig} from bar 1") } else { format!("Time signature {sig} from bar {bar}") };
+        self.time_sig_edit(bar, sig, what);
+    }
+
+    /// [`App::set_time_sig`] with the status line's first words.
+    fn time_sig_edit(&mut self, bar: u32, sig: TimeSig, what: String) {
+        let song = self.doc.song();
+        let mut probe = song.clone();
+        let said = probe.set_time_sig_at(bar, sig);
+        if probe.time_sig == song.time_sig && probe.time_changes == song.time_changes && probe.sections == song.sections {
+            return;
+        }
+        let label = if bar == 1 { format!("time signature {sig}") } else { format!("time {sig} at bar {bar}") };
+        let gone = bar > 1 && !probe.time_changes.iter().any(|c| c.bar == bar);
+        self.doc.edit(label, |s| *s = probe);
+        let what = if gone { format!("Bar {bar} continues the bars before it ({sig}): no change there now") } else { what };
+        let rest = if said.is_empty() { " (notes keep their place, the bar lines after it move)".to_string() } else { format!("; {}", said.join("; ")) };
+        self.set_status(format!("{what}{rest}"));
+    }
+
+    /// Remove the TIME line at written bar `bar`: its bars take the
+    /// signature before it. One undo step.
+    pub fn remove_time_sig(&mut self, bar: u32) {
+        if bar < 2 || !self.doc.song().time_changes.iter().any(|c| c.bar == bar) {
+            return;
+        }
+        let before = self.doc.song().sig_at_bar(bar - 1);
+        let mut said = Vec::new();
+        self.doc.edit(format!("remove time change at bar {bar}"), |s| said = s.remove_time_sig_at(bar).unwrap_or_default());
+        let rest = if said.is_empty() { String::new() } else { format!("; {}", said.join("; ")) };
+        self.set_status(format!("Time change at bar {bar} removed: it is {before} from there{rest}"));
+    }
+
+    /// The signature in force at the playhead becomes `sig`: the header's
+    /// or the last TIME line before the playhead (the transport's control).
+    pub fn set_time_sig_at_playhead(&mut self, sig: TimeSig) {
+        let song = self.doc.song();
+        let run = song.run_of_bar(song.bar_at(self.play_pos()));
+        let what = if run.bar > 1 {
+            format!("Time signature {sig} from bar {} (the change in force at the playhead)", run.bar)
+        } else if song.has_time_changes() {
+            format!("Time signature {sig} from bar 1 (the song's, in force at the playhead; later changes stay)")
+        } else {
+            format!("Time signature {sig}")
+        };
+        self.time_sig_edit(run.bar, sig, what);
+    }
+
+    /// Make bar 1 a pickup of `beats` quarter notes (0 removes it), one
+    /// undo step; see [`engine::arrange::set_pickup`].
+    pub fn set_pickup_beats(&mut self, beats: f64) {
+        let ticks = (beats.max(0.0) * score::PPQ as f64).round() as Tick;
+        let old = engine::arrange::pickup_ticks(self.doc.song());
+        if ticks == old {
+            return;
+        }
+        let mut probe = self.doc.song().clone();
+        if let Err(e) = engine::arrange::set_pickup(&mut probe, ticks) {
+            return self.set_status(format!("No pickup of {beats} beats: {e}"));
+        }
+        let label = if ticks == 0 { "remove pickup".to_string() } else { format!("pickup {}", probe.time_sig) };
+        self.doc.edit(label, |s| *s = probe);
+        self.set_status(match (old, ticks) {
+            (_, 0) => "Pickup removed: the song starts on a full bar".to_string(),
+            (0, _) => format!("Pickup of {} beats ({}) put in front: everything moved one bar on, the first full bar is bar 2", fmt_beats(beats), self.doc.song().time_sig),
+            _ => format!("Pickup is {} beats ({}) now: the music after it moved with its end", fmt_beats(beats), self.doc.song().time_sig),
+        });
     }
 
     /// Set (`Some`) or clear (`None`) track `ti`'s echo. Slider-like edits
@@ -92,8 +171,7 @@ impl App {
     /// Start of the bar the playhead is in.
     pub fn playhead_bar(&self) -> Tick {
         let song = self.doc.song();
-        let tpb = song.ticks_per_bar().max(1);
-        self.play_pos() / tpb * tpb
+        song.bar_start(self.play_pos())
     }
 }
 
@@ -170,7 +248,7 @@ mod tests {
     fn volume_points_are_undoable_and_reach_the_playable() {
         let mut app = app("nes");
         app.selected = Some(1);
-        let bar = app.doc.song().ticks_per_bar();
+        let bar = app.doc.song().bar_ticks(1);
         app.set_lane_points("volume", vec![(0, 100.0), (4 * bar, 60.0)], "volume point");
         assert_eq!(app.doc.undo_labels().next(), Some("volume point"));
         assert_eq!(app.doc.playable().volume_at(1, 2 * bar), 0.8);
