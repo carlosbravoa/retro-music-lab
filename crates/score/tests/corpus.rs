@@ -135,3 +135,22 @@ fn section_keys_round_trip_and_reach_the_key_signature() {
     // G minor, Bb major (bar 2), D dorian = C major (bar 3), E blues +2 = F# minor (bar 4), back to G minor after
     assert_eq!(sigs, vec![(0, -2, true), (1, -2, false), (2, 0, false), (3, 3, true), (4, -2, true)]);
 }
+
+/// Wave R: a `## PLAY` order (quoted names, `+2 x2`, a name that ends in
+/// digits, two PLAY lines joined) and section keys round-trip byte for byte.
+#[test]
+fn play_order_round_trips() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/scores/play-order-and-section-keys.score");
+    let text = std::fs::read_to_string(&path).unwrap();
+    let song = parse_score(&text).unwrap();
+    assert_eq!(write_score(&song), text);
+    let e = |n: &str, t: i8, x: u32| PlayEntry { name: n.into(), transpose: t, times: x };
+    assert_eq!(song.play, vec![e("Verse 1", 0, 1), e("Chorus", 0, 1), e("Verse 1", 2, 1), e("Chorus", 2, 2), e("Mid-8", -1, 1), e("Verse-2", 0, 1), e("Chorus", 0, 3)]);
+    assert_eq!(song.play_order().len(), 7);
+    assert_eq!(song.sections[4].key.as_deref(), Some("A dorian"));
+    // unknown names and bad tokens
+    assert!(parse_score("## SECTION A bars=1-1\n## PLAY A x0\n").is_err());
+    assert!(parse_score("## PLAY x2 A\n").is_err());
+    let s = parse_score("## SECTION A bars=1-1\n## PLAY A Nowhere\n").unwrap();
+    assert_eq!((s.play.len(), s.play_order().len()), (2, 1), "kept, skipped when playing");
+}

@@ -2,7 +2,7 @@
 //! duplicated and unrolled, plus one-click variations of a bar range.
 
 use crate::theory::Key;
-use score::{Note, Section, Song, Tick};
+use score::{Automation, Note, Section, Song, Tick};
 
 fn range_ticks(song: &Song, bars: (u32, u32)) -> (Tick, Tick) {
     (song.tick_of_bar(bars.0.max(1)), song.tick_of_bar(bars.1.max(bars.0) + 1))
@@ -93,121 +93,330 @@ pub fn duplicate_bars(song: &mut Song, bars: (u32, u32), to_bar: u32) {
     song.sort_all();
 }
 
-/// One stretch of the written (source) timeline and where it plays: `times`
-/// passes back to back from played tick `at`.
+/// One stretch of the written timeline and where it plays: one pass of a
+/// repeated section, one appearance of a section in the play order, a
+/// stretch outside repeats, or (with a play order) a stretch that is not
+/// played and is only shown after the end.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Span {
-    lo: Tick,
-    /// Exclusive; `Tick::MAX` for the open stretch after the last repeat.
-    hi: Tick,
-    at: Tick,
-    times: u32,
+pub struct Segment {
+    /// Written range, `hi` exclusive; `Tick::MAX` for the open stretch
+    /// after the last repeat (no play order).
+    pub lo: Tick,
+    pub hi: Tick,
+    /// Where it starts on the played (and drawn) time axis.
+    pub at: Tick,
+    /// Which pass of its section this is (0 = the first time it plays) and
+    /// how many times the section plays in the whole song.
+    pub pass: u32,
+    pub passes: u32,
+    /// Semitones the play order adds to this pass (`Chorus+2`), on top of
+    /// the section's own `transpose=`; drums are never moved.
+    pub transpose: i8,
+    /// Index into `song.sections` (None: bars outside sections).
+    pub section: Option<usize>,
+    /// Index of the PLAY entry (None without a play order).
+    pub entry: Option<usize>,
+    /// False: not in the play order, drawn after the end, never heard.
+    pub played: bool,
 }
 
-impl Span {
-    fn len(&self) -> Tick {
+impl Segment {
+    pub fn len(&self) -> Tick {
         self.hi - self.lo
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.hi <= self.lo
+    }
+
+    /// The written tick holds in this segment.
+    pub fn contains(&self, src: Tick) -> bool {
+        src >= self.lo && src < self.hi
+    }
+
+    /// Where written tick `src` (inside it) plays.
+    pub fn played_at(&self, src: Tick) -> Tick {
+        self.at + (src - self.lo)
+    }
+
+    /// Played tick just after its end.
+    pub fn end(&self) -> Tick {
+        self.at.saturating_add(self.len())
     }
 }
 
-/// The one mapping between written time and played time for `repeat=n`
-/// sections. The song is written (and edited) in source ticks; a section
-/// with `repeat=2` plays its bars twice, and everything after it plays
-/// later. Playback ([`played_song`], so the sequencer, the WAV and NSF
-/// exports and the MIDI export), the roll, the grid, the status bar, seeks
-/// and loops all convert through here.
+/// The one mapping between written time and played time. The song is
+/// written (and edited) in written ticks; a section with `repeat=2` plays
+/// its bars twice and everything after it plays later, and a `## PLAY`
+/// order plays the sections in its order, some several times, some
+/// transposed, some not at all. Playback ([`played_song`], so the
+/// sequencer, the WAV, audio and NSF exports, the MIDI export and the MIDI
+/// device), the roll, the grid, the transport, seeks, loops and recording
+/// all convert through here.
 ///
-/// Played time at a stretch boundary is the end of every pass of the
-/// stretch before it, so `to_played(section end)` is after the last pass:
-/// a loop over a repeated section plays all its passes.
+/// Without a play order: played time at a stretch boundary is the end of
+/// every pass of the stretch before it, so `to_played(section end)` is
+/// after the last pass and a loop over a repeated section plays all its
+/// passes. With one, the played song is the order's segments back to back,
+/// followed on the drawn axis by the written stretches the order leaves
+/// out (`played: false`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RepeatMap {
-    /// Empty: no repeats, played time is source time.
-    spans: Vec<Span>,
+    /// Empty: no repeats and no order, played time is written time.
+    segs: Vec<Segment>,
+    /// The song has a play order (that names at least one section).
+    order: bool,
+    /// With an order: where the played song ends (the unplayed stretches
+    /// are drawn from here on).
+    end: Tick,
+}
+
+/// The written end of `song`: its last note's bar or its last section's,
+/// whichever is later.
+fn written_end(song: &Song) -> Tick {
+    let tpb = song.ticks_per_bar().max(1);
+    let notes = song.end_tick().div_ceil(tpb) * tpb;
+    let secs = song.sections.iter().map(|s| song.tick_of_bar(s.end_bar.max(s.start_bar) + 1)).max().unwrap_or(0);
+    notes.max(secs)
 }
 
 impl RepeatMap {
-    /// The map for the song's sections. A repeated section that overlaps an
-    /// earlier repeated one is played once.
+    /// The map for the song's play order, else its repeated sections. A
+    /// repeated section that overlaps an earlier repeated one is played once.
     pub fn new(song: &Song) -> RepeatMap {
-        let mut reps: Vec<(Tick, Tick, u32)> = song.sections.iter().filter(|s| s.repeat > 1 && s.end_bar >= s.start_bar).map(|s| (song.tick_of_bar(s.start_bar.max(1)), song.tick_of_bar(s.end_bar.max(s.start_bar) + 1), s.repeat.min(64))).collect();
+        let order = song.play_order();
+        if !order.is_empty() {
+            return RepeatMap::with_order(song, &order);
+        }
+        let mut reps: Vec<(Tick, Tick, u32, usize)> = song
+            .sections
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.repeat > 1 && s.end_bar >= s.start_bar)
+            .map(|(i, s)| (song.tick_of_bar(s.start_bar.max(1)), song.tick_of_bar(s.end_bar.max(s.start_bar) + 1), s.repeat.min(64), i))
+            .collect();
         if reps.is_empty() {
             return RepeatMap::default();
         }
         reps.sort_by_key(|r| r.0);
-        let (mut spans, mut cursor, mut at) = (Vec::new(), 0, 0);
-        for (lo, hi, times) in reps {
+        let (mut segs, mut cursor, mut at) = (Vec::new(), 0, 0);
+        let seg = |lo, hi, at, pass, passes, section| Segment { lo, hi, at, pass, passes, transpose: 0, section, entry: None, played: true };
+        for (lo, hi, times, si) in reps {
             if lo < cursor || hi <= lo {
                 continue;
             }
             if lo > cursor {
-                spans.push(Span { lo: cursor, hi: lo, at, times: 1 });
+                segs.push(seg(cursor, lo, at, 0, 1, None));
                 at += lo - cursor;
             }
-            spans.push(Span { lo, hi, at, times });
-            at += (hi - lo) * times as Tick;
+            for k in 0..times {
+                segs.push(seg(lo, hi, at, k, times, Some(si)));
+                at += hi - lo;
+            }
             cursor = hi;
         }
-        spans.push(Span { lo: cursor, hi: Tick::MAX, at, times: 1 });
-        RepeatMap { spans }
+        segs.push(seg(cursor, Tick::MAX, at, 0, 1, None));
+        RepeatMap { segs, order: false, end: 0 }
     }
 
-    /// No section repeats: both timelines are the same.
+    /// The map of a play order ((section, transpose, times) per entry).
+    fn with_order(song: &Song, order: &[(usize, i8, u32)]) -> RepeatMap {
+        let range = |si: usize| {
+            let s = &song.sections[si];
+            (song.tick_of_bar(s.start_bar.max(1)), song.tick_of_bar(s.end_bar.max(s.start_bar) + 1))
+        };
+        let reps = |si: usize| song.sections[si].repeat.clamp(1, 64);
+        // how many times each section plays in all
+        let mut total = vec![0u32; song.sections.len()];
+        for &(si, _, times) in order {
+            total[si] += times.min(score::PlayEntry::MAX_TIMES) * reps(si);
+        }
+        let mut seen = vec![0u32; song.sections.len()];
+        let (mut segs, mut at) = (Vec::new(), 0);
+        for (ei, &(si, tr, times)) in order.iter().enumerate() {
+            let (lo, hi) = range(si);
+            if hi <= lo {
+                continue;
+            }
+            for _ in 0..times.min(score::PlayEntry::MAX_TIMES) * reps(si) {
+                segs.push(Segment { lo, hi, at, pass: seen[si], passes: total[si], transpose: tr, section: Some(si), entry: Some(ei), played: true });
+                seen[si] += 1;
+                at += hi - lo;
+            }
+        }
+        let end = at;
+        // what the order leaves out, in written order, one segment per
+        // section or stretch between sections
+        let played: Vec<(Tick, Tick)> = order.iter().map(|&(si, _, _)| range(si)).collect();
+        let mut cuts: Vec<Tick> = vec![0, written_end(song)];
+        for s in &song.sections {
+            cuts.push(song.tick_of_bar(s.start_bar.max(1)));
+            cuts.push(song.tick_of_bar(s.end_bar.max(s.start_bar) + 1));
+        }
+        cuts.retain(|t| *t <= written_end(song));
+        cuts.sort_unstable();
+        cuts.dedup();
+        for w in cuts.windows(2) {
+            let (lo, hi) = (w[0], w[1]);
+            if hi <= lo || played.iter().any(|&(a, b)| lo >= a && hi <= b) {
+                continue;
+            }
+            let section = song.sections.iter().position(|s| song.tick_of_bar(s.start_bar.max(1)) <= lo && song.tick_of_bar(s.end_bar.max(s.start_bar) + 1) >= hi);
+            segs.push(Segment { lo, hi, at, pass: 0, passes: 0, transpose: 0, section, entry: None, played: false });
+            at += hi - lo;
+        }
+        RepeatMap { segs, order: true, end }
+    }
+
+    /// No section repeats and no play order: both timelines are the same.
     pub fn is_identity(&self) -> bool {
-        self.spans.is_empty()
+        self.segs.is_empty()
     }
 
-    fn span_of(&self, src: Tick) -> Option<&Span> {
-        let i = self.spans.partition_point(|s| s.lo <= src);
-        self.spans.get(i.checked_sub(1)?)
+    /// The song has a play order.
+    pub fn has_order(&self) -> bool {
+        self.order
     }
 
-    /// Where `src` plays the first time.
+    /// Every segment, in played order (with an order the unplayed ones last).
+    pub fn segments(&self) -> &[Segment] {
+        &self.segs
+    }
+
+    /// With a play order, where the played song ends (None without one:
+    /// the song ends after its last note as written out).
+    pub fn played_end(&self) -> Option<Tick> {
+        self.order.then_some(self.end)
+    }
+
+    /// The segment playing (or drawn) at played tick `played`.
+    pub fn segment_at(&self, played: Tick) -> Option<&Segment> {
+        let i = self.segs.partition_point(|s| s.at <= played).checked_sub(1)?;
+        self.segs.get(i)
+    }
+
+    /// The first segment (in played order) holding written tick `src`.
+    fn first_holding(&self, src: Tick) -> Option<&Segment> {
+        self.segs.iter().filter(|s| s.contains(src)).min_by_key(|s| s.at)
+    }
+
+    /// Where `src` plays the first time (with an order, where it is drawn
+    /// when the order leaves it out; past the written end, after the drawn
+    /// end).
     pub fn to_played(&self, src: Tick) -> Tick {
-        self.span_of(src).map(|s| s.at + (src - s.lo)).unwrap_or(src)
+        if self.segs.is_empty() {
+            return src;
+        }
+        if let Some(s) = self.first_holding(src) {
+            return s.played_at(src);
+        }
+        // with an order: the written end or beyond
+        let last = self.segs.last().map(|s| (s.end(), s.hi)).unwrap_or((0, 0));
+        let wend = self.segs.iter().map(|s| s.hi).max().unwrap_or(0);
+        if let Some(s) = self.segs.iter().filter(|s| s.hi == src).min_by_key(|s| s.at) {
+            return s.end();
+        }
+        last.0 + src.saturating_sub(wend)
     }
 
-    /// How many times the bar holding `src` plays (1 outside repeats).
+    /// Where `src` plays, choosing the pass the played tick `near` is in
+    /// when that pass holds it, else the first pass at or after `near`,
+    /// else the first; None when it is never played (left out of the order).
+    pub fn to_played_near(&self, src: Tick, near: Tick) -> Option<Tick> {
+        if self.segs.is_empty() {
+            return Some(src);
+        }
+        if let Some(s) = self.segment_at(near).filter(|s| s.played && s.contains(src)) {
+            return Some(s.played_at(src));
+        }
+        let start = self.segment_at(near).map(|s| s.at).unwrap_or(0);
+        let mut copies = self.segs.iter().filter(|s| s.played && s.contains(src));
+        let first = copies.clone().min_by_key(|s| s.at).map(|s| s.played_at(src));
+        copies.find(|s| s.at >= start).map(|s| s.played_at(src)).or(first)
+    }
+
+    /// The played range a written loop `lo..hi` covers, starting in the pass
+    /// at or after played tick `near` and running on through the segments
+    /// that follow it in both timelines. Without an order, as before
+    /// (`to_played` of both ends: a repeated section's passes all loop).
+    /// None when the start is never played.
+    pub fn loop_range(&self, lo: Tick, hi: Tick, near: Tick) -> Option<(Tick, Tick)> {
+        if !self.order {
+            return Some((self.to_played(lo), self.to_played(hi)));
+        }
+        let a = self.to_played_near(lo, near)?;
+        let mut i = self.segs.partition_point(|s| s.at <= a).checked_sub(1)?;
+        let mut end = self.segs[i].played_at(hi.min(self.segs[i].hi));
+        while hi > self.segs[i].hi {
+            match self.segs.get(i + 1) {
+                Some(n) if n.played && n.lo == self.segs[i].hi && n.at == self.segs[i].end() => {
+                    i += 1;
+                    end = n.played_at(hi.min(n.hi));
+                }
+                _ => break,
+            }
+        }
+        Some((a, end.max(a + 1)))
+    }
+
+    /// How many times the bar holding `src` plays (1 outside repeats, 0
+    /// when an order leaves it out).
     pub fn passes(&self, src: Tick) -> u32 {
-        self.span_of(src).map(|s| s.times).unwrap_or(1)
+        if self.segs.is_empty() {
+            return 1;
+        }
+        self.segs.iter().filter(|s| s.played && s.contains(src)).count() as u32
     }
 
-    /// Every played tick of `src`, first pass first.
+    /// Every drawn tick of `src`, first pass first (with an order, its
+    /// unplayed place after the end too).
     pub fn copies(&self, src: Tick) -> impl Iterator<Item = Tick> + '_ {
-        let s = self.span_of(src).copied().unwrap_or(Span { lo: 0, hi: Tick::MAX, at: 0, times: 1 });
-        (0..s.times as Tick).map(move |k| s.at + k * s.len() + (src - s.lo))
+        self.copies_in(src).map(|(t, _)| t)
     }
 
-    /// The written tick that plays at `played`, and which pass it is (0 = first).
+    /// [`RepeatMap::copies`] with the segment of each.
+    pub fn copies_in(&self, src: Tick) -> Box<dyn Iterator<Item = (Tick, &Segment)> + '_> {
+        if self.segs.is_empty() {
+            return Box::new(std::iter::once((src, &IDENTITY)));
+        }
+        Box::new(self.segs.iter().filter(move |s| s.contains(src)).map(move |s| (s.played_at(src), s)))
+    }
+
+    /// The written tick that plays at `played`, and which pass of its
+    /// section it is (0 = first).
     pub fn to_source(&self, played: Tick) -> (Tick, u32) {
-        if self.spans.is_empty() {
-            return (played, 0);
+        match self.segment_at(played) {
+            None => (played, 0),
+            Some(s) => {
+                // past the drawn end of an order: its last written tick
+                let off = if self.order { (played - s.at).min(s.len()) } else { played - s.at };
+                (s.lo + off, s.pass)
+            }
         }
-        let i = self.spans.partition_point(|s| s.at <= played).max(1) - 1;
-        let s = &self.spans[i];
-        let off = played - s.at;
-        if s.times <= 1 {
-            return (s.lo + off, 0);
-        }
-        let pass = (off / s.len()).min(s.times as Tick - 1);
-        (s.lo + off - pass * s.len(), pass as u32)
     }
 
-    /// The repeated stretches as (source start, source end, passes), for
-    /// drawing the ghost copies.
+    /// The repeated stretches without an order as (written start, written
+    /// end, passes), for drawing the ghost copies.
     pub fn repeats(&self) -> impl Iterator<Item = (Tick, Tick, u32)> + '_ {
-        self.spans.iter().filter(|s| s.times > 1).map(|s| (s.lo, s.hi, s.times))
+        self.segs.iter().filter(|s| !self.order && s.passes > 1 && s.pass == 0).map(|s| (s.lo, s.hi, s.passes))
     }
 }
 
+/// The segment of an identity map (written time is played time).
+static IDENTITY: Segment = Segment { lo: 0, hi: Tick::MAX, at: 0, pass: 0, passes: 1, transpose: 0, section: None, entry: None, played: true };
+
 /// The song as it plays: every repeated section written out `repeat` times
 /// (notes, tempo changes and automation copied; later material moved), with
-/// `repeat=1` everywhere. Without repeats, a plain copy.
+/// `repeat=1` everywhere; with a play order, the order's sections back to
+/// back (see [`played_song_of_order`]). Without either, a plain copy.
 pub fn played_song(song: &Song) -> Song {
     let map = RepeatMap::new(song);
     let mut out = song.clone();
     if map.is_identity() {
         return out;
+    }
+    if map.has_order() {
+        return played_song_of_order(song, &map);
     }
     for t in &mut out.tracks {
         t.notes = t.notes.iter().flat_map(|n| map.copies(n.start).map(move |s| Note { start: s, ..n.clone() })).collect();
@@ -229,10 +438,160 @@ pub fn played_song(song: &Song) -> Song {
     out
 }
 
-/// Replace `repeat=n` markers by actual copies: the written song becomes
-/// what plays ([`played_song`]); each section then covers all its copies.
+/// The played song of a play order: each played segment's notes, tempo
+/// changes and lane points copied to where it plays; the tempo and every
+/// lane's level set again where a segment jumps to another place in the
+/// written song; one section per pass (its `transpose=` plus the entry's,
+/// its key and sound swaps; later passes named "Chorus 2", "Chorus 3");
+/// no play order. Bars the order leaves out are gone.
+fn played_song_of_order(song: &Song, map: &RepeatMap) -> Song {
+    let mut out = song.clone();
+    out.play.clear();
+    out.comments.retain(|(a, _)| *a != score::CommentAnchor::Play);
+    let segs: Vec<&Segment> = map.segments().iter().filter(|s| s.played).collect();
+    for t in &mut out.tracks {
+        t.notes = segs.iter().flat_map(|s| t.notes.iter().filter(|n| s.contains(n.start)).map(move |n| Note { start: s.played_at(n.start), ..n.clone() })).collect();
+    }
+    // tempo: the changes inside each segment, and the written tempo again
+    // where a segment starts somewhere the previous one did not lead to
+    let mut tempos: Vec<score::TempoChange> = vec![score::TempoChange { tick: 0, bpm: song.bpm_at(segs.first().map(|s| s.lo).unwrap_or(0)) }];
+    let mut prev_hi: Option<Tick> = None;
+    for s in &segs {
+        if prev_hi != Some(s.lo) && s.at > 0 {
+            let bpm = song.bpm_at(s.lo);
+            if tempos.last().map(|t| t.bpm) != Some(bpm) {
+                tempos.push(score::TempoChange { tick: s.at, bpm });
+            }
+        }
+        for tc in song.tempos.iter().filter(|tc| tc.tick > 0 && s.contains(tc.tick)) {
+            tempos.retain(|t| t.tick != s.played_at(tc.tick));
+            tempos.push(score::TempoChange { tick: s.played_at(tc.tick), bpm: tc.bpm });
+        }
+        prev_hi = Some(s.hi);
+    }
+    tempos.sort_by_key(|t| t.tick);
+    out.tempos = tempos;
+    out.tempo_attrs.clear();
+    for (a, src) in out.automation.iter_mut().zip(&song.automation) {
+        let mut pts: Vec<(Tick, f32)> = Vec::new();
+        let mut prev_hi: Option<Tick> = None;
+        for (k, s) in segs.iter().enumerate() {
+            // a jump: the lane's level at the segment's written start, and
+            // at the end of the one before (so nothing slides across it)
+            if prev_hi != Some(s.lo) && !src.points.is_empty() {
+                if let (Some(ph), Some(p)) = (prev_hi, k.checked_sub(1).map(|j| segs[j])) {
+                    if let Some(v) = Automation::value_at(&src.points, ph.saturating_sub(1)) {
+                        pts.push((p.end().saturating_sub(1), v));
+                    }
+                }
+                if let Some(v) = Automation::value_at(&src.points, s.lo) {
+                    pts.push((s.at, v));
+                }
+            }
+            pts.extend(src.points.iter().filter(|p| s.contains(p.0)).map(|&(t, v)| (s.played_at(t), v)));
+            prev_hi = Some(s.hi);
+        }
+        pts.sort_by_key(|p| p.0);
+        pts.dedup_by(|b, a| a.0 == b.0);
+        a.points = pts;
+        a.point_comments.clear();
+    }
+    out.automation.retain(|a| !a.points.is_empty());
+    let tpb = song.ticks_per_bar().max(1);
+    let mut seen: Vec<u32> = vec![0; song.sections.len()];
+    out.sections = segs
+        .iter()
+        .filter_map(|s| {
+            let si = s.section?;
+            let sec = &song.sections[si];
+            seen[si] += 1;
+            let start_bar = (s.at / tpb) as u32 + 1;
+            Some(Section {
+                name: if seen[si] == 1 { sec.name.clone() } else { format!("{} {}", sec.name, seen[si]) },
+                start_bar,
+                end_bar: start_bar + (s.len() / tpb).max(1) as u32 - 1,
+                repeat: 1,
+                transpose: (sec.transpose as i32 + s.transpose as i32).clamp(-48, 48) as i8,
+                comments: if seen[si] == 1 { sec.comments.clone() } else { Default::default() },
+                ..sec.clone()
+            })
+        })
+        .collect();
+    out.sort_all();
+    out
+}
+
+/// Replace `repeat=n` markers and the play order by actual copies: the
+/// written song becomes what plays ([`played_song`]); each section then
+/// covers all its copies (with an order, each pass is a section).
 pub fn unroll_repeats(song: &mut Song) {
     *song = played_song(song);
+}
+
+/// Start a play order from the sections as they stand, so nothing changes
+/// in what plays: every section once, in written order. Stretches with
+/// notes outside every section get a section of their own ("Bars 5-8"),
+/// and a section whose name an earlier one already has is renamed ("Chorus
+/// (2)"), since the order names sections. Returns what it added or renamed.
+pub fn order_from_sections(song: &mut Song) -> Vec<String> {
+    let mut said = Vec::new();
+    let tpb = song.ticks_per_bar().max(1);
+    let last_bar = (song.end_tick().div_ceil(tpb) as u32).max(song.sections.iter().map(|s| s.end_bar).max().unwrap_or(0));
+    // bars with notes outside every section become sections
+    let covered = |s: &Song, bar: u32| s.sections.iter().any(|x| bar >= x.start_bar && bar <= x.end_bar);
+    let has_notes = |s: &Song, bar: u32| {
+        let (lo, hi) = (s.tick_of_bar(bar), s.tick_of_bar(bar + 1));
+        s.tracks.iter().any(|t| t.notes.iter().any(|n| n.start >= lo && n.start < hi))
+    };
+    let mut bar = 1;
+    while bar <= last_bar {
+        if covered(song, bar) {
+            bar += 1;
+            continue;
+        }
+        let start = bar;
+        while bar <= last_bar && !covered(song, bar) {
+            bar += 1;
+        }
+        let end = bar - 1;
+        if (start..=end).any(|b| has_notes(song, b)) {
+            let name = if start == end { format!("Bar {start}") } else { format!("Bars {start}-{end}") };
+            said.push(format!("added section {name}"));
+            song.sections.push(Section { name, start_bar: start, end_bar: end, repeat: 1, ..Default::default() });
+        }
+    }
+    song.sort_all();
+    for i in 0..song.sections.len() {
+        if song.sections[..i].iter().any(|x| x.name == song.sections[i].name) {
+            let base = song.sections[i].name.clone();
+            let name = (2..).map(|k| format!("{base} ({k})")).find(|n| !song.sections.iter().any(|x| &x.name == n)).unwrap_or(base.clone());
+            said.push(format!("renamed the second {base} to {name}"));
+            song.sections[i].name = name;
+        }
+    }
+    song.play = song.sections.iter().map(|x| score::PlayEntry::new(x.name.clone())).collect();
+    said
+}
+
+/// Rename section `i`, and the play order's entries that name it.
+pub fn rename_section(song: &mut Song, i: usize, name: &str) {
+    let Some(old) = song.sections.get(i).map(|s| s.name.clone()) else { return };
+    // entries name the first section of a name: only follow it when this is that one
+    if song.sections.iter().position(|s| s.name == old) == Some(i) {
+        for e in song.play.iter_mut().filter(|e| e.name == old) {
+            e.name = name.to_string();
+        }
+    }
+    song.sections[i].name = name.to_string();
+}
+
+/// Drop the play order's entries naming section `name` (it is gone); an
+/// order left empty is no order.
+pub fn forget_section_in_order(song: &mut Song, name: &str) {
+    if song.sections.iter().any(|s| s.name == name) {
+        return;
+    }
+    song.play.retain(|e| e.name != name);
 }
 
 /// Rebuild the timeline so sections play in `order` (indices into `song.sections`).

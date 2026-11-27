@@ -129,6 +129,12 @@ same file.
   tracks too, unless `strict: 1`);
   `inst=0:2` on a SECTION line so the lead switches sound in the chorus;
   `transpose=+2` on the last chorus's SECTION line for the key change.
+- **Play order instead of copies.** A section that comes back is written
+  once; a `## PLAY` line after the SECTION lines says the order:
+  `## PLAY  Intro  Verse  Chorus  Verse  Chorus  Break  Chorus+2`
+  (`+2` transposes that pass, `x2` plays it twice, names with spaces in
+  quotes). With a PLAY line only the named sections play, so put every bar
+  in a section. `song_info` reports `play` and `played_bars`.
 - **Room and level.** `reverb=0..100` and `chorus=0..100` on a TRACK line
   send it to the song's one reverb and chorus (every kind of sound: chips,
   samples and General MIDI share the room); `reverb_type: room|hall|plate`
@@ -215,6 +221,7 @@ note lines; use them for scaffolding, then refine by hand.
 | `examples/song-building.score` | a 16-bar NES song built from one 4-bar idea with the playback settings: tempo change, echo, volume automation, a section sound swap and a transposed section |
 | `examples/midi-device.score` | four Game Boy bars written to sound right on a hardware GM synth too: an arpeggio chord sound with `gm=`, a noise track at pitches (the drum ladder), a noise snare with `gmkey=Snare`, a SoundFont pad with a volume swell and a pan lane |
 | `examples/g-minor-subject.score` | a four-bar GM subject and answer in G minor: flats from the key and sharps for raised degrees, comments on lines and blocks, GM programs by name (`program=Oboe`), a slide and vibrato that a MIDI export writes as pitch bend and CC 1; the answer's section is `key="D minor"`, so the checker passes it clean |
+| `examples/play-order.score` | twelve written bars of GM pop that play as twenty-four through a `## PLAY` line: verse and chorus twice, a break in its own key (`key="D dorian"`), the last chorus a tone up (`Chorus+2`) |
 | `examples/mixer.score` | an 8-bar GM and chip song mixed in the file: a hall reverb with its time, reverb and chorus sends on a SoundFont pad, a chip lead and the drums, pan, volumes and a master level |
 | `examples/dpcm-kit.score` | an 8-bar NES song with a DPCM kick and snare on the DMC channel (`kit=sample`, per-key `Snare_rate=`) under noise hats; the WAVs are not in the repo, so `--check` warns until you add `dpcm-kit.samples/kick.wav` and `snare.wav` |
 

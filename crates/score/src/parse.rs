@@ -246,6 +246,23 @@ pub fn parse_score(text: &str) -> Result<Song, ParseError> {
                     }
                     song.instruments.push(inst);
                 }
+                "PLAY" => {
+                    // ## PLAY Intro Verse Chorus+2 x2 "Verse 1"
+                    // tokens of our own: a quoted name is never split at a `-2`
+                    let body = s.trim_start().trim_start_matches('#').trim_start();
+                    let body = body.get(4..).unwrap_or("");
+                    song.play.extend(parse_play(&play_tokens(body), line)?);
+                    if !comments.is_empty() {
+                        if let Some((_, c)) = song.comments.iter_mut().find(|(a, _)| *a == CommentAnchor::Play) {
+                            c.before.extend(comments.before);
+                            if c.trailing.is_none() {
+                                c.trailing = comments.trailing;
+                            }
+                        } else {
+                            song.comments.push((CommentAnchor::Play, comments));
+                        }
+                    }
+                }
                 "SECTION" => {
                     let mut sec = parse_section(&toks, line)?;
                     sec.comments = comments;
@@ -396,6 +413,7 @@ pub fn parse_score(text: &str) -> Result<Song, ParseError> {
         song.tempos.push(TempoChange { tick: 0, bpm: 120.0 });
     }
     song.sort_all();
+    resolve_play_names(&mut song);
     Ok(song)
 }
 
@@ -495,6 +513,125 @@ fn parse_automation_header(toks: &[String], line: usize) -> Result<Automation, P
     let track = track.ok_or_else(|| err(line, "AUTOMATION needs track=N"))?;
     let param = param.ok_or_else(|| err(line, "AUTOMATION needs param=volume"))?;
     Ok(Automation { track, param, points: Vec::new(), attrs, comments: Comments::default(), point_comments: Vec::new() })
+}
+
+/// A `+n` / `-n` transpose token.
+fn play_transpose(t: &str) -> Option<i8> {
+    let digits = t.strip_prefix('+').or_else(|| t.strip_prefix('-'))?;
+    if digits.is_empty() || !digits.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    t.parse::<i8>().ok()
+}
+
+/// An `xN` token: how many times the entry before it plays.
+fn play_times(t: &str) -> Option<&str> {
+    let n = t.strip_prefix('x').or_else(|| t.strip_prefix('X'))?;
+    (!n.is_empty() && n.chars().all(|c| c.is_ascii_digit())).then_some(n)
+}
+
+/// A PLAY line body as tokens, each with whether it was quoted; a `#`
+/// after a space starts a comment.
+fn play_tokens(line: &str) -> Vec<(String, bool)> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let (mut in_quote, mut prev_space) = (false, true);
+    for c in line.chars() {
+        if in_quote {
+            if c == '"' {
+                in_quote = false;
+                out.push((std::mem::take(&mut cur), true));
+            } else {
+                cur.push(c);
+            }
+            prev_space = false;
+            continue;
+        }
+        if c == '"' {
+            if !cur.is_empty() {
+                out.push((std::mem::take(&mut cur), false));
+            }
+            in_quote = true;
+        } else if c == '#' && prev_space {
+            break;
+        } else if c.is_whitespace() {
+            if !cur.is_empty() {
+                out.push((std::mem::take(&mut cur), false));
+            }
+            prev_space = true;
+            continue;
+        } else {
+            cur.push(c);
+        }
+        prev_space = false;
+    }
+    if !cur.is_empty() {
+        out.push((cur, false));
+    }
+    out
+}
+
+/// The entries of one `## PLAY` line: names, a `+n` / `-n` glued to a name
+/// or on its own after it, `xN` after it. A name glued to a transpose
+/// (`Chorus+2`) is split here; [`resolve_play_names`] joins it back when a
+/// section is called exactly that.
+fn parse_play(toks: &[(String, bool)], line: usize) -> Result<Vec<PlayEntry>, ParseError> {
+    let mut out: Vec<PlayEntry> = Vec::new();
+    for (t, quoted) in toks {
+        if *quoted {
+            out.push(PlayEntry::new(t.clone()));
+        } else if let Some(n) = play_times(t) {
+            let e = out.last_mut().ok_or_else(|| err(line, format!("'{t}' in PLAY needs a section name before it")))?;
+            let n: u32 = n.parse().ok().filter(|n| (1..=PlayEntry::MAX_TIMES).contains(n)).ok_or_else(|| err(line, format!("bad '{t}' in PLAY, want x1..x{}", PlayEntry::MAX_TIMES)))?;
+            e.times = n;
+        } else if let Some(tr) = play_transpose(t) {
+            let e = out.last_mut().ok_or_else(|| err(line, format!("'{t}' in PLAY needs a section name before it")))?;
+            e.transpose = transpose_in_range(tr as i32, t, line)?;
+        } else {
+            // a glued transpose: the last + or - followed only by digits
+            let split = t.rfind(['+', '-']).filter(|&i| i > 0 && play_transpose(&t[i..]).is_some());
+            match split {
+                Some(i) => {
+                    let tr = transpose_in_range(play_transpose(&t[i..]).unwrap_or(0) as i32, t, line)?;
+                    out.push(PlayEntry { name: t[..i].to_string(), transpose: tr, times: 1 });
+                }
+                None => out.push(PlayEntry::new(t.clone())),
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn transpose_in_range(v: i32, t: &str, line: usize) -> Result<i8, ParseError> {
+    if (-48..=48).contains(&v) {
+        Ok(v as i8)
+    } else {
+        Err(err(line, format!("bad transpose in PLAY '{t}', want -48..+48 semitones")))
+    }
+}
+
+/// The entries of a `## PLAY` line's body (`Intro Verse Chorus+2 x2`), names
+/// glued to a transpose joined back when `song` has a section called that.
+pub fn parse_play_text(text: &str, song: &Song) -> Result<Vec<PlayEntry>, String> {
+    let mut s = Song { sections: song.sections.clone(), ..Default::default() };
+    s.play = parse_play(&play_tokens(text), 1).map_err(|e| e.msg)?;
+    resolve_play_names(&mut s);
+    Ok(s.play)
+}
+
+/// A PLAY entry split as `Verse-2` (Verse, down 2) whose name matches no
+/// section while a section is called `Verse-2`: that section, untransposed.
+fn resolve_play_names(song: &mut Song) {
+    for e in &mut song.play {
+        if e.transpose == 0 || song.sections.iter().any(|s| s.name == e.name) {
+            continue;
+        }
+        let whole = format!("{}{:+}", e.name, e.transpose);
+        if song.sections.iter().any(|s| s.name == whole) {
+            e.name = whole;
+            e.transpose = 0;
+        }
+    }
 }
 
 fn parse_section(toks: &[String], line: usize) -> Result<Section, ParseError> {

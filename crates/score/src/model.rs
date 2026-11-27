@@ -146,6 +146,8 @@ pub enum CommentAnchor {
     Instrument(u32),
     /// Before the `## TEMPO` line at this tick.
     Tempo(Tick),
+    /// Before the `## PLAY` lines (and the first line's trailing comment).
+    Play,
     /// At the end of the file.
     End,
 }
@@ -231,6 +233,25 @@ pub struct Section {
     pub attrs: Attrs,
     /// Comments before the SECTION line and at its end.
     pub comments: Comments,
+}
+
+/// One entry of the play order (`## PLAY Intro Verse Chorus+2 x2`): a
+/// section by name, played `times` times there, each pass transposed by
+/// `transpose` semitones on top of the section's own `transpose=`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlayEntry {
+    pub name: String,
+    pub transpose: i8,
+    pub times: u32,
+}
+
+impl PlayEntry {
+    pub fn new(name: impl Into<String>) -> PlayEntry {
+        PlayEntry { name: name.into(), transpose: 0, times: 1 }
+    }
+
+    /// Longest `xN` an entry takes.
+    pub const MAX_TIMES: u32 = 64;
 }
 
 /// An automation lane (`## AUTOMATION track=N param=volume`): points of
@@ -369,6 +390,9 @@ pub struct Song {
     pub preset: String,
     pub instruments: Vec<Instrument>,
     pub sections: Vec<Section>,
+    /// The order the sections play in (`## PLAY`); empty: the written
+    /// order, bar 1 to the end, with in-place repeats.
+    pub play: Vec<PlayEntry>,
     pub tracks: Vec<Track>,
     /// Automation lanes, at most one per track and parameter.
     pub automation: Vec<Automation>,
@@ -401,6 +425,7 @@ impl Default for Song {
             preset: "gm".to_string(),
             instruments: Vec::new(),
             sections: Vec::new(),
+            play: Vec::new(),
             tracks: Vec::new(),
             automation: Vec::new(),
             extra_header: Vec::new(),
@@ -557,6 +582,12 @@ impl Song {
     /// The section whose `key=` applies at `tick` (None: the song's key).
     pub fn key_section_at(&self, tick: Tick) -> Option<&Section> {
         self.section_at_bar(self.bar_beat(tick).0).filter(|s| s.key.is_some())
+    }
+
+    /// The play order resolved against the sections: (section index,
+    /// transpose, times) per entry; entries naming no section are left out.
+    pub fn play_order(&self) -> Vec<(usize, i8, u32)> {
+        self.play.iter().filter_map(|e| self.sections.iter().position(|s| s.name == e.name).map(|i| (i, e.transpose, e.times.max(1)))).collect()
     }
 
     /// Some section has a `key=` of its own.

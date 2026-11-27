@@ -1,0 +1,36 @@
+# SCORE v2
+title: Play order corpus
+tempo: 128 bpm
+time_signature: 4/4
+grid: 1/16 note (4 units per beat)
+key: E minor
+preset: gm
+length_bars: 7
+tracks: 2
+
+# Columns:  bar:beat  note  dur(beats)  velocity  [effect=value ...]
+# Positions are 1-based. Percussion tracks (channel=9) use GM drum names.
+
+## SECTION "Verse 1"  bars=1-2
+## SECTION "Chorus"  bars=3-4  repeat=2
+## SECTION "Mid-8"  bars=5-5  key="G major"
+## SECTION "Verse-2"  bars=6-6
+## SECTION "Unused"  bars=7-7  key="A dorian"
+
+# the order: names with spaces quoted, a pass up a tone twice
+## PLAY  "Verse 1"  Chorus  "Verse 1"+2  Chorus+2 x2  "Mid-8"-1  # a name with digits
+## PLAY  "Verse-2"  Chorus x3
+
+## TRACK 0  "Lead"  channel=0  program=81  notes=7
+001:01.00  E4          1.00  v100
+002:01.00  G4          1.00  v100
+003:01.00  B4          2.00  v100
+004:01.00  D#5         2.00  v100
+005:01.00  F#5         1.00  v100
+006:01.00  E5          1.00  v100
+007:01.00  C5          1.00  v100
+
+## TRACK 1  "Drums"  channel=9  program=0  notes=2  Percussion
+001:01.00  Kick        1.00  v100
+003:01.00  Snare       1.00  v100
+

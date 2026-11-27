@@ -683,6 +683,34 @@ pub fn check(song: &Song) -> Report {
         }
     }
 
+    // ---- play order ------------------------------------------------------
+    if !song.play.is_empty() {
+        for (i, e) in song.play.iter().enumerate() {
+            if !song.sections.iter().any(|s| s.name == e.name) {
+                r.push(Level::Error, format!("PLAY entry {} \"{}\": no section has that name; the entry is skipped", i + 1, e.name));
+            }
+        }
+        let order = song.play_order();
+        if !order.is_empty() {
+            for (si, s) in song.sections.iter().enumerate() {
+                if !order.iter().any(|(i, _, _)| *i == si) {
+                    r.push(Level::Info, format!("section \"{}\" (bars {}-{}) is not in the play order: it does not play", s.name, s.start_bar, s.end_bar));
+                }
+            }
+            // notes in bars no section covers
+            let tpb = song.ticks_per_bar().max(1);
+            let mut loose: Vec<u32> = song.tracks.iter().flat_map(|t| t.notes.iter().map(|n| (n.start / tpb) as u32 + 1)).filter(|b| song.section_at_bar(*b).is_none()).collect();
+            loose.sort_unstable();
+            loose.dedup();
+            if let (Some(a), Some(b)) = (loose.first(), loose.last()) {
+                r.push(Level::Info, format!("{} bar(s) with notes outside every section (bars {a}-{b}) do not play: with a PLAY order only sections play", loose.len()));
+            }
+            let map = crate::arrange::RepeatMap::new(song);
+            let played = crate::arrange::played_song(song);
+            r.push(Level::Info, format!("play order: {} entries, {} bar(s) as it plays ({:.1} s)", song.play.len(), map.played_end().unwrap_or(0) / tpb, played.duration_seconds()));
+        }
+    }
+
     // ---- sections --------------------------------------------------------
     for s in &song.sections {
         if let Some(k) = &s.key {

@@ -134,6 +134,8 @@ pentatonic`, `g HARMONIC minor`).
   exports write the repeats out. Repeated sections must not overlap (an
   overlapping one plays once). Positions in the file are always the written
   bars.
+- `## PLAY name name+2 name x2 ...` — the order the sections play in (see
+  "Play order" below). Written after the SECTION lines.
 - `## TEMPO bar:beat N bpm` — tempo change at that position.
 - `## AUTOMATION track=N param=volume|pan` — followed by `bar:beat value` lines; see
   "Playback settings" below.
@@ -204,6 +206,48 @@ the checker apply them the same way.
   ```
   ## SECTION "Middle"      bars=11-12  key="Bb major"
   ## SECTION "Last chorus" bars=65-84  transpose=+2
+  ```
+
+- **Play order** — a `## PLAY` line names the sections in the order they
+  play:
+
+  ```
+  ## PLAY  Intro  Verse  Chorus  Verse  Chorus  Break  Chorus+2
+  ```
+
+  Names are section names, quoted when they have spaces (`"Verse 1"`).
+  `+n` / `-n` right after a name (`Chorus+2`, `"Verse 1"-3`) plays that pass
+  transposed by n semitones on top of the section's own `transpose=` (drum
+  tracks are not moved, as for sections); `xN` after it (`Chorus x2`,
+  `Chorus+2 x2`) plays it N times there (1..64). A section's own `repeat=`
+  still applies each time it is played. With a PLAY line the song is
+  exactly that sequence: bars outside every section, and sections not
+  named, do not play (the checker lists them as info). Without one the song
+  plays from bar 1 to the end with in-place repeats, as before. A name that
+  matches no section is a checker error and that entry is skipped. Several
+  PLAY lines join in order, so a long order wraps. A name that itself ends
+  in `-2` or `+2` is matched whole when a section is called that (else it is
+  that section transposed); the writer quotes such names.
+
+  Everything that plays follows the order: playback, a MIDI device, the WAV
+  and audio exports, the MIDI export and the NSF. Each pass plays the tempo
+  and the volume and pan lanes of the written bars it plays (set again
+  where the order jumps), its section's sound swaps and key (a MIDI export
+  writes the key signature at each pass). Positions in the file stay the
+  written bars; an app edit of a later pass edits the written notes.
+
+  The racing track of the format report: a last chorus a tone up without
+  writing its 16 bars twice.
+
+  ```
+  ## SECTION "Intro"        bars=1-8
+  ## SECTION "Verse"        bars=9-24
+  ## SECTION "Pre-chorus"   bars=25-32
+  ## SECTION "Chorus"       bars=33-48
+  ## SECTION "Break"        bars=49-56
+  ## SECTION "Solo"         bars=57-64
+
+  ## PLAY  Intro  Verse  Pre-chorus  Chorus  Break  Solo  Chorus+2
   ```
 
 - **Volume automation** — a block after the tracks, one per track and

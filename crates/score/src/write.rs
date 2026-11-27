@@ -67,6 +67,46 @@ fn quoted(s: &str) -> String {
     format!("\"{}\"", s.replace('"', "'"))
 }
 
+/// A PLAY entry as written: the name (quoted when it has spaces or would
+/// read as something else), `+n` glued to it, ` xN` after it.
+pub fn play_entry_text(e: &PlayEntry) -> String {
+    let n = &e.name;
+    let plain = !n.is_empty()
+        && !n.chars().any(|c| c.is_whitespace() || c == '"' || c == '#')
+        && !(n.len() > 1 && (n.starts_with('x') || n.starts_with('X')) && n[1..].chars().all(|c| c.is_ascii_digit()))
+        && !n.rfind(['+', '-']).is_some_and(|i| n[i + 1..].chars().all(|c| c.is_ascii_digit()))
+        && !n.contains('=');
+    let mut t = if plain { n.clone() } else { quoted(n) };
+    if e.transpose != 0 {
+        let _ = write!(t, "{:+}", e.transpose);
+    }
+    if e.times > 1 {
+        let _ = write!(t, " x{}", e.times);
+    }
+    t
+}
+
+/// The play order as `## PLAY` line bodies, wrapped near 72 columns
+/// (several PLAY lines join in order).
+fn play_lines(play: &[PlayEntry]) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    for e in play {
+        let t = play_entry_text(e);
+        if !cur.is_empty() && cur.len() + 2 + t.len() > 64 {
+            lines.push(std::mem::take(&mut cur));
+        }
+        if !cur.is_empty() {
+            cur.push_str("  ");
+        }
+        cur.push_str(&t);
+    }
+    if !cur.is_empty() {
+        lines.push(cur);
+    }
+    lines
+}
+
 pub fn write_score(song: &Song) -> String {
     let mut o = String::new();
     let _ = writeln!(o, "# SCORE v2");
@@ -101,6 +141,7 @@ pub fn write_score(song: &Song) -> String {
         CommentAnchor::HeaderEnd | CommentAnchor::End => true,
         CommentAnchor::Instrument(id) => song.instrument(*id).is_some(),
         CommentAnchor::Tempo(t) => song.tempos.iter().any(|x| x.tick == *t) && (*t > 0 || song.tempo_attrs.iter().any(|(x, a)| *x == 0 && !a.is_empty())),
+        CommentAnchor::Play => !song.play.is_empty(),
     };
     let mut used_header: Vec<&str> = Vec::new();
     for (k, line) in &head {
@@ -148,6 +189,19 @@ pub fn write_score(song: &Song) -> String {
             }
             write_before(&mut o, some(&s.comments));
             write_line(&mut o, &format!("## SECTION {}  bars={}-{}{}", quoted(&s.name), s.start_bar, s.end_bar, rep), some(&s.comments));
+        }
+        o.push('\n');
+    }
+    if !song.play.is_empty() {
+        let c = song.comments_at(&CommentAnchor::Play);
+        write_before(&mut o, c);
+        for (i, line) in play_lines(&song.play).iter().enumerate() {
+            let text = format!("## PLAY  {line}");
+            if i == 0 {
+                write_line(&mut o, &text, c);
+            } else {
+                let _ = writeln!(o, "{text}");
+            }
         }
         o.push('\n');
     }

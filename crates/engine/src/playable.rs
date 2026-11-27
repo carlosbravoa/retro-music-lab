@@ -201,7 +201,8 @@ impl Playable {
     pub fn with_samples(song: Arc<Song>, load: &mut dyn FnMut(&str) -> Option<Sample>) -> Playable {
         // repeated sections play written out (see `arrange::RepeatMap`): the
         // playable, and so the transport's ticks, are in played time
-        let song = if song.sections.iter().any(|s| s.repeat > 1) { Arc::new(crate::arrange::played_song(&song)) } else { song };
+        // (and a play order plays its sections in its order)
+        let song = if song.sections.iter().any(|s| s.repeat > 1) || !song.play_order().is_empty() { Arc::new(crate::arrange::played_song(&song)) } else { song };
         let defs: Vec<InstrumentDef> = song
             .instruments
             .iter()
