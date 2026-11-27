@@ -11,11 +11,63 @@ use score::{Section, Track};
 #[derive(Default)]
 pub struct ArrangeState {
     pub selected: Option<usize>,
+    /// The play order entry last picked in the Order row (Play again adds after it).
+    pub entry: Option<usize>,
     pub rename: String,
     pub new_name: String,
 }
 
 impl App {
+    /// Play section `si` again: a new play order entry after entry `after`
+    /// (or at the end). The first one creates the order from the sections
+    /// as they stand, so what plays only changes by the new entry.
+    pub fn play_again(&mut self, si: usize, after: Option<usize>) {
+        let Some(name) = self.doc.song().sections.get(si).map(|s| s.name.clone()) else { return };
+        let mut said = Vec::new();
+        let mut at = 0;
+        self.doc.edit(format!("play {name} again"), |s| {
+            if s.play.is_empty() {
+                said = arrange::order_from_sections(s);
+            }
+            // the section's name may have changed (a duplicate renamed)
+            let name = s.sections.get(si).map(|x| x.name.clone()).unwrap_or_default();
+            at = after.map(|a| (a + 1).min(s.play.len())).unwrap_or(s.play.len());
+            s.play.insert(at, score::PlayEntry::new(name));
+        });
+        self.arr.entry = Some(at);
+        self.apply_loop();
+        let extra = if said.is_empty() { String::new() } else { format!(" (the order starts from the sections: {})", said.join(", ")) };
+        self.set_status(format!("{name} plays again as entry {} of the order{extra}", at + 1));
+    }
+
+    /// Change play order entry `i` with `f`, as one undo step (`label`).
+    pub fn edit_entry(&mut self, label: &str, f: impl FnOnce(&mut Vec<score::PlayEntry>)) {
+        self.doc.edit(label, |s| f(&mut s.play));
+        if self.arr.entry.is_some_and(|e| e >= self.doc.song().play.len()) {
+            self.arr.entry = None;
+        }
+        self.apply_loop();
+    }
+
+    /// Use the written order: the PLAY line goes, the song plays bar 1 to the end.
+    pub fn use_written_order(&mut self) {
+        self.doc.edit("use the written order", |s| s.play.clear());
+        self.arr.entry = None;
+        self.apply_loop();
+        self.set_status("The song plays in the written order again (bar 1 to the end)");
+    }
+
+    /// Move the playhead to the start of play order entry `i`.
+    pub fn seek_entry(&mut self, i: usize) {
+        let map = self.repeats();
+        if let Some(seg) = map.segments().iter().find(|s| s.played && s.entry == Some(i)) {
+            self.handle.send(engine::Command::Seek(seg.at));
+            // the roll's axis is played time: show this pass, not the first
+            self.roll.scroll_x = (seg.at as f32 - score::PPQ as f32).max(0.0);
+            self.roll.follow = true;
+        }
+    }
+
     fn section_bars(&self) -> Option<(u32, u32)> {
         let i = self.arr.selected?;
         self.doc.song().sections.get(i).map(|s| (s.start_bar, s.end_bar))
@@ -257,6 +309,119 @@ fn section_sounds_menu(ui: &mut egui::Ui, app: &mut App, si: usize) {
 }
 
 pub fn arrangement_strip(ui: &mut egui::Ui, app: &mut App) {
+    sections_row(ui, app);
+    if !app.doc.song().sections.is_empty() || !app.doc.song().play.is_empty() {
+        order_row(ui, app);
+    }
+}
+
+/// A change to the play order's entries, with its undo label.
+type EntryEdit = Box<dyn FnOnce(&mut Vec<score::PlayEntry>)>;
+
+/// The Order row: one chip per play order entry in play order, each with
+/// its menu (transpose, times, move, remove), dragged to reorder on the
+/// desktop; or the note that the song plays as written.
+fn order_row(ui: &mut egui::Ui, app: &mut App) {
+    let h = if crate::platform::touch_first() { 28.0 } else { 0.0 };
+    ui.horizontal_wrapped(|ui| {
+        ui.label(RichText::new("Order").strong()).on_hover_text("The order the sections play in (## PLAY). Select a section and Play again to add it; each entry's menu transposes, repeats, moves or removes it");
+        let song = app.doc.song();
+        let play = song.play.clone();
+        if play.is_empty() {
+            ui.label(RichText::new("as written: bar 1 to the end").weak());
+            return;
+        }
+        let known: Vec<bool> = play.iter().map(|e| song.sections.iter().any(|s| s.name == e.name)).collect();
+        let mut action: Option<(String, EntryEdit)> = None;
+        let mut picked: Option<usize> = None;
+        let mut seek: Option<usize> = None;
+        let n = play.len();
+        for (i, e) in play.iter().enumerate() {
+            let sel = app.arr.entry == Some(i);
+            let text = score::write::play_entry_text(e);
+            let rich = if known[i] { RichText::new(text) } else { RichText::new(format!("{text} ?")).color(Color32::from_rgb(255, 120, 80)) };
+            let resp = ui.add(egui::Button::selectable(sel, rich).min_size(egui::Vec2::new(0.0, h)).sense(egui::Sense::click_and_drag()));
+            let resp = if known[i] { resp } else { resp.on_hover_text(format!("No section is called {}: this entry is skipped", e.name)) };
+            // drag a chip onto another to move it there (desktop)
+            if resp.drag_started() {
+                resp.dnd_set_drag_payload(i);
+            }
+            if let Some(from) = resp.dnd_release_payload::<usize>() {
+                let (from, to) = (*from, i);
+                if from != to {
+                    action = Some((format!("move entry {} to {}", from + 1, to + 1), Box::new(move |p: &mut Vec<score::PlayEntry>| {
+                        let x = p.remove(from);
+                        p.insert(to.min(p.len()), x);
+                    })));
+                }
+            }
+            if resp.clicked() {
+                picked = Some(i);
+            }
+            egui::Popup::menu(&resp).show(|ui| {
+                ui.label(RichText::new(format!("Entry {} of {n}: {}", i + 1, e.name)).small().weak());
+                ui.horizontal(|ui| {
+                    ui.label("Transpose");
+                    for d in [-12, -1, 1, 12] {
+                        if ui.add(egui::Button::new(format!("{d:+}")).min_size(egui::Vec2::new(h.max(30.0), h))).clicked() {
+                            let t = (e.transpose as i32 + d).clamp(-48, 48) as i8;
+                            action = Some((format!("entry {} transpose {t:+}", i + 1), Box::new(move |p: &mut Vec<score::PlayEntry>| p[i].transpose = t)));
+                        }
+                    }
+                    let mut t = e.transpose as i32;
+                    if ui.add(egui::DragValue::new(&mut t).range(-48..=48).speed(0.1).custom_formatter(|v, _| format!("{:+}", v as i32))).changed() {
+                        action = Some((format!("entry {} transpose {t:+}", i + 1), Box::new(move |p: &mut Vec<score::PlayEntry>| p[i].transpose = t as i8)));
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Times");
+                    if ui.add(egui::Button::new("−").min_size(egui::Vec2::new(h.max(30.0), h))).clicked() && e.times > 1 {
+                        let t = e.times - 1;
+                        action = Some((format!("entry {} x{t}", i + 1), Box::new(move |p: &mut Vec<score::PlayEntry>| p[i].times = t)));
+                    }
+                    ui.label(format!("x{}", e.times));
+                    if ui.add(egui::Button::new("+").min_size(egui::Vec2::new(h.max(30.0), h))).clicked() && e.times < score::PlayEntry::MAX_TIMES {
+                        let t = e.times + 1;
+                        action = Some((format!("entry {} x{t}", i + 1), Box::new(move |p: &mut Vec<score::PlayEntry>| p[i].times = t)));
+                    }
+                });
+                ui.horizontal(|ui| {
+                    if ui.add_enabled(i > 0, egui::Button::new("◂ Move left").min_size(egui::Vec2::new(0.0, h))).clicked() {
+                        action = Some((format!("move entry {} left", i + 1), Box::new(move |p: &mut Vec<score::PlayEntry>| p.swap(i, i - 1))));
+                    }
+                    if ui.add_enabled(i + 1 < n, egui::Button::new("Move right ▸").min_size(egui::Vec2::new(0.0, h))).clicked() {
+                        action = Some((format!("move entry {} right", i + 1), Box::new(move |p: &mut Vec<score::PlayEntry>| p.swap(i, i + 1))));
+                    }
+                });
+                if known[i] && ui.add(egui::Button::new("Play from here").min_size(egui::Vec2::new(0.0, h))).clicked() {
+                    seek = Some(i);
+                    ui.close();
+                }
+                if ui.add(egui::Button::new("Remove").min_size(egui::Vec2::new(0.0, h))).clicked() {
+                    action = Some((format!("remove entry {}", i + 1), Box::new(move |p: &mut Vec<score::PlayEntry>| {
+                        p.remove(i);
+                    })));
+                    ui.close();
+                }
+            });
+        }
+        ui.separator();
+        if ui.add(egui::Button::new("Use the written order").min_size(egui::Vec2::new(0.0, h))).on_hover_text("Remove the play order: the song plays bar 1 to the end again (the sections and notes stay)").clicked() {
+            app.use_written_order();
+        }
+        if let Some(i) = picked {
+            app.arr.entry = Some(i);
+        }
+        if let Some((label, f)) = action {
+            app.edit_entry(&label, f);
+        }
+        if let Some(i) = seek {
+            app.seek_entry(i);
+        }
+    });
+}
+
+fn sections_row(ui: &mut egui::Ui, app: &mut App) {
     ui.horizontal_wrapped(|ui| {
         ui.label(RichText::new("Sections").strong());
         let sections: Vec<Section> = app.doc.song().sections.clone();
@@ -294,15 +459,17 @@ pub fn arrangement_strip(ui: &mut egui::Ui, app: &mut App) {
             let r = ui.add(egui::TextEdit::singleline(&mut app.arr.rename).desired_width(60.0));
             if r.lost_focus() && app.arr.rename != sections[i].name {
                 let n = app.arr.rename.clone();
-                app.doc.edit("rename section", |s| s.sections[i].name = n);
+                // the play order follows the new name
+                app.doc.edit("rename section", |s| arrange::rename_section(s, i, &n));
             }
-            if ui.button("<").on_hover_text("Move section earlier").clicked() && i > 0 {
+            ui.label(RichText::new("bars").small().weak()).on_hover_text("< > move the section's written bars (the notes move); the Order row below changes only what plays when");
+            if ui.button("<").on_hover_text("Move the section's bars earlier in the written song (the notes move)").clicked() && i > 0 {
                 let mut order: Vec<usize> = (0..sections.len()).collect();
                 order.swap(i, i - 1);
                 app.doc.edit("move section", |s| arrange::reorder_sections(s, &order));
                 app.select_section(i - 1);
             }
-            if ui.button(">").on_hover_text("Move section later").clicked() && i + 1 < sections.len() {
+            if ui.button(">").on_hover_text("Move the section's bars later in the written song (the notes move)").clicked() && i + 1 < sections.len() {
                 let mut order: Vec<usize> = (0..sections.len()).collect();
                 order.swap(i, i + 1);
                 app.doc.edit("move section", |s| arrange::reorder_sections(s, &order));
@@ -325,19 +492,35 @@ pub fn arrangement_strip(ui: &mut egui::Ui, app: &mut App) {
             if ui.add(egui::DragValue::new(&mut rep).range(1..=8).prefix("x")).on_hover_text("Play the section this many times; the roll shows the later passes as ghosted copies (edit the first)").changed() {
                 app.doc.edit("set repeat", |s| s.sections[i].repeat = rep);
             }
-            if ui.button("Unroll").on_hover_text("Turn repeat counts into real copies").clicked() {
-                app.doc.edit("unroll repeats", arrange::unroll_repeats);
+            let after = app.arr.entry.filter(|e| *e < app.doc.song().play.len());
+            let again_tip = match after {
+                Some(e) => format!("Play this section again after entry {} of the order (the Order row below); the notes stay where they are written", e + 1),
+                None => "Play this section again at the end of the order (the Order row below; the first one starts the order from the sections as they are); the notes stay where they are written".to_string(),
+            };
+            if ui.button("Play again").on_hover_text(again_tip).clicked() {
+                app.play_again(i, after);
+            }
+            if ui.button("Unroll").on_hover_text("Write the song out as it plays: repeats and the play order become real bars").clicked() {
+                app.doc.edit("unroll", arrange::unroll_repeats);
+                app.arr.selected = None;
+                app.arr.entry = None;
+                app.loop_custom = None;
+                app.apply_loop();
             }
             if ui.button("Delete bars").on_hover_text("Remove the section and its bars").clicked() {
                 let s = sections[i].clone();
-                app.doc.edit("delete section", |song| arrange::delete_bars(song, (s.start_bar, s.end_bar)));
+                app.doc.edit("delete section", |song| {
+                    arrange::delete_bars(song, (s.start_bar, s.end_bar));
+                    arrange::forget_section_in_order(song, &s.name);
+                });
                 app.arr.selected = None;
                 app.loop_custom = None;
                 app.apply_loop();
             }
             if ui.button("x").on_hover_text("Forget the section marker (keeps the music)").clicked() {
                 app.doc.edit("remove section marker", |s| {
-                    s.sections.remove(i);
+                    let gone = s.sections.remove(i);
+                    arrange::forget_section_in_order(s, &gone.name);
                 });
                 app.arr.selected = None;
             }

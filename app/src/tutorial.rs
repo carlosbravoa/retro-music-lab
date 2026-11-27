@@ -330,7 +330,7 @@ pub fn tutorials() -> Vec<Tutorial> {
                 },
                 Step {
                     title: "Duplicate it",
-                    text: "Click the section name, then Dup. The bars of every track are copied right after the section and later material moves to the right. Arrows move a section earlier or later.",
+                    text: "Click the section name, then Dup. The bars of every track are copied right after the section and later material moves to the right. The < > after bars move a section's bars earlier or later. To hear a section again later without copying it, use Play again: the Order row under the sections lists what plays when.",
                     prepare: |a| a.tut.baseline = a.doc.song().length_bars() as usize,
                     done: |a| a.doc.song().length_bars() as usize > a.tut.baseline,
                 },

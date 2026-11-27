@@ -416,12 +416,13 @@ impl App {
         self.poll_export(ctx);
         self.poll_nsf_export(ctx);
         self.poll_tutorial();
-        self.roll.loop_range = self.looping.then(|| self.loop_range());
+        // the loop as the transport plays it (played ticks)
+        self.roll.loop_range = if self.looping { self.loop_sent } else { None };
         let playing = self.handle.status.is_playing();
         // the transport counts played ticks; views edit written ones
         let played = self.handle.status.position();
         let repeats = self.repeats();
-        let (pos, pass) = repeats.to_source(played);
+        let pos = repeats.to_source(played).0;
 
         // Safe area (Android cutout / system bars): spacer panels claimed first.
         let ins = crate::platform::insets();
@@ -781,7 +782,7 @@ impl App {
             let [w1, w2] = self.uist.transport_w;
             let two_rows = transport_two_rows(crate::platform::touch_first(), ui.available_width(), w1, w2, gap);
             if two_rows {
-                let r1 = ui.horizontal_wrapped(|ui| ui.scope(|ui| self.transport_row(ui, playing, pos, pass, &repeats)).response.rect.width()).inner;
+                let r1 = ui.horizontal_wrapped(|ui| ui.scope(|ui| self.transport_row(ui, playing, pos, played, &repeats)).response.rect.width()).inner;
                 let r2 = ui.horizontal_wrapped(|ui| {
                     let w = ui.scope(|ui| self.tools_row(ui)).response.rect.width();
                     self.transport_meter(ui);
@@ -790,7 +791,7 @@ impl App {
                 self.uist.transport_w = [r1, r2.inner];
             } else {
                 ui.horizontal(|ui| {
-                    let r1 = ui.scope(|ui| self.transport_row(ui, playing, pos, pass, &repeats)).response.rect.width();
+                    let r1 = ui.scope(|ui| self.transport_row(ui, playing, pos, played, &repeats)).response.rect.width();
                     ui.separator();
                     let r2 = ui.scope(|ui| self.tools_row(ui)).response.rect.width();
                     self.uist.transport_w = [r1, r2];
@@ -961,7 +962,11 @@ impl App {
                 let roll_action = self.roll.show(ui, self.doc.song(), self.selected, played, playing, self.quant.ticks(), &extra, ann.as_ref());
                 self.roll_time = roll_t0.elapsed();
                 match roll_action {
-                    RollAction::Seek(t) => self.handle.send(Command::Seek(t)),
+                    RollAction::Seek(t) => match repeats.played_end() {
+                        // past the end of a play order: the bars there are not played
+                        Some(end) if t >= end => self.set_status("Not played: these bars are not in the play order"),
+                        _ => self.handle.send(Command::Seek(t)),
+                    },
                     RollAction::AddNote { start, pitch } => self.roll_add_note(start, pitch),
                     RollAction::MoveSelected { dt, dp } => self.move_selected(dt, dp),
                     RollAction::ResizeSelected { ddur } => {
@@ -1729,6 +1734,9 @@ impl App {
                             ("Sections > Key…", "with a section selected: its own key (Same as the song removes it), play it transposed (badge in the bar header), modulate its notes to another key (the section key follows), or move them ±1 / ±12"),
                             ("Assist > Detect key", "names the key from the notes; a song that has a key keeps it and Detect offers Use / Keep"),
                             ("Sections > Sounds…", "with a section selected: give tracks another sound inside it"),
+                            ("Sections > Play again", "with a section selected: play it again later in the song without copying it (after the Order entry you picked, else at the end); the first one starts the order from the sections as they are"),
+                            ("Order row (under Sections)", "the order the sections play in: tap an entry for transpose (±1, ±12, a number), times, move left / right, play from here, remove; drag an entry onto another to move it (desktop); Use the written order removes it. Later passes are ghosted in the roll with their badge (Chorus 3/3 +2) and edit the written notes; sections left out are drawn after the end, marked not played, and stay editable"),
+                            ("Sections > bars < >", "move the section's written bars (the notes move); Unroll writes repeats and the play order out as real bars"),
                             ("Sound tab > Echo", "delayed, quieter copies of a track's notes (also the track's right-click menu); Freeze writes them as notes"),
                             ("Sound tab > Reverb / Chorus", "how much of the track goes to the song's one reverb and chorus (also the track's right-click menu and the mixer); every kind of sound shares the room"),
                             ("Song tab > master, Reverb room", "the whole song's level before the limiter, the reverb's room (room, hall, plate) and its decay in seconds"),
@@ -1771,7 +1779,7 @@ impl App {
 
     /// Transport bar, first group: ◀◀ ▶ ● ↶ ↷ Loop Click, the position,
     /// tempo, time signature and key.
-    fn transport_row(&mut self, ui: &mut egui::Ui, playing: bool, pos: Tick, pass: u32, repeats: &engine::arrange::RepeatMap) {
+    fn transport_row(&mut self, ui: &mut egui::Ui, playing: bool, pos: Tick, played: Tick, repeats: &engine::arrange::RepeatMap) {
         let big = |t: &str| RichText::new(t).size(17.0);
         if ui.add(egui::Button::new(big("◀◀")).min_size(Vec2::new(34.0, 30.0))).on_hover_text("To start (Home)").clicked() {
             self.seek_reveal(0);
@@ -1813,10 +1821,12 @@ impl App {
         let (r, p) = ui.allocate_painter(Vec2::new(118.0, 30.0), Sense::hover());
         p.rect_filled(r.rect, CornerRadius::same(5), theme::BG);
         p.text(r.rect.center(), egui::Align2::CENTER_CENTER, time, egui::FontId::monospace(18.0), if countin > 0 { ACCENT } else { theme::TEXT });
-        // inside a repeated section: which pass (the bar shown is the written one)
-        let passes = repeats.passes(pos);
-        if passes > 1 && countin == 0 {
-            ui.label(RichText::new(format!("{}/{passes}", pass + 1)).monospace().color(TEXT_DIM)).on_hover_text("Pass of the repeated section (the bar shown is the written bar)");
+        // inside a repeated section: which pass (the bar shown is the written
+        // one); with a play order the section, its pass and its transpose
+        if countin == 0 {
+            if let Some(text) = pass_text(self.doc.song(), repeats, played) {
+                ui.label(RichText::new(text).monospace().color(TEXT_DIM)).on_hover_text("Which time this section plays (the bar shown is the written bar)");
+            }
         }
         // tempo
         let mut bpm = self.doc.song().initial_bpm();
@@ -1936,4 +1946,23 @@ impl App {
 }
 
 /// Hover text of Setup > Output > Device delay.
+/// The transport's pass text at played tick `played`: `2/3` inside a
+/// repeated section; with a play order `Chorus 3/3 +2` (the section, which
+/// time it plays and the pass's transpose). None where nothing repeats.
+pub fn pass_text(song: &score::Song, map: &engine::arrange::RepeatMap, played: Tick) -> Option<String> {
+    let seg = map.segment_at(played)?;
+    if map.has_order() {
+        let name = seg.section.and_then(|i| song.sections.get(i)).map(|s| s.name.as_str())?;
+        let mut t = name.to_string();
+        if seg.passes > 1 {
+            t.push_str(&format!(" {}/{}", seg.pass + 1, seg.passes));
+        }
+        if seg.transpose != 0 {
+            t.push_str(&format!(" {:+}", seg.transpose));
+        }
+        return Some(t);
+    }
+    (seg.passes > 1).then(|| format!("{}/{}", seg.pass + 1, seg.passes))
+}
+
 const DEVICE_DELAY_HELP: &str = "How long the device waits so it lines up with the speakers. Auto is the audio buffer; a larger value helps when the speakers add their own latency (PipeWire, Bluetooth).";

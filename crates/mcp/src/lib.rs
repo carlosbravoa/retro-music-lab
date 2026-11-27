@@ -64,6 +64,8 @@ pub enum Request {
     TransportStop,
     TransportLocate { bar: u32 },
     TransportLoop { bars: Option<(u32, u32)> },
+    /// Set the play order (the body of a `## PLAY` line: `Intro Verse Chorus+2 x2`); empty: the written order.
+    PlaySet { order: String },
     /// Render bars (default: whole song) to a WAV file and return its path.
     RenderPreview { bars: Option<(u32, u32)>, path: Option<String> },
     ExportMidi { path: String },

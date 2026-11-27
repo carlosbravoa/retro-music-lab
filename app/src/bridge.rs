@@ -66,11 +66,41 @@ pub fn song_info(app: &App) -> Value {
         }).collect::<Vec<_>>(),
         "tempo_changes": s.tempos.iter().map(|t| json!({"pos": score::write::fmt_pos(s, t.tick), "bpm": t.bpm})).collect::<Vec<_>>(),
     });
-    // with repeated sections the song plays longer than it is written
-    if s.sections.iter().any(|x| x.repeat > 1) {
-        v["played_seconds"] = json!(engine::arrange::played_song(s).duration_seconds());
+    // with repeated sections or a play order the song plays longer (or
+    // shorter) than it is written
+    if s.sections.iter().any(|x| x.repeat > 1) || !s.play.is_empty() {
+        let played = engine::arrange::played_song(s);
+        v["played_seconds"] = json!(played.duration_seconds());
+        v["played_bars"] = json!(played.length_bars());
+    }
+    if !s.play.is_empty() {
+        v["play"] = json!(s.play.iter().map(score::write::play_entry_text).collect::<Vec<_>>());
     }
     v
+}
+
+/// Which pass a transport tool started: `played_bar` (1-based, as the song
+/// plays), the `section`, its `pass` and `passes`, and the pass's
+/// `transpose`; `played: false` when the written bars are not in the play
+/// order (nothing moved).
+fn pass_json(app: &App, v: &mut Value, at: Option<Tick>) {
+    let song = app.doc.song();
+    let map = app.repeats();
+    let Some(t) = at else {
+        v["played"] = json!(false);
+        return;
+    };
+    v["played_bar"] = json!(t / song.ticks_per_bar().max(1) + 1);
+    if let Some(seg) = map.segment_at(t).filter(|_| !map.is_identity()) {
+        if let Some(s) = seg.section.and_then(|i| song.sections.get(i)) {
+            v["section"] = json!(s.name);
+        }
+        v["pass"] = json!(seg.pass + 1);
+        v["passes"] = json!(seg.passes);
+        if seg.transpose != 0 {
+            v["transpose"] = json!(seg.transpose);
+        }
+    }
 }
 
 /// Parse note lines (optionally with a `## TRACK` header) in the context of
@@ -261,7 +291,15 @@ impl App {
                 Ok(json!({"id": id, "name": i.name, "params": i.params}))
             }
             Request::SectionsSet { sections } => {
-                let secs: Vec<Section> = sections.into_iter().map(|(name, a, b, r)| Section { name, start_bar: a.max(1), end_bar: b.max(a), repeat: r.max(1), ..Default::default() }).collect();
+                // a section that keeps its name keeps its key, transpose and sounds
+                let old = self.doc.song().sections.clone();
+                let secs: Vec<Section> = sections
+                    .into_iter()
+                    .map(|(name, a, b, r)| {
+                        let base = old.iter().find(|x| x.name == name).cloned().unwrap_or_default();
+                        Section { name, start_bar: a.max(1), end_bar: b.max(a), repeat: r.max(1), ..base }
+                    })
+                    .collect();
                 self.doc.edit("agent: set sections", |s| s.sections = secs);
                 Ok(json!({"sections": self.doc.song().sections.len()}))
             }
@@ -313,16 +351,21 @@ impl App {
                 Ok(song_info(self))
             }
             Request::TransportPlay { bars } => {
+                let mut v = json!({"playing": true});
                 if let Some(b) = bars {
                     let r = bar_range(self.doc.song(), b)?;
                     self.loop_custom = Some(r);
                     self.looping = true;
+                    let at = self.loop_played().map(|l| l.0);
                     self.apply_loop();
-                    self.seek_src(r.0);
+                    if let Some(t) = at {
+                        self.handle.send(Command::Seek(t));
+                    }
+                    pass_json(self, &mut v, at);
                 }
                 self.roll.follow = self.roll.follow_pref;
                 self.handle.send(Command::Play);
-                Ok(json!({"playing": true}))
+                Ok(v)
             }
             Request::TransportStop => {
                 self.stop();
@@ -330,8 +373,19 @@ impl App {
             }
             Request::TransportLocate { bar } => {
                 let t = self.doc.song().tick_of_bar(bar.max(1));
-                self.seek_src(t);
-                Ok(json!({"bar": bar}))
+                let at = self.seek_src(t);
+                let mut v = json!({"bar": bar});
+                pass_json(self, &mut v, at);
+                Ok(v)
+            }
+            Request::PlaySet { order } => {
+                let entries = score::parse::parse_play_text(&order, self.doc.song())?;
+                if let Some(e) = entries.iter().find(|e| !self.doc.song().sections.iter().any(|s| s.name == e.name)) {
+                    return Err(format!("no section is called \"{}\" (sections: {})", e.name, self.doc.song().sections.iter().map(|s| format!("\"{}\"", s.name)).collect::<Vec<_>>().join(", ")));
+                }
+                self.doc.edit("agent: play order", |s| s.play = entries);
+                self.apply_loop();
+                Ok(song_info(self))
             }
             Request::TransportLoop { bars } => {
                 match bars {
@@ -345,7 +399,12 @@ impl App {
                     }
                 }
                 self.apply_loop();
-                Ok(json!({"loop": self.looping, "bars": bars}))
+                let mut v = json!({"loop": self.looping, "bars": bars});
+                let at = self.loop_sent.map(|l| l.0);
+                if self.looping {
+                    pass_json(self, &mut v, at);
+                }
+                Ok(v)
             }
             Request::RenderPreview { bars, path } => {
                 let mut s = self.doc.song().clone();
@@ -358,6 +417,9 @@ impl App {
                         }
                     }
                     s.tempos = vec![score::TempoChange { tick: 0, bpm: s.bpm_at(lo) }];
+                    // the written bars as written: the play order no longer
+                    // lines up with them
+                    s.play.clear();
                 }
                 let out = match path {
                     Some(p) => PathBuf::from(p),

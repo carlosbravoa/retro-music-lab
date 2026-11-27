@@ -13,13 +13,14 @@ use rmcp::{
     ServiceExt,
 };
 
-const TOOL_NAMES: [&str; 39] = [
+const TOOL_NAMES: [&str; 40] = [
     "assist_drums", "assist_fill", "assist_accompany", "assist_timing", "assist_harmony", "assist_snap_strong_beats",
     "arrange_vary", "arrange_counter_line", "arrange_duplicate_bars", "arrange_insert_bars", "arrange_delete_bars",
     "song_info",
     "song_get",
     "song_replace",
     "song_check",
+    "play_set",
     "track_replace",
     "notes_add",
     "notes_remove",

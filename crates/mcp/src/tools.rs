@@ -183,6 +183,14 @@ pub struct SongReplaceParams {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct PlaySetParams {
+    /// Section names in play order, as on a `## PLAY` line: `Intro Verse Chorus Verse Chorus+2 x2`
+    /// (`+n`/`-n` transposes that pass, `xN` plays it N times, quote names with spaces:
+    /// `"Verse 1"`). Empty: remove the order, the song plays bar 1 to the end.
+    pub order: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct SongCheckParams {
     /// Optional complete `.score` v2 text to check instead of the open song. Nothing is loaded.
     pub text: Option<String>,
@@ -727,14 +735,29 @@ impl RetroMusicLabServer {
         self.run(Request::TransportStop).await
     }
 
-    /// Move the playhead to the start of `bar` (1-based) without starting playback, so
-    /// the next `transport_play` or the user's space bar starts there.
+    /// Move the playhead to the start of `bar` (1-based, a written bar) without starting
+    /// playback, so the next `transport_play` or the user's space bar starts there. With
+    /// repeats or a play order the result says which pass it went to (`section`, `pass`,
+    /// `passes`, `played_bar`; the pass the playhead is in, else the next that plays it).
     #[tool(name = "transport_locate")]
     async fn transport_locate(
         &self,
         Parameters(p): Parameters<TransportLocateParams>,
     ) -> Result<CallToolResult, ErrorData> {
         self.run(Request::TransportLocate { bar: p.bar }).await
+    }
+
+    /// Set the order the sections play in (the song's `## PLAY` line), one undo step:
+    /// `Intro Verse Chorus Verse Chorus+2 x2`. Names must be section names; a pass can be
+    /// transposed (`+2`) and repeated (`x2`); sections left out and bars outside sections
+    /// do not play. Empty `order` removes it. Returns the `song_info` summary (with `play`,
+    /// `played_bars`, `played_seconds`).
+    #[tool(name = "play_set")]
+    async fn play_set(
+        &self,
+        Parameters(p): Parameters<PlaySetParams>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.run(Request::PlaySet { order: p.order }).await
     }
 
     /// Set the loop range to bars `[first, last]` (1-based inclusive) so playback repeats

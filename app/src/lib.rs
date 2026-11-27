@@ -42,6 +42,8 @@ mod input_tests;
 mod usability_tests;
 #[cfg(test)]
 mod state_tests;
+#[cfg(test)]
+mod play_order_tests;
 mod encode;
 #[cfg(test)]
 mod export_tests;
@@ -184,6 +186,8 @@ pub struct App {
     pub looping: bool,
     /// Loop range set by an agent or a section; None = whole song.
     pub loop_custom: Option<(Tick, Tick)>,
+    /// The loop last sent to the transport, in played ticks (the roll draws it).
+    pub loop_sent: Option<(Tick, Tick)>,
     /// The key picker's typed text (song, section) between frames.
     pub key_typed: [String; 2],
     pub mcp_rx: Option<std::sync::mpsc::Receiver<mcp::Call>>,
@@ -330,6 +334,7 @@ impl App {
             arr: arrange_ui::ArrangeState::default(),
             looping: false,
             loop_custom: None,
+            loop_sent: None,
             key_typed: Default::default(),
             mcp_rx: None,
             metronome: false,
@@ -1005,9 +1010,24 @@ impl App {
 
     pub fn apply_loop(&mut self) {
         // the loop is in written bars; the transport runs in played time
-        let map = self.repeats();
-        let range = self.looping.then(|| self.loop_range()).map(|(a, b)| (map.to_played(a), map.to_played(b)));
+        let range = self.looping.then(|| self.loop_played()).flatten();
+        self.loop_sent = range;
         self.handle.send(Command::SetLoop(range));
+    }
+
+    /// The loop in played ticks: the whole played song, or the written
+    /// loop's bars in the pass the playhead is in (the next one that plays
+    /// them when it is elsewhere; see `RepeatMap::loop_range`). None when a
+    /// play order leaves the loop's bars out.
+    pub fn loop_played(&self) -> Option<(Tick, Tick)> {
+        let map = self.repeats();
+        match (self.loop_custom, map.played_end()) {
+            (None, Some(end)) => Some((0, end.max(1))),
+            _ => {
+                let (a, b) = self.loop_range();
+                map.loop_range(a, b, self.handle.status.position())
+            }
+        }
     }
 
     /// The song's `repeat=` mapping between written and played time
@@ -1022,10 +1042,17 @@ impl App {
         self.repeats().to_source(self.handle.status.position()).0
     }
 
-    /// Move the transport to written tick `t` (its first pass).
-    pub fn seek_src(&mut self, t: Tick) {
-        let played = self.repeats().to_played(t);
-        self.handle.send(Command::Seek(played));
+    /// Move the transport to written tick `t`: in the pass the playhead is
+    /// in when that pass plays it, else the next pass that does, else its
+    /// first. A bar a play order leaves out is not played: nothing moves.
+    /// Returns the played tick it went to.
+    pub fn seek_src(&mut self, t: Tick) -> Option<Tick> {
+        let to = self.repeats().to_played_near(t, self.handle.status.position());
+        match to {
+            Some(played) => self.handle.send(Command::Seek(played)),
+            None => self.set_status("Those bars are not in the play order: add their section to the Order row to hear them"),
+        }
+        to
     }
 
     /// The song's key (`key:`).
@@ -1925,8 +1952,9 @@ impl App {
     /// End, a section): otherwise the bar moves off screen and nothing seems
     /// to happen.
     pub fn seek_reveal(&mut self, t: Tick) {
-        let played = self.repeats().to_played(t);
-        self.handle.send(Command::Seek(played));
+        if let Some(played) = self.repeats().to_played_near(t, self.handle.status.position()) {
+            self.handle.send(Command::Seek(played));
+        }
         self.roll.reveal_at = Some(t);
     }
 
@@ -2723,6 +2751,10 @@ pub fn run() -> Result<()> {
     }
     if cli.mixer {
         app.uist.dock_show(dock::Tab::Mixer);
+    }
+    // screenshots of a whole arrangement: the roll's zoom (points per beat)
+    if let Some(z) = std::env::var("RML_ROLL_ZOOM").ok().and_then(|v| v.parse::<f32>().ok()) {
+        app.roll.px_per_beat = z.clamp(2.0, 400.0);
     }
     if let Some(id) = &cli.tutorial {
         app.start_tutorial_by_id(id);

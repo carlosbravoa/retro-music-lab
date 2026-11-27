@@ -609,3 +609,38 @@ fn roll_with_snap_time_off_places_and_moves_notes_at_the_pointer() {
     rig.frame(Vec::new());
     assert!(rig.roll.marks.is_empty(), "gone after the fade");
 }
+
+/// Wave R: with a play order the roll draws a later pass transposed by its
+/// entry (`A+2`); a click on a ghost note there selects the written note, a
+/// drag moves the written note, and a click on empty space in it writes the
+/// pitch with the transpose taken out.
+#[test]
+fn a_transposed_ghost_pass_edits_the_written_notes() {
+    let song = crate::play_order_tests::ordered();
+    let bar = song.ticks_per_bar();
+    let lead = song.tracks[0].notes.clone();
+    let mut rig = RollRig { ctx: egui::Context::default(), roll: crate::roll::RollView::default(), song, time: 0.0, mods: egui::Modifiers::NONE, pos: egui::pos2(600.0, 500.0), playhead: 0, playing: false };
+    rig.roll.follow = false;
+    rig.roll.repeats = engine::arrange::RepeatMap::new(&rig.song);
+    rig.roll.scroll_pitch = 84.0;
+    rig.frame(vec![egui::Event::PointerMoved(rig.pos)]);
+    rig.frame(Vec::new());
+    // A's C5 (72) plays again at played bar 3, two up: D5 (74)
+    let c5 = lead.iter().position(|n| n.pitch == 72).unwrap();
+    let at = egui::pos2(rig.x(2 * bar + 20), rig.y(74));
+    rig.click(at);
+    assert_eq!(sel(&rig), vec![c5], "the ghost is the written note");
+    // a click on empty space in the pass writes into A, the transpose taken out
+    rig.roll.selection.clear();
+    let act = rig.click(egui::pos2(rig.x(2 * bar + 3 * score::PPQ as Tick / 2), rig.y(79)));
+    match act {
+        crate::roll::RollAction::AddNote { start, pitch } => {
+            assert!(start < bar, "written in A's bar: {start}");
+            assert_eq!(pitch, 77, "drawn G5 (79) in the +2 pass is a written F5");
+        }
+        other => panic!("{other:?}"),
+    }
+    // dragging the ghost up a row moves the written note up a semitone
+    let act = rig.drag(at, egui::pos2(at.x, at.y - rig.roll.row_h));
+    assert!(matches!(act, crate::roll::RollAction::MoveSelected { dt: 0, dp: 1 }), "{act:?}");
+}
