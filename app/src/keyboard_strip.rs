@@ -241,7 +241,7 @@ pub fn keyboard_strip(ui: &mut egui::Ui, app: &mut App) {
     let last = (first + visible as i32 + 1).min(WHITES as i32 - 1);
     let lo = white_pitch(first);
     let hi = white_pitch(last);
-    let key = app.key();
+    let key = app.key_here();
     let held: Vec<u8> = app.held.values().flatten().copied().collect();
     let bits = [app.handle.status.active_keys[0].load(std::sync::atomic::Ordering::Relaxed), app.handle.status.active_keys[1].load(std::sync::atomic::Ordering::Relaxed)];
     let playing = |k: u8| bits[(k / 64) as usize & 1] & (1u64 << (k % 64)) != 0;

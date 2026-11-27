@@ -1,7 +1,9 @@
 # SCORE v2
 # A four-bar fugue subject and its answer, written the way the music reads:
 # flats from the key (Bb, Eb), the raised leading tone as F#, the answer's
-# C# as a sharp. A save keeps every name and every comment.
+# C# as a sharp. The answer is in the dominant, so its section says
+# key="D minor": the checker judges its C# there, and a MIDI export
+# changes the key signature for it. A save keeps every name and comment.
 title: G minor subject
 tempo: 76 bpm
 time_signature: 4/4
@@ -10,7 +12,7 @@ key: G minor
 preset: gm
 
 ## SECTION "Subject"  bars=1-2
-## SECTION "Answer"   bars=3-4
+## SECTION "Answer"   bars=3-4  key="D minor"
 
 # the subject, on the oboe (a GM program by name)
 ## TRACK 0  "Oboe"  channel=0  program=Oboe  vol=110  pan=-25

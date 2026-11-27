@@ -37,7 +37,8 @@ pub enum Request {
     /// Replace the whole song with `.score` text. Validated; errors carry line numbers.
     SongReplace { text: String },
     /// Static checks on the open song, or on `.score` text without loading it.
-    SongCheck { text: Option<String> },
+    /// `all`: every out-of-key note, not the first four of each group.
+    SongCheck { text: Option<String>, all: bool },
     /// Replace one track's notes from `.score` note lines (a `## TRACK` header line is optional).
     TrackReplace { track: usize, text: String },
     /// Add notes to a track.

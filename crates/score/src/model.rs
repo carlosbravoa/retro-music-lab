@@ -33,7 +33,7 @@ pub mod known_keys {
     /// parser reads title, tempo, key and the rest itself).
     pub const HEADER: &[&str] = &["strict", "master", "reverb_type", "reverb_time", "artist", "album"];
     /// SECTION line.
-    pub const SECTION: &[&str] = &["bars", "repeat", "inst", "transpose"];
+    pub const SECTION: &[&str] = &["bars", "repeat", "inst", "transpose", "key"];
     /// TEMPO line (none besides the position and bpm).
     pub const TEMPO: &[&str] = &[];
     /// AUTOMATION line.
@@ -223,6 +223,9 @@ pub struct Section {
     /// Semitones added at playback to the melodic notes that start in the
     /// section (`transpose=+2`); drum tracks and kits are left alone.
     pub transpose: i8,
+    /// The key inside the section (`key="Bb major"`), as written: the key
+    /// its written notes are in (before `transpose=`). None: the song's.
+    pub key: Option<String>,
     /// `k=v` attributes this build does not know, kept in order so a file
     /// from a newer build survives a round trip.
     pub attrs: Attrs,
@@ -544,6 +547,21 @@ impl Song {
             self.automation.push(Automation { track, param: param.to_string(), points, attrs, comments, point_comments });
             self.automation.sort_by(|a, b| (a.track, &a.param).cmp(&(b.track, &b.param)));
         }
+    }
+
+    /// The key text at `tick`: its section's `key=`, else the song's `key:`.
+    pub fn key_text_at(&self, tick: Tick) -> Option<&str> {
+        self.section_at_bar(self.bar_beat(tick).0).and_then(|s| s.key.as_deref()).or(self.key.as_deref())
+    }
+
+    /// The section whose `key=` applies at `tick` (None: the song's key).
+    pub fn key_section_at(&self, tick: Tick) -> Option<&Section> {
+        self.section_at_bar(self.bar_beat(tick).0).filter(|s| s.key.is_some())
+    }
+
+    /// Some section has a `key=` of its own.
+    pub fn has_section_keys(&self) -> bool {
+        self.sections.iter().any(|s| s.key.is_some())
     }
 
     /// The section bar `bar` (1-based) is in; the first match when they overlap.

@@ -19,7 +19,7 @@ fn bar_range(song: &Song, bars: (u32, u32)) -> Result<(Tick, Tick), String> {
 }
 
 fn note_json(song: &Song, n: &Note, perc: bool) -> Value {
-    let name = score::notes::note_text(n, perc, score::notes::song_key(song).as_ref());
+    let name = score::notes::note_text(n, perc, score::notes::key_at(song, n.start).as_ref());
     json!({
         "pos": score::write::fmt_pos(song, n.start),
         "note": name,
@@ -54,7 +54,16 @@ pub fn song_info(app: &App) -> Value {
         "reverb_type": score::reverb_type(s).name(),
         "reverb_time": score::reverb_time(s),
         "instruments": s.instruments.iter().map(|i| json!({"id": i.id, "name": i.name, "params": i.params})).collect::<Vec<_>>(),
-        "sections": s.sections.iter().map(|x| json!({"name": x.name, "bars": [x.start_bar, x.end_bar], "repeat": x.repeat})).collect::<Vec<_>>(),
+        "sections": s.sections.iter().map(|x| {
+            let mut j = json!({"name": x.name, "bars": [x.start_bar, x.end_bar], "repeat": x.repeat});
+            if x.transpose != 0 {
+                j["transpose"] = json!(x.transpose);
+            }
+            if let Some(k) = &x.key {
+                j["key"] = json!(k);
+            }
+            j
+        }).collect::<Vec<_>>(),
         "tempo_changes": s.tempos.iter().map(|t| json!({"pos": score::write::fmt_pos(s, t.tick), "bpm": t.bpm})).collect::<Vec<_>>(),
     });
     // with repeated sections the song plays longer than it is written
@@ -136,13 +145,14 @@ impl App {
                 self.selected = self.selected.filter(|s| *s < self.doc.song().tracks.len()).or(Some(0));
                 Ok(song_info(self))
             }
-            Request::SongCheck { text } => {
+            Request::SongCheck { text, all } => {
+                let out = |r: engine::check::Report| if all { r.to_text_all() } else { r.to_text() };
                 let report = match text {
                     Some(t) => match score::parse_score(&t) {
-                        Ok(song) => engine::check::check_at(&song, self.doc.sample_base().as_deref()).to_text(),
+                        Ok(song) => out(engine::check::check_at(&song, self.doc.sample_base().as_deref())),
                         Err(e) => format!("{e}\nFAIL: 1 error(s)"),
                     },
-                    None => engine::check::check_at(self.doc.song(), self.doc.sample_base().as_deref()).to_text(),
+                    None => out(engine::check::check_at(self.doc.song(), self.doc.sample_base().as_deref())),
                 };
                 Ok(Value::String(report))
             }
@@ -535,7 +545,7 @@ impl App {
                 let ti = track.or(self.selected);
                 let (ook, clashes): (Vec<Value>, Vec<Value>) = match ti.and_then(|t| song.tracks.get(t)) {
                     Some(t) => (
-                        engine::assist::out_of_key(t, &key).into_iter().map(|i| note_json(song, &t.notes[i], t.is_percussion())).collect(),
+                        if song.has_section_keys() { engine::assist::out_of_key_in(song, t) } else { engine::assist::out_of_key(t, &key) }.into_iter().map(|i| note_json(song, &t.notes[i], t.is_percussion())).collect(),
                         engine::assist::strong_beat_clashes(song, t, &chords).into_iter().map(|(i, p)| json!({"note": note_json(song, &t.notes[i], false), "suggest": score::notes::spell(p, song.key.as_deref())})).collect(),
                     ),
                     None => (vec![], vec![]),
@@ -544,6 +554,8 @@ impl App {
                     "song_key": song.key,
                     "detected_key": detected.map(|(k, c)| json!({"name": k.name(), "confidence": c})),
                     "scale": key.mode.intervals().iter().map(|i| key.spell_pc((key.tonic + i) % 12)).collect::<Vec<_>>(),
+                    "also_in_key": key.mode.also_in_key().iter().map(|i| key.spell_pc((key.tonic + i) % 12)).collect::<Vec<_>>(),
+                    "section_keys": song.sections.iter().filter(|x| x.key.is_some()).map(|x| json!({"section": x.name, "bars": [x.start_bar, x.end_bar], "key": x.key})).collect::<Vec<_>>(),
                     "chords": chords.iter().map(|c| json!({"bar": c.bar, "chord": c.chord.name, "roman": c.roman, "confidence": c.confidence})).collect::<Vec<_>>(),
                     "track": ti,
                     "out_of_key": ook,

@@ -78,7 +78,7 @@ pub fn pads_panel(ui: &mut egui::Ui, app: &mut App) {
         let pad_w = ((ui.available_width() - 260.0 - 3.0 * GAP) / 4.0).clamp(64.0, if touch { 150.0 } else { 120.0 });
         let size = Vec2::new(pad_w * 4.0 + GAP * 3.0, pad_h * 4.0 + GAP * 3.0);
         let (grid, _) = ui.allocate_exact_size(size, Sense::hover());
-        let key = app.key();
+        let key = app.key_here();
         let base = app.pad_base();
         let touching = app.last_touch.map(|t| t.elapsed() < std::time::Duration::from_millis(500)).unwrap_or(false);
         let primary_down = ui.input(|i| i.pointer.primary_down());
@@ -239,7 +239,8 @@ const AUTO_TIP: &str = "Which track the pads play on. Auto: drum pads play on th
 fn assign_menu(ui: &mut egui::Ui, app: &mut App, i: usize, key: Option<&Key>, base: u8) {
     let k = key.copied().unwrap_or(Key { tonic: 0, mode: engine::theory::Mode::Major });
     let tonic = base + k.tonic;
-    let n = k.mode.intervals().len() as i32;
+    let n = k.steps_per_octave() as i32;
+    let h = k.harmony();
     let bank = app.pads.current().name.clone();
     ui.label(RichText::new(format!("Pad {} ({bank})", pads::PAD_KEYS[i])).small().weak());
     let mut pick: Option<PadSound> = None;
@@ -272,10 +273,10 @@ fn assign_menu(ui: &mut egui::Ui, app: &mut App, i: usize, key: Option<&Key>, ba
     ui.menu_button("Chord", |ui| {
         for (label, oct) in [("octave up", 1), ("", 0), ("octave down", -1)] {
             ui.horizontal(|ui| {
-                for d in 0..n {
-                    let deg = d + oct * n;
-                    let root = k.step(tonic, deg);
-                    let text = format!("{}{}", k.roman(root), match oct { 1 => "↑", -1 => "↓", _ => "" });
+                for d in 0..7 {
+                    let deg = d + oct * 7;
+                    let root = h.step(tonic, deg);
+                    let text = format!("{}{}", h.roman(root), match oct { 1 => "↑", -1 => "↓", _ => "" });
                     if ui.button(text).on_hover_text(k.spell(root)).clicked() {
                         pick = Some(PadSound::Chord(deg));
                     }

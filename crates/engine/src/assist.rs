@@ -182,7 +182,7 @@ fn parse_roman(tok: &str, key: &Key) -> Option<ChordSym> {
         "VII" => 6,
         _ => return None,
     };
-    let iv = key.mode.intervals();
+    let iv = key.harmony().mode.intervals();
     if degree >= iv.len() {
         return None;
     }
@@ -464,12 +464,15 @@ pub struct BarChord {
     pub confidence: f32,
 }
 
-/// Best diatonic triad per bar from the pitch-class weights of melodic tracks.
-pub fn chords_per_bar(song: &Song, key: &Key) -> Vec<BarChord> {
+/// Best diatonic triad per bar from the pitch-class weights of melodic
+/// tracks, in `song_key` or the bar's section key.
+pub fn chords_per_bar(song: &Song, song_key: &Key) -> Vec<BarChord> {
     let mut out = Vec::new();
-    let iv = key.mode.intervals();
     for bar in 1..=song.length_bars() {
         let lo = song.tick_of_bar(bar);
+        // a section with a key= names its chords in that key
+        let key = &song.key_section_at(lo).and_then(|s| s.key.as_deref()).and_then(Key::parse).unwrap_or(*song_key);
+        let iv = key.harmony().mode.intervals();
         let hi = song.tick_of_bar(bar + 1);
         let w = pitch_class_weights(song, Some((lo, hi)));
         let total: f32 = w.iter().sum();
@@ -495,9 +498,24 @@ pub fn chords_per_bar(song: &Song, key: &Key) -> Vec<BarChord> {
     out
 }
 
-/// Indices of notes outside the key.
+/// Indices of notes outside the key ([`Key::in_key`]: in `minor` the
+/// raised sixth and seventh are in).
 pub fn out_of_key(track: &Track, key: &Key) -> Vec<usize> {
-    track.notes.iter().enumerate().filter(|(_, n)| !key.in_scale(n.pitch)).map(|(i, _)| i).collect()
+    track.notes.iter().enumerate().filter(|(_, n)| !key.in_key(n.pitch)).map(|(i, _)| i).collect()
+}
+
+/// [`out_of_key`] with each note judged in the key at its start (its
+/// section's `key=`, else the song's); notes where no key is known are
+/// never out of key. The written pitches are judged (a section's
+/// `transpose=` is not applied).
+pub fn out_of_key_in(song: &Song, track: &Track) -> Vec<usize> {
+    if !song.has_section_keys() {
+        return match song.key.as_deref().and_then(Key::parse) {
+            Some(k) => out_of_key(track, &k),
+            None => Vec::new(),
+        };
+    }
+    track.notes.iter().enumerate().filter(|(_, n)| crate::theory::key_at(song, n.start).is_some_and(|k| !k.in_key(n.pitch))).map(|(i, _)| i).collect()
 }
 
 /// Notes landing on strong beats (1 and 3) that are not chord tones of that

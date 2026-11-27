@@ -1701,7 +1701,8 @@ impl App {
                             ("PageUp / PageDown", "octave up / down"),
                             ("F2 / F3", "key velocity down / up"),
                             ("Ctrl+T", "Snap time (on by default): notes you draw, step or record move to the Grid value when written (a recording at Stop); off, they stay where played"),
-                            ("Ctrl+K", "Snap key (off by default): notes you draw, step or record move to the nearest note of the song key when written; what you hear while playing never changes; drums excluded"),
+                            ("Ctrl+K", "Snap key (off by default): notes you draw, step or record move to the nearest note of the key when written (its section's key, else the song's; minor keeps its raised sixth and seventh); what you hear while playing never changes; drums excluded"),
+                            ("Key (transport)", "the key at the playhead (◆: a section's own); tap for the tonic and scale menus (major, the minors, the modes, pentatonics, blues, chromatic), the scale's notes, a field to type one, and the playhead's section key"),
                             ("Ctrl+H", "chord mode (one key = diatonic triad)"),
                             ("Tab", "piano roll / pattern grid"),
                             ("Click", "roll: add a note on the selected track"),
@@ -1725,7 +1726,8 @@ impl App {
                             ("Pan (roll, under Vol)", "pan automation lane, edited like the volume lane: up is right, down is left (every track follows it; chip tracks stay centred when the song is strict)"),
                             ("Sound tab > On a MIDI device", "the GM program (gm=) and drum (gmkey=) the sound plays on a MIDI device"),
                             ("Setup > Output > Device delay", "with a device and the speakers: auto waits one audio buffer so both line up; custom sets the wait in ms (0-250, 0 sends at once)"),
-                            ("Sections > Key…", "with a section selected: play it transposed (badge in the bar header), modulate its notes to another key, or move them ±1 / ±12"),
+                            ("Sections > Key…", "with a section selected: its own key (Same as the song removes it), play it transposed (badge in the bar header), modulate its notes to another key (the section key follows), or move them ±1 / ±12"),
+                            ("Assist > Detect key", "names the key from the notes; a song that has a key keeps it and Detect offers Use / Keep"),
                             ("Sections > Sounds…", "with a section selected: give tracks another sound inside it"),
                             ("Sound tab > Echo", "delayed, quieter copies of a track's notes (also the track's right-click menu); Freeze writes them as notes"),
                             ("Sound tab > Reverb / Chorus", "how much of the track goes to the song's one reverb and chorus (also the track's right-click menu and the mixer); every kind of sound shares the room"),
@@ -1835,14 +1837,8 @@ impl App {
         if let Some((n, d)) = pick {
             self.doc.edit("time signature", |s| s.time_sig = score::TimeSig { num: n, den: d });
         }
-        // key
-        let song_key = self.doc.song().key.clone().unwrap_or_default();
-        let mut key_text = song_key.clone();
-        let r = ui.add(egui::TextEdit::singleline(&mut key_text).desired_width(78.0).hint_text("key: A minor"));
-        if r.lost_focus() && key_text != song_key {
-            let k = key_text.trim().to_string();
-            self.doc.edit("set key", |s| s.key = if k.is_empty() { None } else { Some(k) });
-        }
+        // key: the key at the playhead, its picker (and the section's)
+        self.key_control(ui);
     }
 
     /// Transport bar, second group: grid, step entry, the two snaps and chord, the
@@ -1860,7 +1856,7 @@ impl App {
         if ui.add(egui::Button::selectable(self.snap_time, "Snap time")).on_hover_text("Ctrl+T: notes you draw or record move to the Grid value when they are written (a recording when you stop it). Off: they stay exactly where you play or draw them").clicked() {
             self.toggle_snap_time();
         }
-        if ui.add(egui::Button::selectable(self.snap_key, "Snap key")).on_hover_text("Ctrl+K: notes you draw or record move to the nearest note of the song key when they are written (a recording when you stop it); what you hear while playing never changes. Drums are left alone").clicked() {
+        if ui.add(egui::Button::selectable(self.snap_key, "Snap key")).on_hover_text("Ctrl+K: notes you draw or record move to the nearest note of the key (the section's or the song's) when they are written (a recording when you stop it); what you hear while playing never changes. Drums are left alone").clicked() {
             self.toggle_snap_key();
         }
         ui.toggle_value(&mut self.chord_mode, "Chord").on_hover_text("Ctrl+H: one key plays a diatonic triad");

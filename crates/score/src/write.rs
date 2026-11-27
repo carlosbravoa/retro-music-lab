@@ -136,6 +136,9 @@ pub fn write_score(song: &Song) -> String {
             if s.transpose != 0 {
                 let _ = write!(rep, "  transpose={:+}", s.transpose);
             }
+            if let Some(k) = &s.key {
+                let _ = write!(rep, "  key={}", quoted(k));
+            }
             if !s.instruments.is_empty() {
                 let pairs: Vec<String> = s.instruments.iter().map(|(t, i)| format!("{t}:{i}")).collect();
                 let _ = write!(rep, "  inst={}", pairs.join(","));
@@ -165,6 +168,8 @@ pub fn write_score(song: &Song) -> String {
     }
 
     let key = song.key.as_deref().and_then(KeySpelling::parse);
+    // a section with a key= spells its notes in that key
+    let section_keys = song.has_section_keys();
     for (idx, tr) in song.tracks.iter().enumerate() {
         let name = if tr.name.trim().is_empty() {
             if tr.is_percussion() { "Percussion".to_string() } else { gm_name(tr.program).to_string() }
@@ -187,6 +192,8 @@ pub fn write_score(song: &Song) -> String {
         for n in &tr.notes {
             let name = if tr.is_percussion() {
                 drum_name(n.pitch).map(str::to_string).unwrap_or_else(|| note_name(n.pitch))
+            } else if section_keys {
+                note_label(n, crate::notes::key_at(song, n.start).as_ref())
             } else {
                 note_label(n, key.as_ref())
             };

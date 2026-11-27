@@ -28,6 +28,9 @@ pub struct AssistState {
     pub human_vel: u8,
     pub harmony: Option<Harmony>,
     pub show_harmony: bool,
+    /// Detect key's answer when the song already has a key: offered, not
+    /// written (Use / Keep in the Harmony row).
+    pub key_offer: Option<String>,
 }
 
 impl Default for AssistState {
@@ -45,11 +48,38 @@ impl Default for AssistState {
             human_vel: 8,
             harmony: None,
             show_harmony: true,
+            key_offer: None,
         }
     }
 }
 
 impl App {
+    /// Assist > Detect key: a song without a key gets the detected one; a
+    /// song with a key keeps it, and the answer is offered (Use / Keep) when
+    /// it differs, so a mode the user chose is never overwritten unasked.
+    pub fn detect_key(&mut self) {
+        let Some((k, conf)) = assist::detect_key(self.doc.song()) else {
+            self.set_status("Detect key: no melodic notes to go by");
+            return;
+        };
+        let name = k.name();
+        match self.key() {
+            None => {
+                self.doc.edit("detect key", |s| s.key = Some(name.clone()));
+                self.assist.key_offer = None;
+                self.set_status(format!("Key: {name} (confidence {conf:.2})"));
+            }
+            Some(have) if have == k => {
+                self.assist.key_offer = None;
+                self.set_status(format!("Key: {name} (confidence {conf:.2}), as the song says"));
+            }
+            Some(have) => {
+                self.set_status(format!("Detected {name} (confidence {conf:.2}); the song's {} is kept: Assist > Use to change it", have.name()));
+                self.assist.key_offer = Some(name);
+            }
+        }
+    }
+
     /// Recompute harmony info when the song changed.
     pub fn refresh_harmony(&mut self) {
         let rev = self.doc.revision;
@@ -61,7 +91,7 @@ impl App {
         self.assist.harmony = key.map(|key| Harmony {
             revision: rev,
             chords: assist::chords_per_bar(song, &key),
-            out_of_key: song.tracks.iter().map(|t| if t.is_percussion() { HashSet::new() } else { assist::out_of_key(t, &key).into_iter().collect() }).collect(),
+            out_of_key: song.tracks.iter().map(|t| if t.is_percussion() { HashSet::new() } else if song.has_section_keys() { assist::out_of_key_in(song, t).into_iter().collect() } else { assist::out_of_key(t, &key).into_iter().collect() }).collect(),
             key,
         });
     }
@@ -264,7 +294,7 @@ pub fn assist_panel(ui: &mut egui::Ui, app: &mut App) {
     ui.label(egui::RichText::new("Accompaniment").strong());
     ui.horizontal(|ui| {
         ui.add(egui::TextEdit::singleline(&mut app.assist.progression).desired_width(170.0).hint_text("Am F C G  or  i VI III VII  or  Am | F G"));
-        let minor = app.key().map(|k| matches!(k.mode, engine::theory::Mode::Minor | engine::theory::Mode::HarmonicMinor | engine::theory::Mode::Dorian | engine::theory::Mode::PentatonicMinor | engine::theory::Mode::Blues)).unwrap_or(true);
+        let minor = app.key_here().map(|k| k.mode.is_minor()).unwrap_or(true);
         let choices: &[(&str, &str)] = if minor {
             &[("Classic minor", "i VI III VII"), ("Dark pop", "i VII VI VII"), ("Epic", "i VI iv V"), ("Andalusian", "i VII VI V"), ("Minor blues", "i | i | i | i | iv | iv | i | i | V | iv | i | V"), ("Dorian vamp", "i IV i IV")]
         } else {
@@ -319,18 +349,28 @@ pub fn assist_panel(ui: &mut egui::Ui, app: &mut App) {
     ui.label(egui::RichText::new("Harmony").strong());
     app.refresh_harmony();
     ui.horizontal(|ui| {
-        if ui.button("Detect key").clicked() {
-            if let Some((k, conf)) = assist::detect_key(app.doc.song()) {
-                let name = k.name();
-                app.doc.edit("detect key", |s| s.key = Some(name.clone()));
-                app.set_status(format!("Key: {} (confidence {:.2})", k.name(), conf));
-            }
+        if ui.button("Detect key").on_hover_text("Names the key from the notes (major or minor). A key the song already has is kept until you choose Use").clicked() {
+            app.detect_key();
         }
         ui.checkbox(&mut app.assist.show_harmony, "show chords");
         if ui.button("Snap strong beats").on_hover_text("Move notes on beats 1 and 3 of the selected track to the nearest chord tone").clicked() {
             app.snap_strong_beats();
         }
     });
+    if let Some(offer) = app.assist.key_offer.clone() {
+        ui.horizontal_wrapped(|ui| {
+            let have = app.doc.song().key.clone().unwrap_or_default();
+            ui.label(format!("Detected {offer}; the song says {have}."));
+            if ui.button(format!("Use {offer}")).clicked() {
+                app.doc.edit("detect key", |s| s.key = Some(offer.clone()));
+                app.assist.key_offer = None;
+                app.set_status(format!("Key: {offer}"));
+            }
+            if ui.button(format!("Keep {have}")).clicked() {
+                app.assist.key_offer = None;
+            }
+        });
+    }
     if let Some(h) = &app.assist.harmony {
         let (bar, _) = app.doc.song().bar_beat(app.play_pos());
         let cur = h.chords.iter().find(|c| c.bar == bar);

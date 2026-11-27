@@ -269,6 +269,24 @@ pub fn in_scale(key: &Key, pitch: u8) -> bool {
     key.in_scale(pitch)
 }
 
+/// How strongly the roll shades pitch `p`'s row in key `k`: the tonic
+/// most, the scale's notes, then (fainter) notes judged in key that are not
+/// in the scale (minor's raised sixth and seventh); chromatic shades only
+/// its tonic.
+pub fn scale_alpha(k: &Key, p: u8) -> u8 {
+    if is_tonic(k, p) {
+        34
+    } else if k.mode == engine::theory::Mode::Chromatic {
+        0
+    } else if in_scale(k, p) {
+        18
+    } else if k.in_key(p) {
+        8
+    } else {
+        0
+    }
+}
+
 /// The pitch is the key's tonic (any octave).
 pub fn is_tonic(key: &Key, pitch: u8) -> bool {
     pitch % 12 == key.tonic
@@ -878,7 +896,7 @@ impl RollView {
                     self.hover_selected = self.selection.contains(&i);
                     ui.ctx().set_cursor_icon(if edge { egui::CursorIcon::ResizeHorizontal } else { egui::CursorIcon::Grab });
                     if let Some(n) = track.and_then(|t| t.notes.get(i)) {
-                        let name = score::notes::note_text(n, perc, score::notes::song_key(song).as_ref());
+                        let name = score::notes::note_text(n, perc, score::notes::key_at(song, n.start).as_ref());
                         let fx = if n.effects.is_empty() { String::new() } else { format!("  {}", n.effects.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join(" ")) };
                         let text = format!("{name}  {}  {} beats  v{}{fx}", score::write::fmt_pos(song, n.start), score::write::fmt_beats(n.dur as f64 / PPQ as f64), n.vel);
                         egui::Tooltip::always_open(ui.ctx().clone(), ui.layer_id(), egui::Id::new("note_tip"), egui::PopupAnchor::Pointer).show(|ui| {
@@ -896,6 +914,22 @@ impl RollView {
         let keys = painter.with_clip_rect(Rect::from_min_max(Pos2::new(rect.min.x, grid.min.y), Pos2::new(grid.min.x, grid.max.y)));
         let rows = (grid.height() / self.row_h).ceil() as i32 + 1;
         let top_pitch = self.scroll_pitch.floor() as i32;
+        // the scale's rows are shaded in the song key, and inside a section
+        // with a key= of its own (each of its passes) in that key
+        let shade_on = !perc && self.shade_scale;
+        let mut key_spans: Vec<(f32, f32, Key)> = Vec::new();
+        if shade_on {
+            for sec in song.sections.iter().filter(|s| s.key.is_some()) {
+                let Some(k) = engine::theory::key_at(song, song.tick_of_bar(sec.start_bar)) else { continue };
+                let (lo, hi) = (song.tick_of_bar(sec.start_bar), song.tick_of_bar(sec.end_bar + 1));
+                for c in rm.copies(lo) {
+                    let (x0, x1) = (xa(c as f32).max(grid.min.x), xa((c + (hi - lo)) as f32).min(grid.max.x));
+                    if x1 > x0 {
+                        key_spans.push((x0, x1, k));
+                    }
+                }
+            }
+        }
         for r in 0..rows {
             let p = top_pitch - r;
             if !(0..=127).contains(&p) {
@@ -905,11 +939,18 @@ impl RollView {
             let row = Rect::from_min_size(Pos2::new(grid.min.x, y), Vec2::new(grid.width(), self.row_h));
             let shade = if is_black(p as u8) { Color32::from_gray(30) } else { Color32::from_gray(38) };
             painter.rect_filled(row.intersect(grid), CornerRadius::ZERO, shade);
-            let key_rows = if perc || !self.shade_scale { None } else { self.key };
-            if let Some(k) = key_rows {
-                let alpha = if is_tonic(&k, p as u8) { 34 } else if in_scale(&k, p as u8) { 18 } else { 0 };
+            if let Some(k) = self.key.filter(|_| shade_on) {
+                let alpha = scale_alpha(&k, p as u8);
                 if alpha > 0 {
                     painter.rect_filled(row.intersect(grid), CornerRadius::ZERO, crate::theme::faint(crate::theme::ACCENT_2, alpha));
+                }
+            }
+            for (x0, x1, k) in &key_spans {
+                let part = Rect::from_min_max(Pos2::new(*x0, row.min.y), Pos2::new(*x1, row.max.y)).intersect(grid);
+                painter.rect_filled(part, CornerRadius::ZERO, shade);
+                let alpha = scale_alpha(k, p as u8);
+                if alpha > 0 {
+                    painter.rect_filled(part, CornerRadius::ZERO, crate::theme::faint(crate::theme::ACCENT_2, alpha));
                 }
             }
         }
@@ -1186,7 +1227,7 @@ impl RollView {
                     let x0 = x_of(n.start as f32);
                     let y = y_of(n.pitch as f32 + 1.0);
                     if x0 >= grid.min.x && x0 < grid.max.x - 20.0 && y >= grid.min.y && y < grid.max.y - row_h {
-                        let name = score::notes::note_text(n, perc, score::notes::song_key(song).as_ref());
+                        let name = score::notes::note_text(n, perc, score::notes::key_at(song, n.start).as_ref());
                         painter.text(Pos2::new(x0 + 3.0, y + row_h * 0.5), Align2::LEFT_CENTER, name, FontId::monospace((row_h - 2.0).min(10.0)), Color32::from_gray(20));
                     }
                 }

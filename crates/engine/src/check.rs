@@ -38,6 +38,9 @@ pub struct Finding {
     pub tick: Option<score::model::Tick>,
     pub notes: Vec<usize>,
     pub instrument: Option<u32>,
+    /// The text with every example listed, when `text` shows only the
+    /// first few (`--check --all` prints this one).
+    pub full: Option<String>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -54,7 +57,7 @@ impl Report {
         self.findings.iter().filter(|f| f.level == Level::Warning).count()
     }
     fn push(&mut self, level: Level, text: impl Into<String>) {
-        self.findings.push(Finding { level, text: text.into(), track: None, tick: None, notes: Vec::new(), instrument: None });
+        self.findings.push(Finding { level, text: text.into(), track: None, tick: None, notes: Vec::new(), instrument: None, full: None });
     }
     /// Give the last finding a place to jump to.
     fn at(&mut self, track: Option<usize>, tick: Option<score::model::Tick>, notes: Vec<usize>) {
@@ -66,6 +69,16 @@ impl Report {
     }
     /// Plain-text rendering, one finding per line, ending with a verdict line.
     pub fn to_text(&self) -> String {
+        self.text_with(false)
+    }
+
+    /// [`Report::to_text`] with every example of every finding (all the
+    /// out-of-key notes, not the first four of each group).
+    pub fn to_text_all(&self) -> String {
+        self.text_with(true)
+    }
+
+    fn text_with(&self, all: bool) -> String {
         let mut out = String::new();
         out.push_str(&self.summary);
         out.push('\n');
@@ -75,7 +88,8 @@ impl Report {
                 Level::Warning => "warning",
                 Level::Info => "info",
             };
-            out.push_str(&format!("{tag}: {}\n", f.text));
+            let text = if all { f.full.as_ref().unwrap_or(&f.text) } else { &f.text };
+            out.push_str(&format!("{tag}: {text}\n"));
         }
         let (e, w) = (self.errors(), self.warnings());
         out.push_str(&if e > 0 {
@@ -381,13 +395,40 @@ pub fn check(song: &Song) -> Report {
             r.push(Level::Warning, format!("{label}: uses a drum kit but is not channel=9; add channel=9 Percussion so drum names and the drum tools apply"));
         }
 
-        // out-of-key notes (melodic tracks only)
-        if let (Some(k), false) = (&key, tr.is_percussion()) {
-            let bad = assist::out_of_key(tr, k);
-            if !bad.is_empty() {
-                let ex: Vec<String> = bad.iter().take(4).map(|&i| format!("{} {}", pos(song, tr.notes[i].start), score::notes::note_text(&tr.notes[i], false, score::notes::song_key(song).as_ref()))).collect();
-                r.push(Level::Warning, format!("{label}: {} note(s) outside {}: {}{}", bad.len(), k.name(), ex.join(", "), if bad.len() > 4 { ", ..." } else { "" }));
-                r.at(Some(ti), Some(tr.notes[bad[0]].start), bad.clone());
+        // out-of-key notes (melodic tracks only), grouped by section, each
+        // judged in its section's key (written pitches, before transpose=)
+        if !tr.is_percussion() && (key.is_some() || song.has_section_keys()) {
+            let bad = assist::out_of_key_in(song, tr);
+            // (section index or None for bars outside sections, notes)
+            let mut groups: Vec<(Option<usize>, Vec<usize>)> = Vec::new();
+            for &i in &bad {
+                let si = if song.sections.is_empty() { None } else { song.sections.iter().position(|s| { let b = song.bar_beat(tr.notes[i].start).0; b >= s.start_bar && b <= s.end_bar }) };
+                match groups.iter_mut().find(|g| g.0 == si) {
+                    Some(g) => g.1.push(i),
+                    None => groups.push((si, vec![i])),
+                }
+            }
+            for (si, idx) in groups {
+                let first = tr.notes[idx[0]].start;
+                let kname = crate::theory::key_at(song, first).map(|k| k.name()).unwrap_or_default();
+                let place = match (si, song.sections.is_empty()) {
+                    (_, true) => String::new(),
+                    (Some(si), false) => {
+                        let sec = &song.sections[si];
+                        format!(", section \"{}\" (bars {}-{})", sec.name, sec.start_bar, sec.end_bar)
+                    }
+                    (None, false) => ", bars outside sections".to_string(),
+                };
+                let ex = |n: usize| -> Vec<String> { idx.iter().take(n).map(|&i| format!("{} {}", pos(song, tr.notes[i].start), score::notes::note_text(&tr.notes[i], false, score::notes::key_at(song, tr.notes[i].start).as_ref()))).collect() };
+                let head = format!("{label}{place}: {} note(s) outside {kname}: ", idx.len());
+                let short = format!("{head}{}{}", ex(4).join(", "), if idx.len() > 4 { ", ... (--check --all lists every one)" } else { "" });
+                r.push(Level::Warning, short);
+                if idx.len() > 4 {
+                    if let Some(f) = r.findings.last_mut() {
+                        f.full = Some(format!("{head}{}", ex(idx.len()).join(", ")));
+                    }
+                }
+                r.at(Some(ti), Some(first), idx);
             }
         }
 
@@ -419,7 +460,7 @@ pub fn check(song: &Song) -> Report {
                 }
                 if let Some(lo) = lowest_pitch(&d.chip, kind) {
                     if !is_kit && n.pitch < lo {
-                        r.push(Level::Warning, format!("{label}: {} at {} is below the {} {:?} range (lowest {})", score::notes::note_text(n, false, score::notes::song_key(song).as_ref()), pos(song, n.start), d.chip, kind, pitch_name(song, lo)));
+                        r.push(Level::Warning, format!("{label}: {} at {} is below the {} {:?} range (lowest {})", score::notes::note_text(n, false, score::notes::key_at(song, n.start).as_ref()), pos(song, n.start), d.chip, kind, pitch_name(song, lo)));
                         r.at(Some(ti), Some(n.start), vec![ni]);
                     }
                 }
@@ -644,6 +685,11 @@ pub fn check(song: &Song) -> Report {
 
     // ---- sections --------------------------------------------------------
     for s in &song.sections {
+        if let Some(k) = &s.key {
+            if Key::parse(k).is_none() {
+                r.push(Level::Warning, format!("section \"{}\": key=\"{k}\" not understood (use e.g. 'Bb major', 'D dorian', 'E blues'); its notes are judged in the song's key", s.name));
+            }
+        }
         if s.start_bar < 1 || s.end_bar < s.start_bar {
             r.push(Level::Error, format!("section \"{}\": bad range {}-{}", s.name, s.start_bar, s.end_bar));
         } else if s.end_bar > bars.max(1) {
@@ -902,5 +948,35 @@ mod tests {
         let song = score::parse_score(text).unwrap();
         let r = check(&song);
         assert_eq!(r.errors(), 1, "{}", r.to_text());
+    }
+
+    /// Wave R: minor takes its raised sixth and seventh; out-of-key notes
+    /// are grouped per track and section, each in its section's key; the
+    /// short text names four, `--all` every one; a section key that is no
+    /// key is a warning and its notes are judged in the song's.
+    #[test]
+    fn the_key_check_is_per_section_and_complete_on_demand() {
+        let mut text = String::from("key: A minor\n## SECTION A bars=1-2\n## SECTION B bars=3-3 key=\"Bb major\"\n## SECTION C bars=4-4 key=\"somewhere\"\n## TRACK 0 \"a\" channel=0\n");
+        // bar 1: the raised sixth and seventh (in key) and six C#s (not)
+        text.push_str("001:01.00 F#4 0.25 v100\n001:01.25 G#4 0.25 v100\n");
+        for i in 0..6 {
+            text.push_str(&format!("{:03}:{:05.2} C#4 0.25 v100\n", 1 + i / 4, 2.0 + (i % 4) as f64 * 0.5));
+        }
+        // bar 3 in Bb major: Bb and Eb in key, B natural not; bar 4 judged in A minor
+        text.push_str("003:01.00 Bb4 1 v100\n003:02.00 Eb5 1 v100\n003:03.00 B4 1 v100\n004:01.00 Bb4 1 v100\n");
+        let r = check(&score::parse_score(&text).unwrap());
+        let t = r.to_text();
+        assert!(!t.contains("F#4") && !t.contains("G#4"), "raised sixth and seventh are in key: {t}");
+        assert!(t.contains("track 0 \"a\", section \"A\" (bars 1-2): 6 note(s) outside A minor: 001:02.00 C#4, 001:02.50 C#4, 001:03.00 C#4, 001:03.50 C#4, ... (--check --all lists every one)"), "{t}");
+        assert!(t.contains("section \"B\" (bars 3-3): 1 note(s) outside Bb major: 003:03.00 B4"), "{t}");
+        assert!(t.contains("section \"C\" (bars 4-4): 1 note(s) outside A minor: 004:01.00 A#4") || t.contains("section \"C\" (bars 4-4): 1 note(s) outside A minor: 004:01.00 Bb4"), "{t}");
+        assert!(t.contains("section \"C\": key=\"somewhere\" not understood"), "{t}");
+        let all = r.to_text_all();
+        assert!(all.contains("002:02.50 C#4") && !all.contains("--check --all"), "{all}");
+        let a = r.findings.iter().find(|f| f.text.contains("section \"A\" (bars")).unwrap();
+        assert_eq!((a.track, a.notes.len()), (Some(0), 6), "Go to selects every note of the group");
+        // without sections: one group per track, as before
+        let plain = "key: C major\n## TRACK 0 \"a\" channel=0\n001:01.00 C#4 1 v100\n";
+        assert!(check(&score::parse_score(plain).unwrap()).to_text().contains("track 0 \"a\": 1 note(s) outside C major: 001:01.00 C#4"));
     }
 }

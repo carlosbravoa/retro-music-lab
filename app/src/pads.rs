@@ -228,7 +228,8 @@ impl Pads {
         match self.sound(pad) {
             PadSound::Drum(d) if percussion_track => vec![d],
             PadSound::Degree(d) if !percussion_track => vec![key.step(tonic, d)],
-            PadSound::Chord(d) if !percussion_track => key.chord(key.step(tonic, d), false),
+            // chord pads walk the parent major or minor of a pentatonic or blues key
+            PadSound::Chord(d) if !percussion_track => key.harmony().chord(key.harmony().step(tonic, d), false),
             PadSound::Note(n) => vec![n],
             // the root of the sample; `App::pad_down_with` asks the song for it
             PadSound::Sample(_) => vec![60],
@@ -249,11 +250,11 @@ impl Pads {
         match self.sound(pad) {
             PadSound::Drum(d) => (drum_short(d).to_string(), String::new()),
             PadSound::Degree(d) => {
-                let n = k.mode.intervals().len() as i32;
+                let n = k.steps_per_octave() as i32;
                 (k.spell(k.step(tonic, d)), format!("{}", d.rem_euclid(n) + 1))
             }
             PadSound::Chord(d) => {
-                let root = k.step(tonic, d);
+                let root = k.harmony().step(tonic, d);
                 (k.roman(root), k.spell(root))
             }
             PadSound::Note(n) => (score::notes::note_name(n), String::new()),

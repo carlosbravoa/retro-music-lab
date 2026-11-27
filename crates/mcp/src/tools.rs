@@ -186,6 +186,9 @@ pub struct SongReplaceParams {
 pub struct SongCheckParams {
     /// Optional complete `.score` v2 text to check instead of the open song. Nothing is loaded.
     pub text: Option<String>,
+    /// List every out-of-key note (default: the first four of each track and section).
+    #[serde(default)]
+    pub all: bool,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -530,7 +533,7 @@ impl RetroMusicLabServer {
         &self,
         Parameters(p): Parameters<SongCheckParams>,
     ) -> Result<CallToolResult, ErrorData> {
-        self.run(Request::SongCheck { text: p.text }).await
+        self.run(Request::SongCheck { text: p.text, all: p.all }).await
     }
 
     /// Replace all notes of one track (0-based index) with `.score` note lines

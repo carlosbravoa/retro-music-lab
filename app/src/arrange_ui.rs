@@ -99,14 +99,23 @@ impl App {
 
     /// Move the melodic notes of section `si` from the song key to `to`,
     /// degree for degree (`Key::modulate`).
+    /// The section is then in `to`: its `key=` is set when `to` differs
+    /// from the song key (and removed when it is the song key).
     pub fn modulate_section(&mut self, si: usize, to: Key) {
-        let Some(name) = self.doc.song().sections.get(si).map(|s| s.name.clone()) else { return };
-        let Some(from) = self.key().or_else(|| engine::assist::detect_key(self.doc.song()).map(|(k, _)| k)) else {
+        let Some(sec) = self.doc.song().sections.get(si).cloned() else { return };
+        let name = sec.name.clone();
+        let at = self.doc.song().tick_of_bar(sec.start_bar);
+        let Some(from) = self.key_at(at).or_else(|| engine::assist::detect_key(self.doc.song()).map(|(k, _)| k)) else {
             self.set_status("Set the song key first (transport bar), so the notes can move degree for degree");
             return;
         };
         let n = self.rewrite_section_pitches(si, format!("modulate {name} to {}", to.name()), |p| from.modulate(p, &to));
         if n > 0 {
+            let key = (Some(to) != self.key()).then(|| to.name());
+            if sec.key != key {
+                // the same undo step as the notes
+                self.doc.edit_merge(&format!("modulate {name} to {}", to.name()), |s| s.sections[si].key = key.clone());
+            }
             self.set_status(format!("Section {name}: {n} notes moved from {} to {}", from.name(), to.name()));
         }
     }
@@ -117,18 +126,19 @@ impl App {
             return;
         };
         let bars = self.section_bars().unwrap_or(self.assist.bars);
-        let key = self.key();
+        // diatonic steps in the key of the range (its section's, else the song's)
+        let key = self.key_at(self.doc.song().tick_of_bar(bars.0.max(1)));
         self.doc.edit(format!("{label} (track {ti}, bars {}-{})", bars.0, bars.1), |s| arrange::vary(s, ti, bars, v, key.as_ref()));
         self.set_status(format!("{label} applied to track {ti}, bars {}-{}", bars.0, bars.1));
     }
 
     pub fn add_counter_line(&mut self) {
         let Some(ti) = self.selected else { return };
-        let Some(key) = self.key().or_else(|| self.assist.harmony.as_ref().map(|h| h.key)) else {
+        let bars = self.section_bars().unwrap_or(self.assist.bars);
+        let Some(key) = self.key_at(self.doc.song().tick_of_bar(bars.0.max(1))).or_else(|| self.assist.harmony.as_ref().map(|h| h.key)) else {
             self.set_status("Set or detect a key first");
             return;
         };
-        let bars = self.section_bars().unwrap_or(self.assist.bars);
         let notes = arrange::counter_line(self.doc.song(), ti, bars, &key);
         let src = self.doc.song().tracks[ti].clone();
         let n = self.doc.song().tracks.len();
@@ -148,6 +158,18 @@ fn section_key_menu(ui: &mut egui::Ui, app: &mut App, si: usize) {
     let Some(sec) = app.doc.song().sections.get(si).cloned() else { return };
     let h = if crate::platform::touch_first() { 30.0 } else { 0.0 };
     ui.label(RichText::new(format!("Section {} (bars {}-{}); drum tracks are never moved", sec.name, sec.start_bar, sec.end_bar)).small().weak());
+    ui.label(RichText::new("Key of this section").strong()).on_hover_text("The key its written notes are in, for the checker, Snap key, the shading, the pads, chord mode and note names (before Play transposed)");
+    let cur = sec.key.as_deref().and_then(Key::parse).or_else(|| if sec.key.is_none() { app.key() } else { None });
+    if sec.key.is_none() {
+        ui.label(RichText::new("same as the song").small().weak());
+    }
+    let mut typed = std::mem::take(&mut app.key_typed[1]);
+    let pick = crate::key_ui::key_picker(ui, "sec_menu", cur, sec.key.is_some().then_some("Same as the song"), &mut typed);
+    app.key_typed[1] = typed;
+    if let Some(p) = pick {
+        app.apply_key_pick(Some(si), p);
+    }
+    ui.separator();
     ui.horizontal(|ui| {
         ui.label("Play transposed");
         let mut t = sec.transpose;
@@ -166,10 +188,16 @@ fn section_key_menu(ui: &mut egui::Ui, app: &mut App, si: usize) {
     .on_hover_text("Semitones added at playback; the written notes stay as they are (the roll shows a badge in the bar header)");
     ui.separator();
     ui.label(RichText::new("Rewrite the notes").small().weak());
-    let from = app.key().map(|k| k.name()).unwrap_or_else(|| "the song key".into());
+    let from_key = app.key_at(app.doc.song().tick_of_bar(sec.start_bar));
+    let from = from_key.map(|k| k.name()).unwrap_or_else(|| "the song key".into());
+    // major and minor, and the section's own scale when it is another
+    let mut modes = vec![Mode::Major, Mode::Minor];
+    if let Some(m) = from_key.map(|k| k.mode).filter(|m| !modes.contains(m)) {
+        modes.insert(0, m);
+    }
     ui.menu_button(format!("Modulate from {from} to…"), |ui| {
         egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
-            for mode in [Mode::Major, Mode::Minor] {
+            for mode in modes {
                 for tonic in 0..12u8 {
                     let k = Key { tonic, mode };
                     if ui.add(egui::Button::new(k.name()).min_size(egui::Vec2::new(0.0, h))).clicked() {
@@ -236,7 +264,9 @@ pub fn arrangement_strip(ui: &mut egui::Ui, app: &mut App) {
         for (i, s) in sections.iter().enumerate() {
             let sel = app.arr.selected == Some(i);
             let rep = if s.repeat > 1 { format!(" x{}", s.repeat) } else { String::new() };
-            let text = RichText::new(format!("{} [{}-{}]{}", s.name, s.start_bar, s.end_bar, rep)).color(if sel { Color32::WHITE } else { Color32::from_rgb(170, 200, 255) });
+            // a key of its own shows on the chip
+            let key = s.key.as_ref().map(|k| format!(" · {k}")).unwrap_or_default();
+            let text = RichText::new(format!("{} [{}-{}]{}{}", s.name, s.start_bar, s.end_bar, rep, key)).color(if sel { Color32::WHITE } else { Color32::from_rgb(170, 200, 255) });
             if ui.selectable_label(sel, text).clicked() {
                 click = Some(i);
             }
@@ -288,7 +318,7 @@ pub fn arrangement_strip(ui: &mut egui::Ui, app: &mut App) {
                 });
             }
             let tr = sections[i].transpose;
-            ui.menu_button(if tr != 0 { format!("Key {tr:+}…") } else { "Key…".to_string() }, |ui| section_key_menu(ui, app, i)).response.on_hover_text("Play the section transposed, or rewrite its notes in another key");
+            ui.menu_button(if tr != 0 { format!("Key {tr:+}…") } else { "Key…".to_string() }, |ui| section_key_menu(ui, app, i)).response.on_hover_text("The section's own key, play it transposed, or rewrite its notes in another key");
             let swaps = sections[i].instruments.len();
             ui.menu_button(if swaps > 0 { format!("Sounds ({swaps})…") } else { "Sounds…".to_string() }, |ui| section_sounds_menu(ui, app, i)).response.on_hover_text("Give tracks another sound inside this section");
             let mut rep = sections[i].repeat;

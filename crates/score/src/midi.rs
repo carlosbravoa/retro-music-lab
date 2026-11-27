@@ -398,8 +398,36 @@ pub fn export_midi_with(song: &Song, plan: &ExportPlan) -> Result<Vec<u8>, MidiE
     }
     let den_pow = (song.time_sig.den as f32).log2().round() as u8;
     meta.push((0, TrackEventKind::Meta(MetaMessage::TimeSignature(song.time_sig.num, den_pow, 24, 8))));
-    if let Some((sharps, minor)) = song.key.as_deref().and_then(crate::notes::KeySpelling::signature) {
+    let song_sig = song.key.as_deref().and_then(crate::notes::KeySpelling::signature);
+    if let Some((sharps, minor)) = song_sig {
         meta.push((0, TrackEventKind::Meta(MetaMessage::KeySignature(sharps, minor))));
+    }
+    // a section with a key= changes the signature at its start (its
+    // sounding key: transposed by its transpose=) and back after it
+    if song.has_section_keys() {
+        let mut marks: Vec<(Tick, u8, (i8, bool))> = Vec::new();
+        for sec in &song.sections {
+            let Some(sig) = sec.key.as_deref().and_then(|k| crate::notes::KeySpelling::signature_transposed(k, sec.transpose as i32)) else { continue };
+            marks.push((song.tick_of_bar(sec.start_bar.max(1)), 1, sig));
+            if let Some(back) = song_sig {
+                marks.push((song.tick_of_bar(sec.end_bar.max(sec.start_bar) + 1), 0, back));
+            }
+        }
+        marks.sort_by_key(|m| (m.0, m.1));
+        let mut cur = song_sig;
+        for (i, &(tick, _, sig)) in marks.iter().enumerate() {
+            // at one tick the section starting there wins over the way back
+            if marks.get(i + 1).is_some_and(|m| m.0 == tick) {
+                continue;
+            }
+            if cur != Some(sig) {
+                if tick == 0 {
+                    meta.retain(|(t, k)| !(*t == 0 && matches!(k, TrackEventKind::Meta(MetaMessage::KeySignature(..)))));
+                }
+                meta.push((tick, TrackEventKind::Meta(MetaMessage::KeySignature(sig.0, sig.1))));
+                cur = Some(sig);
+            }
+        }
     }
     for t in &song.tempos {
         let us = (60_000_000.0 / t.bpm).round().clamp(1.0, 16_777_215.0) as u32;
@@ -661,7 +689,10 @@ mod tests {
         assert_eq!(import_midi(&bytes).unwrap().key.as_deref(), Some("G minor"));
         s.key = Some("D dorian".into());
         let bytes = export_midi(&s).unwrap();
-        assert!(!events(&bytes, 0).iter().any(|(_, k)| matches!(k, TrackEventKind::Meta(MetaMessage::KeySignature(..)))), "not major or minor: none");
+        assert!(events(&bytes, 0).iter().any(|(_, k)| matches!(k, TrackEventKind::Meta(MetaMessage::KeySignature(0, false)))), "a mode: its parent major's signature");
+        s.key = Some("D chorale".into());
+        let bytes = export_midi(&s).unwrap();
+        assert!(!events(&bytes, 0).iter().any(|(_, k)| matches!(k, TrackEventKind::Meta(MetaMessage::KeySignature(..)))), "not a key: none");
     }
 
     #[test]

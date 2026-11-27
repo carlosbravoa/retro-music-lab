@@ -50,7 +50,7 @@ tracks: 2
 | `tempo` | initial tempo in bpm (later changes: `## TEMPO`) |
 | `time_signature` | `num/den`; beats in the body are always quarter notes |
 | `grid` | resolution the file was written at; the parser accepts any beat fraction |
-| `key` | e.g. `A minor`, `Bb major`, `F#m`, `D dorian`; used by the harmony helper, and it decides how note names are spelled (see "Note lines"). A MIDI export writes a key signature for a major or minor key |
+| `key` | a tonic and a scale, e.g. `A minor`, `Bb major`, `F#m`, `D dorian`, `A minor pentatonic`, `E blues` (see "Keys and scales"); used by the checker, Snap key, the scale shading, the pads, chord mode and the harmony helper, and it decides how note names are spelled (see "Note lines"). A MIDI export writes its key signature. Text that is not a key is kept as written and treated as no key |
 | `swing` | percent: a note starting exactly on the second grid unit of each pair (the off-beat sixteenth at `grid: 4`, the off-beat eighth at `grid: 2`) plays late by that percent of half a unit; 0–60 is the useful range. Recording takes it out again before quantizing |
 | `preset` | default chip for new tracks: `gm`, `nes`, `c64`, `atari`, `gameboy` |
 | `strict` | `1` for hardware accuracy: one real chip per type (voices are stolen instead of adding a chip) and drums cut each other on the shared channel; the checker treats overflow as an error. Off by default. |
@@ -60,6 +60,48 @@ tracks: 2
 | `artist` | who made the song: free text, written into the tags of an audio export (FLAC and OGG comments, MP3 ID3v2, the WAV's LIST/INFO chunk) with the title, the year and `Retro Music Lab` as the encoder |
 | `album` | the album or collection the song belongs to, free text, for the same tags |
 | `length_bars`, `tracks` | informational, recomputed on write |
+
+
+## Keys and scales
+
+`key:` (and a section's `key=`) is a tonic (`C`, `F#`, `Bb`...) and a scale:
+
+| scale | notes in C | also written |
+|---|---|---|
+| `major` | C D E F G A B | nothing, `maj`, `ionian` |
+| `minor` | C D Eb F G Ab Bb (+ A, B) | `m`, `min`, `aeolian`, `natural minor` |
+| `harmonic minor` | C D Eb F G Ab B | `harmonic`, `harm` |
+| `melodic minor` | C D Eb F G A B | `melodic` |
+| `dorian` | C D Eb F G A Bb | |
+| `phrygian` | C Db Eb F G Ab Bb | |
+| `lydian` | C D E F# G A B | |
+| `mixolydian` | C D E F G A Bb | `mixo` |
+| `locrian` | C Db Eb F Gb Ab Bb | |
+| `major pentatonic` | C D E G A | `pentatonic`, `pentatonic major` |
+| `minor pentatonic` | C Eb F G Bb | `pentatonic minor` |
+| `blues` | C Eb F Gb G Bb | |
+| `chromatic` | every note | `none` |
+
+Case and spacing do not matter (`Dm`, `D min`, `F# maj`, `A minor
+pentatonic`, `g HARMONIC minor`).
+
+- **`minor` means all three minors when notes are judged**: the natural
+  scale plus the raised sixth and seventh (F# and G# in A minor) are in key
+  for the checker, the out-of-key outline and Snap key (a played G# stays).
+  The roll shades the natural notes and the raised two fainter; chords, the
+  Scale and Chords pads and Assist build on the natural minor (V major is
+  still available by name in a progression). `harmonic minor` and `melodic
+  minor` written out mean exactly that scale.
+- **Chords** are triads of scale tones two steps apart; the pentatonic
+  scales, the blues and chromatic use their parent major or minor (A minor
+  pentatonic: A minor's chords). The Scale pads play the scale's notes (five
+  per octave for a pentatonic, six for the blues), then octaves.
+- **Chromatic** puts no constraint on notes (nothing is out of key, Snap key
+  moves nothing) but its tonic still spells notes and builds chords (on its
+  major scale).
+- **Key signature** in a MIDI export: a mode takes its parent major's (D
+  dorian: none, written as C major); the minors, minor pentatonic and blues
+  the minor key's; major pentatonic and chromatic the tonic's major.
 
 ## Blocks
 
@@ -84,9 +126,9 @@ tracks: 2
   ## INSTRUMENT 4  "snare"  chip=nes  voice=noise  env=0,0.12,0,0  gmkey=Snare
   ## INSTRUMENT 5  "lead"   chip=c64  wave=saw  gm=81
   ```
-- `## SECTION "name" bars=a-b [repeat=n] [transpose=+n] [inst=t:i,...]` —
+- `## SECTION "name" bars=a-b [repeat=n] [transpose=+n] [key="Bb major"] [inst=t:i,...]` —
   arrangement labels, 1-based inclusive; `repeat=`, `transpose=` and `inst=`
-  are playback settings (see below). `repeat=n` plays the section's bars n
+  are playback settings and `key=` the section's own key (see below). `repeat=n` plays the section's bars n
   times in a row: later bars (and the song) play later, notes, tempo changes
   and automation inside the section repeat with it, and the MIDI, WAV and NSF
   exports write the repeats out. Repeated sections must not overlap (an
@@ -145,6 +187,23 @@ the checker apply them the same way.
 
   ```
   ## SECTION "C2"  bars=17-24  transpose=+2
+  ```
+
+- **Section key** — `key="Bb major"` on a SECTION line: inside the section
+  that key is the key (any text `key:` takes, quoted when it has a space).
+  The checker judges the section's notes in it, Snap key, the roll's scale
+  shading, the pads, chord mode and the chord display use it, notes are
+  spelled in it, and a MIDI export writes a key signature change at its
+  start and back to the song's after it. `key=` names the key the notes are
+  **written** in: with `transpose=` on the same section the written notes
+  are judged against the section key before transposing (and the export's
+  signature is the transposed, sounding key). A last chorus a tone up needs
+  only `transpose=+2`: its written notes are still in the song key, so
+  nothing is flagged.
+
+  ```
+  ## SECTION "Middle"      bars=11-12  key="Bb major"
+  ## SECTION "Last chorus" bars=65-84  transpose=+2
   ```
 
 - **Volume automation** — a block after the tracks, one per track and
@@ -281,10 +340,12 @@ bar:beat  note  dur  vNN  [effect=value ...]   # comment
   raised degrees are sharps or naturals and lowered ones flats. In a major
   key (C): C# Eb F# Ab Bb; in a minor key (A): Bb C# D# F# G#, so G minor
   has F#, C#, B natural and E natural, and the Neapolitan Ab. Modes follow
-  their family (lydian, mixolydian: major; dorian, phrygian, harmonic
-  minor: minor; blues writes the flat fifth as a flat). Without a key, or
-  with text that is not a key, notes are spelled with sharps. An edit that
-  changes a note's pitch spells it for the key again.
+  their family (lydian, mixolydian, major pentatonic, chromatic: major;
+  dorian, phrygian, the minors, minor pentatonic: minor; blues and locrian
+  write the flat fifth as a flat). Inside a section with a `key=` its notes
+  are spelled in that key. Without a key, or with text that is not a key,
+  notes are spelled with sharps. An edit that changes a note's pitch spells
+  it for the key again.
 - `dur` in beats (quarter notes). `vNN` velocity 1..127.
 - Effects are optional `key=value` tokens, one note's worth:
 

@@ -358,7 +358,13 @@ pub fn parse_score(text: &str) -> Result<Song, ParseError> {
                 err(line, format!("bad note name '{}'", toks[1]))
             }
         })?;
-        let spelling = if track.is_percussion() { None } else { crate::notes::written_spelling(&toks[1], pitch, key_spelling.as_ref()) };
+        let spelling = if track.is_percussion() {
+            None
+        } else if song.has_section_keys() {
+            crate::notes::written_spelling(&toks[1], pitch, crate::notes::key_at(&song, start).as_ref())
+        } else {
+            crate::notes::written_spelling(&toks[1], pitch, key_spelling.as_ref())
+        };
         let dur = parse_beats(&toks[2], line, "duration")?.max(1);
         let vel_s = toks[3].strip_prefix('v').ok_or_else(|| err(line, format!("bad velocity '{}', want vNN", toks[3])))?;
         let vel: u32 = vel_s.parse().map_err(|_| err(line, format!("bad velocity '{}'", toks[3])))?;
@@ -497,6 +503,7 @@ fn parse_section(toks: &[String], line: usize) -> Result<Section, ParseError> {
     let mut repeat = 1;
     let mut instruments = Vec::new();
     let mut transpose: i8 = 0;
+    let mut key: Option<String> = None;
     let mut attrs: Attrs = Vec::new();
     for t in toks {
         if let Some((k, v)) = split_kv(t) {
@@ -510,6 +517,7 @@ fn parse_section(toks: &[String], line: usize) -> Result<Section, ParseError> {
                     }
                     bars = Some((a, b));
                 }
+                "key" => key = (!v.trim().is_empty()).then(|| v.trim().to_string()),
                 "repeat" => repeat = v.parse().map_err(|_| err(line, format!("bad repeat='{v}'")))?,
                 "transpose" => {
                     transpose = v.parse::<i8>().ok().filter(|n| (-48..=48).contains(n)).ok_or_else(|| err(line, format!("bad transpose='{v}', want semitones -48..48 like +2")))?;
@@ -531,7 +539,7 @@ fn parse_section(toks: &[String], line: usize) -> Result<Section, ParseError> {
         }
     }
     let (start_bar, end_bar) = bars.ok_or_else(|| err(line, "SECTION needs bars=a-b"))?;
-    Ok(Section { name: name.unwrap_or_else(|| "section".into()), start_bar, end_bar, repeat: repeat.max(1), instruments, transpose, attrs, comments: Comments::default() })
+    Ok(Section { name: name.unwrap_or_else(|| "section".into()), start_bar, end_bar, repeat: repeat.max(1), instruments, transpose, key, attrs, comments: Comments::default() })
 }
 
 #[cfg(test)]

@@ -16,6 +16,7 @@ mod filebrowser;
 mod grid;
 mod hints;
 mod inst_editor;
+mod key_ui;
 mod keyboard_strip;
 mod keys;
 mod library;
@@ -183,6 +184,8 @@ pub struct App {
     pub looping: bool,
     /// Loop range set by an agent or a section; None = whole song.
     pub loop_custom: Option<(Tick, Tick)>,
+    /// The key picker's typed text (song, section) between frames.
+    pub key_typed: [String; 2],
     pub mcp_rx: Option<std::sync::mpsc::Receiver<mcp::Call>>,
     pub metronome: bool,
     /// Snap time (Ctrl+T, on by default): notes drawn, stepped or recorded
@@ -327,6 +330,7 @@ impl App {
             arr: arrange_ui::ArrangeState::default(),
             looping: false,
             loop_custom: None,
+            key_typed: Default::default(),
             mcp_rx: None,
             metronome: false,
             snap_time: true,
@@ -1024,8 +1028,20 @@ impl App {
         self.handle.send(Command::Seek(played));
     }
 
+    /// The song's key (`key:`).
     pub fn key(&self) -> Option<Key> {
         self.doc.song().key.as_deref().and_then(Key::parse)
+    }
+
+    /// The key at written tick `t`: its section's `key=`, else the song's.
+    pub fn key_at(&self, t: Tick) -> Option<Key> {
+        engine::theory::key_at(self.doc.song(), t)
+    }
+
+    /// The key at the playhead (the pads, chord mode, the keyboard strip
+    /// and the transport's key control follow it).
+    pub fn key_here(&self) -> Option<Key> {
+        self.key_at(self.play_pos())
     }
 
     /// Open a song file. When its autosave slot holds changes the file
@@ -1216,7 +1232,7 @@ impl App {
         if self.selected_is_percussion() {
             return vec![raw]; // drums: no chords
         }
-        match (self.chord_mode, self.key()) {
+        match (self.chord_mode, self.key_here()) {
             (true, Some(k)) => {
                 // the chord of the nearest in-key root, with the pressed key as its root
                 let mut c = k.chord(raw, false);
@@ -1283,7 +1299,7 @@ impl App {
                 }
                 vec![crate::samples_ui::sample_root(self.doc.song(), id)]
             }
-            _ => self.pads.resolve(pad, self.key().as_ref(), self.pad_base(), perc),
+            _ => self.pads.resolve(pad, self.key_here().as_ref(), self.pad_base(), perc),
         };
         if pitches.is_empty() {
             let name = self.doc.song().tracks.get(track).map(|t| t.name.clone()).unwrap_or_default();
@@ -1562,7 +1578,7 @@ impl App {
             // Snap time off: at the playhead exactly, the next step one grid value on
             let tick = if self.snap_time { src / step * step } else { src };
             let dur = step;
-            let written = self.snap_key_pitches(ti, &pitches);
+            let written = self.snap_key_pitches(ti, tick, &pitches);
             let w = written.clone();
             self.doc.edit("step note", |s| {
                 let t = &mut s.tracks[ti];
@@ -1582,7 +1598,7 @@ impl App {
             let tick = row as Tick * step;
             let dur = step * self.grid.step.max(1) as Tick;
             if col < self.doc.song().tracks.len() {
-                let written = self.snap_key_pitches(col, &pitches);
+                let written = self.snap_key_pitches(col, tick, &pitches);
                 self.doc.edit("enter note", |s| {
                     let t = &mut s.tracks[col];
                     t.notes.retain(|n| !(n.start == tick && written.contains(&n.pitch)));
@@ -1656,7 +1672,7 @@ impl App {
             m.start = s;
             m.dur = e - s;
         }
-        if let (true, Some(k), false) = (self.snap_key, self.key(), self.track_is_percussion(ti)) {
+        if let (true, Some(k), false) = (self.snap_key, self.key_at(n.start), self.track_is_percussion(ti)) {
             m.pitch = k.snap(n.pitch);
         }
         m
@@ -1695,13 +1711,13 @@ impl App {
 
     /// Snap key on the pitches about to be written on track `ti` (drawn,
     /// stepped, entered in the grid): the moved notes and a status line.
-    fn snap_key_pitches(&mut self, ti: usize, pitches: &[u8]) -> Vec<u8> {
-        let key = match (self.snap_key, self.key(), self.track_is_percussion(ti)) {
+    fn snap_key_pitches(&mut self, ti: usize, tick: Tick, pitches: &[u8]) -> Vec<u8> {
+        let key = match (self.snap_key, self.key_at(tick), self.track_is_percussion(ti)) {
             (true, Some(k), false) => k,
             _ => return pitches.to_vec(),
         };
         let out: Vec<u8> = pitches.iter().map(|p| key.snap(*p)).collect();
-        let moved: Vec<String> = pitches.iter().zip(&out).filter(|(a, b)| a != b).map(|(a, b)| format!("{} → {}", score::notes::spell(*a, self.doc.song().key.as_deref()), score::notes::spell(*b, self.doc.song().key.as_deref()))).collect();
+        let moved: Vec<String> = pitches.iter().zip(&out).filter(|(a, b)| a != b).map(|(a, b)| format!("{} → {}", key.spell(*a), key.spell(*b))).collect();
         if !moved.is_empty() {
             self.set_status(format!("{} (Snap key)", moved.join(", ")));
         }
@@ -1727,7 +1743,7 @@ impl App {
         }
         let dur = self.quant.ticks();
         let vel = self.keymap.velocity;
-        let p = self.snap_key_pitches(ti, &[pitch])[0];
+        let p = self.snap_key_pitches(ti, start, &[pitch])[0];
         self.doc.edit("add note", |s| s.tracks[ti].notes.push(Note::new(start, dur, p, vel)));
         self.mark_written(ti, start, dur, vel, &[pitch], &[p]);
         let t = &self.doc.song().tracks[ti];
@@ -2323,6 +2339,8 @@ struct Cli {
     scale: Option<f32>,
     size: (u32, u32),
     check: bool,
+    /// `--all` with `--check`: list every out-of-key note.
+    check_all: bool,
     save: Option<PathBuf>,
     /// `--export-midi out.mid`: write the song as a MIDI file, headless.
     export_midi: Option<PathBuf>,
@@ -2347,7 +2365,7 @@ struct Cli {
 }
 
 fn parse_cli() -> Result<Cli> {
-    let mut cli = Cli { path: None, render: None, nsf: None, seconds: None, screenshot: None, frames: 30, frames_set: false, play: false, demo: None, grid: false, pads: false, no_mcp: false, midi_out: None, midi_in: None, scale: None, size: (1280, 760), check: false, save: None, export_midi: None, tutorial: None, picker: None, tab: None, normalize: false, bits: None, quality: None, stems: None, format: None, mixer: false };
+    let mut cli = Cli { path: None, render: None, nsf: None, seconds: None, screenshot: None, frames: 30, frames_set: false, play: false, demo: None, grid: false, pads: false, no_mcp: false, midi_out: None, midi_in: None, scale: None, size: (1280, 760), check: false, check_all: false, save: None, export_midi: None, tutorial: None, picker: None, tab: None, normalize: false, bits: None, quality: None, stems: None, format: None, mixer: false };
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -2377,6 +2395,7 @@ fn parse_cli() -> Result<Cli> {
             "--normalize" | "--normalise" => cli.normalize = true,
             "--mixer" => cli.mixer = true,
             "--check" => cli.check = true,
+            "--all" => cli.check_all = true,
             "--tutorial" => cli.tutorial = Some(args.next().context("--tutorial needs an id: first-beat|melody|accompany|sound|arrange")?),
             "--tab" => cli.tab = Some(args.next().context("--tab needs a tab: sound|assist|song|setup")?),
             "--picker" => cli.picker = Some(args.next().context("--picker needs a category: song|gm|chips|samples|presets")?),
@@ -2398,7 +2417,7 @@ fn parse_cli() -> Result<Cli> {
             "--midi-in" => cli.midi_in = Some(args.next().context("--midi-in needs a port name substring or all")?),
             "--demo" => cli.demo = Some(args.next().context("--demo needs a chip: nes|gameboy|c64|atari|gm")?),
             "-h" | "--help" => {
-                println!("retromusiclab [song.score|song.mid] [--demo nes|gameboy|c64|atari|gm] [--play] [--check] [--save out.score|out.mid] [--export-midi out.mid] [--render out.wav|.flac|.mp3|.ogg [--seconds N] [--normalize] [--bits 16|24] [--quality low|standard|best]] [--stems DIR [--format wav|flac|mp3|ogg] [--normalize] [--bits 16|24] [--quality ...]] [--nsf out.nsf] [--grid] [--pads] [--mixer] [--tutorial id] [--picker song|gm|chips|samples|presets] [--tab sound|assist|song|setup] [--no-mcp] [--midi-out name (every track to that MIDI device, this run only)] [--midi-in name|all] [--scale N] [--size WxH (UI points)] [--screenshot out.ppm [--frames N]]");
+                println!("retromusiclab [song.score|song.mid] [--demo nes|gameboy|c64|atari|gm] [--play] [--check [--all]] [--save out.score|out.mid] [--export-midi out.mid] [--render out.wav|.flac|.mp3|.ogg [--seconds N] [--normalize] [--bits 16|24] [--quality low|standard|best]] [--stems DIR [--format wav|flac|mp3|ogg] [--normalize] [--bits 16|24] [--quality ...]] [--nsf out.nsf] [--grid] [--pads] [--mixer] [--tutorial id] [--picker song|gm|chips|samples|presets] [--tab sound|assist|song|setup] [--no-mcp] [--midi-out name (every track to that MIDI device, this run only)] [--midi-in name|all] [--scale N] [--size WxH (UI points)] [--screenshot out.ppm [--frames N]]");
                 std::process::exit(0);
             }
             other if !other.starts_with('-') => cli.path = Some(PathBuf::from(other)),
@@ -2450,7 +2469,7 @@ pub fn run() -> Result<()> {
         if cli.check {
             let base = cli.path.as_deref().filter(|_| cli.demo.is_none()).map(|p| p.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(std::path::Path::new(".")));
             let report = engine::check::check_at(&song, base);
-            println!("{}", report.to_text());
+            println!("{}", if cli.check_all { report.to_text_all() } else { report.to_text() });
             failed = report.errors() > 0;
         }
         if let Some(out) = &cli.save {

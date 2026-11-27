@@ -103,3 +103,35 @@ fn artist_and_album_header_keys() {
     assert_eq!(album(&song), "Two lines");
     assert!(!write_score(&song).contains("artist:"));
 }
+
+/// Wave R: a section's `key=` is kept byte for byte, spells its notes (Bb
+/// and Eb in B flat major, not A# and D#) and changes the MIDI export's key
+/// signature at its start and back after it; the modes take their parent
+/// major's signature.
+#[test]
+fn section_keys_round_trip_and_reach_the_key_signature() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/scores/scales-and-section-keys.score");
+    let text = std::fs::read_to_string(&path).unwrap();
+    let song = parse_score(&text).unwrap();
+    assert_eq!(write_score(&song), text);
+    assert_eq!(song.sections[1].key.as_deref(), Some("Bb major"));
+    assert_eq!(song.sections[3].key.as_deref(), Some("E blues"));
+    assert!(song.tracks[0].notes.iter().all(|n| n.written.is_none()), "every name is the default spelling of its section's key");
+    let tpb = song.ticks_per_bar();
+    assert_eq!(song.key_text_at(0), Some("G minor"));
+    assert_eq!(song.key_text_at(tpb), Some("Bb major"));
+    let bytes = midi::export_midi(&song).unwrap();
+    let smf = midly::Smf::parse(&bytes).unwrap();
+    let midly::Timing::Metrical(tpq) = smf.header.timing else { panic!("timing") };
+    let file_bar = tpq.as_int() as u32 * 4;
+    let mut t = 0u32;
+    let sigs: Vec<(u32, i8, bool)> = smf.tracks[0].iter().filter_map(|e| {
+        t += e.delta.as_int();
+        match e.kind {
+            midly::TrackEventKind::Meta(midly::MetaMessage::KeySignature(n, m)) => Some((t / file_bar, n, m)),
+            _ => None,
+        }
+    }).collect();
+    // G minor, Bb major (bar 2), D dorian = C major (bar 3), E blues +2 = F# minor (bar 4), back to G minor after
+    assert_eq!(sigs, vec![(0, -2, true), (1, -2, false), (2, 0, false), (3, 3, true), (4, -2, true)]);
+}

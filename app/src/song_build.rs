@@ -268,4 +268,56 @@ mod tests {
         assert_eq!(app.doc.song().tracks[0].notes.len(), 2);
         assert!(score::expand::Echo::of(&app.doc.song().tracks[0]).is_some());
     }
+
+    /// Wave R: a section's own key (the picker, Same as the song), Snap key
+    /// in it, Modulate to… setting it, Detect key offering rather than
+    /// overwriting, and the pads' Scale bank on a pentatonic key.
+    #[test]
+    fn section_keys_snap_modulate_and_detect() {
+        crate::state_tests::scratch_config();
+        use crate::key_ui::KeyPick;
+        use engine::theory::Key;
+        let mut app = app("gm");
+        app.load_song(engine::presets::demo_song("nes"), None, String::new());
+        app.doc.edit("key", |s| s.key = Some("C major".into()));
+        app.apply_key_pick(Some(1), KeyPick::Set(Key::parse("E blues").unwrap()));
+        assert_eq!(app.doc.song().sections[1].key.as_deref(), Some("E blues"));
+        let b = app.doc.song().tick_of_bar(app.doc.song().sections[1].start_bar);
+        assert_eq!(app.key_at(b).map(|k| k.name()), Some("E blues".into()));
+        assert_eq!(app.key_at(0).map(|k| k.name()), Some("C major".into()));
+        // Snap key writes into the section's key: Bb stays there, not in bar 1
+        app.snap_key = true;
+        app.selected = Some(0);
+        app.roll_add_note(b, 70);
+        assert!(app.doc.song().tracks[0].notes.iter().any(|n| n.start == b && n.pitch == 70), "the blue note stays");
+        app.roll_add_note(0, 70);
+        assert!(app.doc.song().tracks[0].notes.iter().any(|n| n.start == 0 && n.pitch == 71), "Bb -> B in C major");
+        // the song key is no key of its own
+        app.apply_key_pick(Some(1), KeyPick::Set(Key::parse("C major").unwrap()));
+        assert_eq!(app.doc.song().sections[1].key, None);
+        app.apply_key_pick(Some(1), KeyPick::Text("D dorian".into()));
+        app.apply_key_pick(Some(1), KeyPick::Clear);
+        assert_eq!(app.doc.song().sections[1].key, None);
+        // Modulate to… sets key= when the target is not the song key, as one undo step
+        let undo_before = app.doc.undo_labels().count();
+        app.modulate_section(1, Key::parse("G major").unwrap());
+        assert_eq!(app.doc.song().sections[1].key.as_deref(), Some("G major"));
+        assert_eq!(app.doc.undo_labels().count(), undo_before + 1);
+        app.modulate_section(1, Key::parse("C major").unwrap());
+        assert_eq!(app.doc.song().sections[1].key, None, "back in the song key");
+        // Detect key offers its answer when the song has a key of its own choosing
+        app.doc.edit("key", |s| s.key = Some("D dorian".into()));
+        app.detect_key();
+        assert_eq!(app.doc.song().key.as_deref(), Some("D dorian"), "kept");
+        assert!(app.assist.key_offer.is_some());
+        app.doc.edit("key", |s| s.key = None);
+        app.detect_key();
+        assert!(app.doc.song().key.is_some(), "no key: written");
+        // the Scale bank in A minor pentatonic: five pads to the octave
+        let k = Key::parse("A minor pentatonic").unwrap();
+        let pads = crate::pads::Pads::default();
+        let degree_pads = [8usize, 9, 10, 4, 5, 6];
+        let got: Vec<u8> = degree_pads.iter().map(|&p| pads.resolve(p, Some(&k), 48, false)[0]).collect();
+        assert_eq!(got, vec![57, 60, 62, 64, 67, 69], "A C D E G, then the octave");
+    }
 }

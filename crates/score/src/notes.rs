@@ -70,6 +70,35 @@ fn format_spelled(letter: u8, acc: i8, midi: u8) -> String {
     format!("{}{a}{octave}", LETTERS[letter as usize])
 }
 
+/// The scale a `key:` text names after its tonic, as the app writes it:
+/// "major", "minor", "harmonic minor", "melodic minor", "dorian",
+/// "phrygian", "lydian", "mixolydian", "locrian", "major pentatonic",
+/// "minor pentatonic", "blues", "chromatic". Common spellings are forgiven:
+/// nothing, `maj`, `ionian` for major; `m`, `min`, `aeolian`, `natural
+/// minor` for minor; `harm`, `harmonic`, `melodic`, `pentatonic` (major),
+/// either word order for the pentatonics, any case and spacing. None for
+/// anything else (the text is then not a key).
+pub fn mode_word(text: &str) -> Option<&'static str> {
+    let w: Vec<String> = text.split_whitespace().map(|w| w.to_ascii_lowercase()).collect();
+    let w: Vec<&str> = w.iter().map(String::as_str).collect();
+    Some(match w.as_slice() {
+        [] | ["major"] | ["maj"] | ["ionian"] => "major",
+        ["m"] | ["minor"] | ["min"] | ["aeolian"] | ["natural", "minor"] | ["natural", "min"] => "minor",
+        ["harmonic", "minor"] | ["harmonic", "min"] | ["harm"] | ["harmonic"] | ["harm", "minor"] => "harmonic minor",
+        ["melodic", "minor"] | ["melodic", "min"] | ["melodic"] | ["mel", "minor"] => "melodic minor",
+        ["dorian"] => "dorian",
+        ["phrygian"] => "phrygian",
+        ["lydian"] => "lydian",
+        ["mixolydian"] | ["mixo"] => "mixolydian",
+        ["locrian"] => "locrian",
+        ["pentatonic"] | ["penta"] | ["major", "pentatonic"] | ["pentatonic", "major"] | ["maj", "pentatonic"] | ["major", "penta"] => "major pentatonic",
+        ["minor", "pentatonic"] | ["pentatonic", "minor"] | ["m", "pentatonic"] | ["min", "pentatonic"] | ["minor", "penta"] => "minor pentatonic",
+        ["blues"] | ["minor", "blues"] => "blues",
+        ["chromatic"] | ["none"] => "chromatic",
+        _ => return None,
+    })
+}
+
 /// How a key spells its notes: its tonic letter and accidental as written
 /// in `key:`, and the family that decides the chromatic notes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -85,7 +114,7 @@ pub enum KeyFamily {
     Major,
     /// Minor (natural, harmonic, melodic), dorian, phrygian, minor pentatonic.
     Minor,
-    /// The blues scale: minor, with the flat fifth as a flat.
+    /// The blues scale and locrian: minor, with the flat fifth as a flat.
     Blues,
 }
 
@@ -118,11 +147,10 @@ impl KeySpelling {
         } else {
             (0, rest)
         };
-        let family = match rest.trim().to_ascii_lowercase().as_str() {
-            "" | "major" | "maj" | "ionian" | "lydian" | "mixolydian" | "pentatonic major" | "major pentatonic" | "pentatonic" | "penta" => KeyFamily::Major,
-            "m" | "minor" | "min" | "aeolian" | "harmonic minor" | "harm" | "melodic minor" | "dorian" | "phrygian" | "pentatonic minor" | "minor pentatonic" => KeyFamily::Minor,
-            "blues" => KeyFamily::Blues,
-            _ => return None,
+        let family = match mode_word(rest)? {
+            "major" | "lydian" | "mixolydian" | "major pentatonic" | "chromatic" => KeyFamily::Major,
+            "blues" | "locrian" => KeyFamily::Blues,
+            _ => KeyFamily::Minor,
         };
         Some(KeySpelling { letter, acc, family })
     }
@@ -146,20 +174,40 @@ impl KeySpelling {
     }
 
     /// Sharps (positive) or flats (negative) of the key signature and
-    /// whether it is minor: major and minor keys only (and their other
-    /// names: ionian, aeolian), within seven accidentals.
+    /// whether it is minor, within seven accidentals. The minors (natural,
+    /// harmonic, melodic), minor pentatonic and blues take the minor key's
+    /// signature; the church modes their parent major's (D dorian: none),
+    /// written as a major key; major pentatonic and chromatic their
+    /// tonic's major.
     pub fn signature(text: &str) -> Option<(i8, bool)> {
         let k = KeySpelling::parse(text)?;
-        let mode = text.trim()[1..].trim_start_matches(['#', 'b']).trim().to_ascii_lowercase();
-        let minor = match mode.as_str() {
-            "" | "major" | "maj" | "ionian" => false,
-            "m" | "minor" | "min" | "aeolian" => true,
-            _ => return None,
+        let mode = mode_word(text.trim()[1..].trim_start_matches(['#', 'b']))?;
+        let (shift, minor) = match mode {
+            "minor" | "harmonic minor" | "melodic minor" | "minor pentatonic" | "blues" => (-3, true),
+            "dorian" => (-2, false),
+            "phrygian" => (-4, false),
+            "lydian" => (1, false),
+            "mixolydian" => (-1, false),
+            "locrian" => (-5, false),
+            _ => (0, false),
         };
         // fifths above C of the natural letters C D E F G A B
         const FIFTHS: [i32; 7] = [0, 2, 4, -1, 1, 3, 5];
-        let n = FIFTHS[k.letter as usize] + 7 * k.acc as i32 - if minor { 3 } else { 0 };
+        let n = FIFTHS[k.letter as usize] + 7 * k.acc as i32 + shift;
         (-7..=7).contains(&n).then_some((n as i8, minor))
+    }
+
+    /// [`KeySpelling::signature`] of the key `semis` semitones up (a
+    /// transposed section's sounding key), with the fewest accidentals.
+    pub fn signature_transposed(text: &str, semis: i32) -> Option<(i8, bool)> {
+        let (n, minor) = KeySpelling::signature(text)?;
+        if semis.rem_euclid(12) == 0 {
+            return Some((n, minor));
+        }
+        // a semitone up is seven fifths up; pick the spelling nearest C
+        let base = n as i32 + 7 * semis;
+        let best = (-3..=3).map(|k| base + 12 * k).filter(|x| (-7..=7).contains(x)).min_by_key(|x| (x.abs(), (*x - n as i32).abs()))?;
+        Some((best as i8, minor))
     }
 
     /// The `key:` text for a key signature (`sharps` -7..7), the major or
@@ -244,6 +292,12 @@ pub fn pc_name(pc: u8, key: Option<&str>) -> String {
 /// The song's key as a spelling (None without a key, or when `key:` is not one).
 pub fn song_key(song: &crate::model::Song) -> Option<KeySpelling> {
     song.key.as_deref().and_then(KeySpelling::parse)
+}
+
+/// The key a note starting at `tick` is spelled in: its section's `key=`,
+/// else the song's.
+pub fn key_at(song: &crate::model::Song, tick: crate::model::Tick) -> Option<KeySpelling> {
+    song.section_at_bar(song.bar_beat(tick).0).and_then(|s| s.key.as_deref()).and_then(KeySpelling::parse).or_else(|| song_key(song))
 }
 
 /// [`format_spelled`] for a kept spelling.
@@ -439,7 +493,20 @@ mod tests {
         assert_eq!(KeySpelling::signature("F# major"), Some((6, false)));
         assert_eq!(KeySpelling::signature("Cb major"), Some((-7, false)));
         assert_eq!(KeySpelling::signature("Dm"), Some((-1, true)));
-        assert_eq!(KeySpelling::signature("D dorian"), None);
+        assert_eq!(KeySpelling::signature("D dorian"), Some((0, false)), "parent major: C");
+        assert_eq!(KeySpelling::signature("E phrygian"), Some((0, false)));
+        assert_eq!(KeySpelling::signature("F lydian"), Some((0, false)));
+        assert_eq!(KeySpelling::signature("G mixolydian"), Some((0, false)));
+        assert_eq!(KeySpelling::signature("B locrian"), Some((0, false)));
+        assert_eq!(KeySpelling::signature("A dorian"), Some((1, false)), "G major");
+        assert_eq!(KeySpelling::signature("G harmonic minor"), Some((-2, true)));
+        assert_eq!(KeySpelling::signature("E blues"), Some((1, true)));
+        assert_eq!(KeySpelling::signature("A minor pentatonic"), Some((0, true)));
+        assert_eq!(KeySpelling::signature("D major pentatonic"), Some((2, false)));
+        assert_eq!(KeySpelling::signature("E minor"), Some((1, true)));
+        assert_eq!(KeySpelling::signature_transposed("E minor", 2), Some((3, true)), "F# minor");
+        assert_eq!(KeySpelling::signature_transposed("C major", 1), Some((-5, false)), "Db major");
+        assert_eq!(KeySpelling::signature("Fm7"), None);
         assert_eq!(KeySpelling::signature("G# major"), None, "eight sharps");
         for minor in [false, true] {
             for n in -7..=7i8 {
