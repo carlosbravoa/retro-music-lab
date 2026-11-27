@@ -92,8 +92,10 @@ Closing never asks to save: unsaved work is autosaved to a side file (never
 over your song) and the next start opens it again; Save keeps it, File >
 Revert to saved drops it.
 
-F1 in the app lists every shortcut; Help > Tutorials has five short guided
-tours. For coding agents: `skills/retromusiclab-score/` (a Claude Code skill)
+F1 in the app lists every shortcut; Help > Tutorials has eight short guided
+tours in three groups (Start here, Write and arrange, Sound and mix),
+including Build a jam loop, where dashed guide notes in the roll show what
+to click in, then you play leads over your loop. For coding agents: `skills/retromusiclab-score/` (a Claude Code skill)
 and `docs/mcp-tools.md`.
 
 ## Develop

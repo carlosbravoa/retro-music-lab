@@ -33,14 +33,43 @@ Retro Music Lab opens on the start page (also File > New):
   what you record moved into the key.
 - **Hear a demo** loads and plays an 8-bar demo for a chip.
 - **Open…** loads a `.score` (the app's own plain-text format) or a `.mid`.
-- **Learn** lists five interactive tutorials (also Help > Tutorials): your
-  first beat, recording a melody, bass and chords with Assist, shaping a
-  sound, arranging and exporting. Each step ticks itself off when you have
-  done it, and the last step links to the matching section of this manual.
-  `retromusiclab --tutorial first-beat` starts one from the command line.
+- **Learn** lists eight interactive tutorials (also Help > Tutorials) in
+  three groups, each with how many you have finished:
+  - *Start here*: Your first beat, Record a melody, Build a jam loop
+    (drums, then bass, by hand from suggested notes, then leads played
+    over the loop);
+  - *Write and arrange*: Bass and chords with Assist, Arrange and export,
+    Song form (verse and chorus, a play order, a lifted last chorus, a key
+    per section);
+  - *Sound and mix*: Shape a sound, Mix and space (faders, pan, reverb,
+    the master level, exporting the mix).
+
+  The first one you have not finished is marked ▶ with its description
+  under the groups, so there is always one obvious thing to press. Each
+  step ticks itself off when you have done it; the last step links to the
+  matching section of this manual and offers the next tutorial (the next
+  one in its group, else the first one not yet done). A step that needs a
+  song you do not have offers one (a new song, a demo).
+  `retromusiclab --tutorial jam` starts one from the command line (ids:
+  `first-beat`, `melody`, `jam`, `accompany`, `arrange`, `form`, `sound`,
+  `mix`).
+- **Guide notes.** Some steps suggest notes: dashed outlines in the accent
+  colour, with no fill, in the piano roll and the pattern grid ("put these
+  here"). Click or tap inside one to add exactly that note (pitch, start,
+  length; one undo step, like any note you add); a click anywhere else
+  adds a normal note where you clicked, so you are never forced onto them.
+  An outline disappears once a real note of that pitch starts within half
+  a grid step of it, and the tutorial window counts them ("5 of 8"). *Fill
+  it in for me* adds the missing ones in one undo step. Guide notes are
+  only drawn: they are not part of the song, its file, an export or what
+  plays, and they go when the step or the tutorial ends. (View > Ghost
+  notes is something else: the other tracks' notes drawn faintly and
+  filled.)
 - **Unsaved: …** links (when there are any) open work that was autosaved
   but never saved. If you closed the app with unsaved changes, it skips the
   start page and opens that song again (see Saving and exporting).
+
+![A guide-note step of Build a jam loop: bar 1 written, the dashed outlines show bars 2 to 4](img/guide-notes.png)
 
 F1 lists every shortcut. With View > Hints on, the status bar suggests what
 to do next when nothing else is going on.
@@ -881,7 +910,7 @@ song, with every change on the undo stack (tools: `docs/mcp-tools.md`).
 ```sh
 retromusiclab song.score                # or song.mid; --play starts playing
 retromusiclab --demo nes                # a demo per chip: nes gameboy c64 atari gm
-retromusiclab --tutorial melody         # start a tutorial
+retromusiclab --tutorial jam            # start a tutorial: first-beat melody jam accompany arrange form sound mix
 retromusiclab --midi-in all --midi-out NAME  # MIDI in from every port, sound to a device (this run)
 retromusiclab --scale 2 --size 1920x1080    # UI scale and window size (points)
 retromusiclab --pads --grid             # open with the pads / the grid
@@ -913,6 +942,10 @@ at −1 dBFS (stems: all by the full mix's gain).
 `--screenshot out.ppm [--frames N]` renders N frames (default 30), writes
 the window as a PPM and quits. `--picker song|gm|chips|samples|presets|advanced`
 opens the sound picker on that category, for screenshots of it.
+`RML_TUTORIAL_STEP=<n>` with `--tutorial id` opens the tutorial at step
+*n* (from 1), running each earlier step's preparation (selecting a track,
+a tab, the loop) but not doing the steps; `RML_ROLL_ZOOM=<points per beat>`
+sets the roll's zoom.
 
 ## For developers
 
