@@ -2,15 +2,16 @@
 //! duplicated and unrolled, plus one-click variations of a bar range.
 
 use crate::theory::Key;
-use score::{Automation, Note, Section, Song, Tick};
+use score::{Automation, Note, Section, Song, Tick, TimeSig};
 
 fn range_ticks(song: &Song, bars: (u32, u32)) -> (Tick, Tick) {
     (song.tick_of_bar(bars.0.max(1)), song.tick_of_bar(bars.1.max(bars.0) + 1))
 }
 
-/// Shift everything (notes, sections, tempo changes) at or after `at` by `delta` ticks.
-fn shift_from(song: &mut Song, at: Tick, delta: i64) {
-    let tpb = song.ticks_per_bar() as i64;
+/// Shift the notes, tempo changes and lane points at or after `at` by
+/// `delta` ticks (a negative shift drops nothing: the caller removed what
+/// it overwrites).
+fn shift_ticks(song: &mut Song, at: Tick, delta: i64) {
     for t in &mut song.tracks {
         for n in &mut t.notes {
             if n.start >= at {
@@ -30,8 +31,12 @@ fn shift_from(song: &mut Song, at: Tick, delta: i64) {
             }
         }
     }
-    let at_bar = (at / song.ticks_per_bar()) as i64 + 1;
-    let dbars = delta / tpb;
+}
+
+/// Sections starting at or after written bar `at_bar` move by `dbars`;
+/// one that spans it grows or shrinks.
+fn shift_section_bars(song: &mut Song, at_bar: u32, dbars: i64) {
+    let at_bar = at_bar as i64;
     for s in &mut song.sections {
         if s.start_bar as i64 >= at_bar {
             s.start_bar = (s.start_bar as i64 + dbars).max(1) as u32;
@@ -42,14 +47,26 @@ fn shift_from(song: &mut Song, at: Tick, delta: i64) {
     }
 }
 
-/// Insert `count` empty bars before `at_bar` (1-based).
+/// Insert `count` empty bars before `at_bar` (1-based). They continue the
+/// signature of the bar before them (at bar 1, bar 1's); a TIME line at
+/// `at_bar` moves on with its bar.
 pub fn insert_bars(song: &mut Song, at_bar: u32, count: u32) {
-    let at = song.tick_of_bar(at_bar.max(1));
-    let delta = (count as Tick * song.ticks_per_bar()) as i64;
-    shift_from(song, at, delta);
+    let sig = song.sig_at_bar(at_bar.max(2) - 1);
+    insert_bars_of(song, at_bar, &vec![sig; count as usize]);
 }
 
-/// Delete the bars (inclusive), closing the gap.
+/// Insert empty bars of these signatures before `at_bar`.
+fn insert_bars_of(song: &mut Song, at_bar: u32, sigs: &[TimeSig]) {
+    let at_bar = at_bar.max(1);
+    let at = song.tick_of_bar(at_bar);
+    let total: Tick = sigs.iter().map(|s| s.bar_ticks()).sum();
+    shift_ticks(song, at, total as i64);
+    shift_section_bars(song, at_bar, sigs.len() as i64);
+    song.splice_bars(at_bar, 0, sigs);
+}
+
+/// Delete the bars (inclusive), closing the gap; the bars after keep their
+/// signatures (a TIME line inside the range goes with it).
 pub fn delete_bars(song: &mut Song, bars: (u32, u32)) {
     let (lo, hi) = range_ticks(song, bars);
     for t in &mut song.tracks {
@@ -60,23 +77,33 @@ pub fn delete_bars(song: &mut Song, bars: (u32, u32)) {
         a.points.retain(|p| p.0 < lo || p.0 >= hi);
     }
     song.sections.retain(|s| !(s.start_bar >= bars.0 && s.end_bar <= bars.1));
-    shift_from(song, hi, -((hi - lo) as i64));
+    let (first, last) = (bars.0.max(1), bars.1.max(bars.0.max(1)));
+    shift_ticks(song, hi, -((hi - lo) as i64));
+    // a section losing some of its bars keeps the others
+    let n = last - first + 1;
+    for s in &mut song.sections {
+        let start = if s.start_bar > last { s.start_bar - n } else { s.start_bar.min(first) };
+        let end = if s.end_bar > last { s.end_bar - n } else if s.end_bar >= first { first - 1 } else { s.end_bar };
+        s.start_bar = start.max(1);
+        s.end_bar = end.max(s.start_bar);
+    }
+    song.splice_bars(first, last - first + 1, &[]);
     song.sort_all();
 }
 
 /// Copy the notes of all tracks in `bars` so that they start at `to_bar`,
-/// inserting room first (later material moves right).
+/// inserting room first (later material moves right). The copies keep the
+/// signatures of the bars they copy.
 pub fn duplicate_bars(song: &mut Song, bars: (u32, u32), to_bar: u32) {
     let (lo, hi) = range_ticks(song, bars);
-    let len = hi - lo;
     let copies: Vec<Vec<Note>> = song
         .tracks
         .iter()
         .map(|t| t.notes.iter().filter(|n| n.start >= lo && n.start < hi).cloned().collect())
         .collect();
     let auto_copies: Vec<Vec<(Tick, f32)>> = song.automation.iter().map(|a| a.points.iter().filter(|p| p.0 >= lo && p.0 < hi).copied().collect()).collect();
-    let n_bars = bars.1.max(bars.0) - bars.0.max(1) + 1;
-    insert_bars(song, to_bar, n_bars);
+    let sigs: Vec<TimeSig> = (bars.0.max(1)..=bars.1.max(bars.0.max(1))).map(|b| song.sig_at_bar(b)).collect();
+    insert_bars_of(song, to_bar, &sigs);
     let dest = song.tick_of_bar(to_bar.max(1));
     for (a, pts) in song.automation.iter_mut().zip(auto_copies) {
         a.points.extend(pts.into_iter().map(|(t, v)| (t - lo + dest, v)));
@@ -89,8 +116,58 @@ pub fn duplicate_bars(song: &mut Song, bars: (u32, u32), to_bar: u32) {
             t.notes.push(n);
         }
     }
-    let _ = len;
     song.sort_all();
+}
+
+/// The length of the song's pickup: bar 1 when it is shorter than bar 2
+/// and bar 2 starts a TIME line (0 without one).
+pub fn pickup_ticks(song: &Song) -> Tick {
+    if song.time_changes.first().is_some_and(|c| c.bar == 2) && song.bar_ticks(1) < song.bar_ticks(2) {
+        song.bar_ticks(1)
+    } else {
+        0
+    }
+}
+
+/// Make bar 1 a pickup of `ticks` (0: no pickup). Without one a bar of
+/// that length is put in front (everything moves later by it, sections and
+/// TIME lines one bar on); with one it is resized, the music moving with
+/// its end so the upbeat stays an upbeat (notes that would start before
+/// the song are dropped); 0 deletes it with its notes. The pickup must be
+/// shorter than the bar after it and a whole number of sixteenths.
+pub fn set_pickup(song: &mut Song, ticks: Tick) -> Result<(), String> {
+    let old = pickup_ticks(song);
+    if ticks == old {
+        return Ok(());
+    }
+    if ticks == 0 {
+        delete_bars(song, (1, 1));
+        return Ok(());
+    }
+    let full = if old > 0 { song.bar_ticks(2) } else { song.bar_ticks(1) };
+    if ticks >= full {
+        return Err(format!("a pickup is shorter than a bar of {}", if old > 0 { song.sig_at_bar(2) } else { song.time_sig }));
+    }
+    let sig = TimeSig::of_length(ticks).ok_or("a pickup is a whole number of sixteenths")?;
+    if old == 0 {
+        insert_bars_of(song, 1, &[sig]);
+        return Ok(());
+    }
+    let delta = ticks as i64 - old as i64;
+    if delta < 0 {
+        let cut = (-delta) as Tick;
+        for t in &mut song.tracks {
+            t.notes.retain(|n| n.start >= cut);
+        }
+        song.tempos.retain(|tc| tc.tick == 0 || tc.tick >= cut);
+        for a in &mut song.automation {
+            a.points.retain(|p| p.0 >= cut);
+        }
+    }
+    shift_ticks(song, 0, delta);
+    song.time_sig = sig;
+    song.sort_all();
+    Ok(())
 }
 
 /// One stretch of the written timeline and where it plays: one pass of a
@@ -174,8 +251,10 @@ pub struct RepeatMap {
 /// The written end of `song`: its last note's bar or its last section's,
 /// whichever is later.
 fn written_end(song: &Song) -> Tick {
-    let tpb = song.ticks_per_bar().max(1);
-    let notes = song.end_tick().div_ceil(tpb) * tpb;
+    let notes = match song.end_tick() {
+        0 => 0,
+        end => song.tick_of_bar(song.bar_at(end - 1) + 1),
+    };
     let secs = song.sections.iter().map(|s| song.tick_of_bar(s.end_bar.max(s.start_bar) + 1)).max().unwrap_or(0);
     notes.max(secs)
 }
@@ -426,14 +505,16 @@ pub fn played_song(song: &Song) -> Song {
         a.points = a.points.iter().flat_map(|&(t, v)| map.copies(t).map(move |p| (p, v))).collect();
         a.points.sort_by_key(|p| p.0);
     }
-    let tpb = song.ticks_per_bar().max(1);
-    for s in &mut out.sections {
+    played_time_map(song, &map, &mut out);
+    let mut sections = std::mem::take(&mut out.sections);
+    for s in &mut sections {
         let lo = map.to_played(song.tick_of_bar(s.start_bar.max(1)));
         let hi = map.to_played(song.tick_of_bar(s.end_bar.max(s.start_bar) + 1));
-        s.start_bar = (lo / tpb) as u32 + 1;
-        s.end_bar = ((hi / tpb) as u32).max(s.start_bar);
+        s.start_bar = out.bar_at(lo);
+        s.end_bar = out.bar_at(hi).saturating_sub(1).max(s.start_bar);
         s.repeat = 1;
     }
+    out.sections = sections;
     out.sort_all();
     out
 }
@@ -497,7 +578,7 @@ fn played_song_of_order(song: &Song, map: &RepeatMap) -> Song {
         a.point_comments.clear();
     }
     out.automation.retain(|a| !a.points.is_empty());
-    let tpb = song.ticks_per_bar().max(1);
+    played_time_map(song, map, &mut out);
     let mut seen: Vec<u32> = vec![0; song.sections.len()];
     out.sections = segs
         .iter()
@@ -505,11 +586,11 @@ fn played_song_of_order(song: &Song, map: &RepeatMap) -> Song {
             let si = s.section?;
             let sec = &song.sections[si];
             seen[si] += 1;
-            let start_bar = (s.at / tpb) as u32 + 1;
+            let start_bar = out.bar_at(s.at);
             Some(Section {
                 name: if seen[si] == 1 { sec.name.clone() } else { format!("{} {}", sec.name, seen[si]) },
                 start_bar,
-                end_bar: start_bar + (s.len() / tpb).max(1) as u32 - 1,
+                end_bar: out.bar_at(s.end()).saturating_sub(1).max(start_bar),
                 repeat: 1,
                 transpose: (sec.transpose as i32 + s.transpose as i32).clamp(-48, 48) as i8,
                 comments: if seen[si] == 1 { sec.comments.clone() } else { Default::default() },
@@ -519,6 +600,26 @@ fn played_song_of_order(song: &Song, map: &RepeatMap) -> Song {
         .collect();
     out.sort_all();
     out
+}
+
+/// The played song's bar map: each played segment brings the signatures
+/// of its written bars (segments start and end on bar lines).
+fn played_time_map(song: &Song, map: &RepeatMap, out: &mut Song) {
+    if !song.has_time_changes() {
+        return;
+    }
+    let mut changes: Vec<(Tick, TimeSig)> = Vec::new();
+    for s in map.segments().iter().filter(|s| s.played) {
+        changes.push((s.at, song.sig_at(s.lo)));
+        for c in &song.time_changes {
+            let t = song.tick_of_bar(c.bar);
+            if t > s.lo && t < s.hi {
+                changes.push((s.played_at(t), c.sig));
+            }
+        }
+    }
+    changes.sort_by_key(|c| c.0);
+    out.set_time_map_from_ticks(song.time_sig, &changes);
 }
 
 /// Replace `repeat=n` markers and the play order by actual copies: the
@@ -535,8 +636,7 @@ pub fn unroll_repeats(song: &mut Song) {
 /// (2)"), since the order names sections. Returns what it added or renamed.
 pub fn order_from_sections(song: &mut Song) -> Vec<String> {
     let mut said = Vec::new();
-    let tpb = song.ticks_per_bar().max(1);
-    let last_bar = (song.end_tick().div_ceil(tpb) as u32).max(song.sections.iter().map(|s| s.end_bar).max().unwrap_or(0));
+    let last_bar = (if song.end_tick() == 0 { 0 } else { song.bar_at(song.end_tick() - 1) }).max(song.sections.iter().map(|s| s.end_bar).max().unwrap_or(0));
     // bars with notes outside every section become sections
     let covered = |s: &Song, bar: u32| s.sections.iter().any(|x| bar >= x.start_bar && bar <= x.end_bar);
     let has_notes = |s: &Song, bar: u32| {
@@ -600,7 +700,6 @@ pub fn reorder_sections(song: &mut Song, order: &[usize]) {
     if order.len() != song.sections.len() || song.sections.is_empty() {
         return;
     }
-    let tpb = song.ticks_per_bar();
     let mut blocks: Vec<(Section, Vec<Vec<Note>>)> = Vec::new();
     let mut sorted = song.sections.clone();
     sorted.sort_by_key(|s| s.start_bar);
@@ -614,25 +713,32 @@ pub fn reorder_sections(song: &mut Song, order: &[usize]) {
     let covered = |n: &Note| sorted.iter().any(|s| n.start >= song.tick_of_bar(s.start_bar) && n.start < song.tick_of_bar(s.end_bar + 1));
     let mut loose: Vec<Vec<Note>> = song.tracks.iter().map(|t| t.notes.iter().filter(|n| !covered(n)).cloned().collect()).collect();
     let loose_end = loose.iter().flatten().map(|n| n.end()).max().unwrap_or(0);
-    let mut cursor = loose_end.div_ceil(tpb) * tpb;
+    // the loose bars keep their signatures, each block brings its own
+    let loose_bars = if loose_end == 0 { 0 } else { song.bar_at(loose_end - 1) };
+    let mut sigs: Vec<TimeSig> = (1..=loose_bars).map(|b| song.sig_at_bar(b)).collect();
+    let mut cursor = song.tick_of_bar(loose_bars + 1);
     let mut new_sections = Vec::new();
     for (sec, notes) in blocks {
-        let n_bars = sec.end_bar - sec.start_bar + 1;
-        let lo = song.tick_of_bar(sec.start_bar);
+        let (lo, hi) = song.bars_ticks(sec.start_bar, sec.end_bar);
         for (ti, ns) in notes.into_iter().enumerate() {
             for mut n in ns {
                 n.start = n.start - lo + cursor;
                 loose[ti].push(n);
             }
         }
-        let start_bar = (cursor / tpb) as u32 + 1;
-        new_sections.push(Section { start_bar, end_bar: start_bar + n_bars - 1, ..sec });
-        cursor += n_bars as Tick * tpb;
+        let start_bar = sigs.len() as u32 + 1;
+        sigs.extend((sec.start_bar..=sec.end_bar).map(|b| song.sig_at_bar(b)));
+        new_sections.push(Section { start_bar, end_bar: sigs.len() as u32, ..sec });
+        cursor += hi - lo;
     }
     for (t, ns) in song.tracks.iter_mut().zip(loose) {
         t.notes = ns;
     }
     song.sections = new_sections;
+    if song.has_time_changes() {
+        let n = sigs.len() as u32;
+        song.splice_bars(1, n, &sigs);
+    }
     song.sort_all();
 }
 

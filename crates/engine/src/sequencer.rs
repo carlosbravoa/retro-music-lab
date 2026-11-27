@@ -26,7 +26,7 @@
 
 use crate::playable::{Arp, EventKind, Playable, RouteKind};
 use chips::Rack;
-use score::{Tick, PPQ};
+use score::{Accent, Tick, PPQ};
 use sf2::GmSynth;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
@@ -273,6 +273,9 @@ pub struct Sequencer {
     countin_total: f64,
     /// Beat index the last click was produced for (absolute beat number, or count-in beat).
     last_click_beat: i64,
+    /// Every click the metronome gave (tick, or -1000 - n in a count-in), for tests.
+    #[cfg(test)]
+    click_log: Vec<(i64, Accent)>,
     click: Click,
     loop_wraps: u32,
     free_run: bool,
@@ -311,11 +314,18 @@ struct Click {
 }
 
 impl Click {
-    fn trigger(&mut self, sample_rate: f64, accent: bool) {
+    fn trigger(&mut self, sample_rate: f64, accent: Accent) {
         self.remaining = (sample_rate * 0.03) as u32;
         self.phase = 0.0;
-        self.step = (if accent { 1760.0 } else { 1175.0 }) / sample_rate as f32 * std::f32::consts::TAU;
-        self.amp = if accent { 0.5 } else { 0.35 };
+        // a bar's first beat high and loud, a group's first (the fourth
+        // eighth of 6/8) between, the other beats low
+        let (hz, amp) = match accent {
+            Accent::Bar => (1760.0, 0.5),
+            Accent::Group => (1397.0, 0.42),
+            Accent::Beat => (1175.0, 0.35),
+        };
+        self.step = hz / sample_rate as f32 * std::f32::consts::TAU;
+        self.amp = amp;
     }
     fn render_add(&mut self, out: &mut [f32]) {
         if self.remaining == 0 {
@@ -337,7 +347,7 @@ impl Click {
 
 impl Sequencer {
     fn new(sample_rate: u32) -> Self {
-        Sequencer { playable: None, playing: false, pos: 0.0, next_event: 0, looping: None, mutes: Vec::with_capacity(MAX_TRACKS), active: Vec::with_capacity(256), chan_prog: [255; 16], glides: [Glide::default(); 16], sample_rate: sample_rate as f64, metronome: false, countin: 0.0, countin_total: 0.0, last_click_beat: i64::MIN, click: Click::default(), loop_wraps: 0, free_run: false }
+        Sequencer { playable: None, playing: false, pos: 0.0, next_event: 0, looping: None, mutes: Vec::with_capacity(MAX_TRACKS), active: Vec::with_capacity(256), chan_prog: [255; 16], glides: [Glide::default(); 16], sample_rate: sample_rate as f64, metronome: false, countin: 0.0, countin_total: 0.0, last_click_beat: i64::MIN, #[cfg(test)] click_log: Vec::new(), click: Click::default(), loop_wraps: 0, free_run: false }
     }
 
     /// Swap in a song. Returns what must be freed elsewhere: the previous
@@ -538,9 +548,11 @@ impl Sequencer {
         }
     }
 
-    fn maybe_click(&mut self, beat: i64, accent: bool) {
+    fn maybe_click(&mut self, beat: i64, accent: Accent) {
         if self.metronome && beat != self.last_click_beat {
             self.last_click_beat = beat;
+            #[cfg(test)]
+            self.click_log.push((beat, accent));
             self.click.trigger(self.sample_rate, accent);
         }
     }
@@ -599,12 +611,14 @@ impl Sequencer {
             let bpm = p.song.bpm_at(self.pos as Tick);
             let tpf = bpm / 60.0 * PPQ as f64 / self.sample_rate;
             let total_ticks = self.countin_total;
+            // one bar of the signature at the record point, in its own clicks
+            let sig = p.song.sig_at(self.pos as Tick);
+            let unit = sig.click_ticks() as f64;
             while done < total && self.countin > 0.0 {
                 let elapsed = total_ticks - self.countin;
-                let beat = (elapsed / PPQ as f64).floor() as i64;
-                let beats_per_bar = p.song.time_sig.quarters_per_bar().round() as i64;
-                self.maybe_click(-1000 + beat, beat % beats_per_bar.max(1) == 0);
-                let to_next_beat = ((beat + 1) as f64 * PPQ as f64 - elapsed).max(1e-6);
+                let beat = (elapsed / unit).floor() as i64;
+                self.maybe_click(-1000 - beat, sig.click_accent(beat.rem_euclid(sig.num.max(1) as i64) as u32));
+                let to_next_beat = ((beat + 1) as f64 * unit - elapsed).max(1e-6);
                 let frames = ((to_next_beat.min(self.countin)) / tpf).ceil().max(1.0) as usize;
                 let frames = frames.min(total - done);
                 synths.render_add(&mut out[done * 2..(done + frames) * 2]);
@@ -666,15 +680,15 @@ impl Sequencer {
                     hit_loop = false;
                 }
             }
-            // metronome: split at the next beat so clicks land on the beat
-            let beat_now = (self.pos / PPQ as f64).floor() as i64;
-            let next_beat_tick = (beat_now + 1) as f64 * PPQ as f64;
+            // metronome: split at the next click so clicks land on the
+            // beat; each bar clicks its own signature's beats
             if self.metronome {
-                let bpb = p.song.time_sig.quarters_per_bar().round() as i64;
-                let on_beat = (self.pos - beat_now as f64 * PPQ as f64) < 1.0;
-                if on_beat {
-                    self.maybe_click(beat_now, beat_now % bpb.max(1) == 0);
+                let (click, accent) = p.song.click_at_or_after(self.pos.floor());
+                if click as f64 <= self.pos && self.pos - (click as f64) < 1.0 {
+                    self.maybe_click(click as i64, accent);
                 }
+                let (next, _) = p.song.click_at_or_after(self.pos.floor() + 1.0);
+                let next_beat_tick = next as f64;
                 if next_beat_tick < boundary && next_beat_tick > self.pos {
                     boundary = next_beat_tick;
                     hit_loop = false;
@@ -702,7 +716,7 @@ impl Sequencer {
                 }
             }
             if self.looping.is_none() && !self.free_run && self.next_event >= p.events.len() && self.active.is_empty() {
-                let tail = p.end_tick as f64 + p.song.ticks_per_bar() as f64;
+                let tail = p.end_tick as f64 + p.song.sig_at(p.end_tick).bar_ticks() as f64;
                 if self.pos > tail {
                     self.playing = false;
                     synths.render_add(&mut out[done * 2..]);
@@ -1626,6 +1640,50 @@ mod tests {
         // looped: C again
         assert_eq!(l[4], (0, 60, true));
         assert!(h.status.position() < 2 * PPQ as Tick);
+    }
+
+    /// The clicks of a song of 4/4, 3/4 and 6/8 bars played with the
+    /// metronome on (an empty track to the end of bar 4).
+    fn clicks_of(changes: Vec<TimeChange>, countin: Option<Tick>) -> Vec<(i64, Accent)> {
+        let mut song = Song { time_changes: changes, ..Default::default() };
+        let mut t = Track::new("a", 0, 0);
+        let end = song.tick_of_bar(5);
+        t.notes.push(Note::new(end - 10, 5, 60, 1));
+        song.tracks.push(t);
+        let mut p = Playable::new(Arc::new(song));
+        for r in &mut p.routes { r.kind = RouteKind::Chip(0); }
+        let (mut eng, mut h) = create(48000, 256, None);
+        eng.synths.chips.push(Box::new(Rec(Default::default())));
+        h.send(Command::SetSong(Arc::new(p)));
+        h.send(Command::SetMetronome(true));
+        h.send(match countin { Some(t) => Command::PlayCountIn(t), None => Command::Play });
+        let mut buf = vec![0f32; 512];
+        for _ in 0..(48000 * 12 / 256) { eng.render(&mut buf); }
+        eng.seq.click_log.clone()
+    }
+
+    #[test]
+    fn the_click_accents_each_bars_first_beat_in_its_own_signature() {
+        let q = PPQ as i64;
+        let three = TimeSig { num: 3, den: 4 };
+        let six = TimeSig { num: 6, den: 8 };
+        // bar 1 4/4, bar 2 3/4, bars 3-4 6/8
+        let log = clicks_of(vec![TimeChange::new(2, three), TimeChange::new(3, six)], None);
+        let at = |t: i64| log.iter().find(|c| c.0 == t).map(|c| c.1);
+        assert_eq!((0..4).map(|k| at(k * q)).collect::<Vec<_>>(), vec![Some(Accent::Bar), Some(Accent::Beat), Some(Accent::Beat), Some(Accent::Beat)]);
+        assert_eq!((4..7).map(|k| at(k * q)).collect::<Vec<_>>(), vec![Some(Accent::Bar), Some(Accent::Beat), Some(Accent::Beat)]);
+        // 6/8: six eighths from 7 q, the fourth lighter-accented
+        let eighths: Vec<Option<Accent>> = (0..6).map(|k| at(7 * q + k * q / 2)).collect();
+        use Accent::*;
+        assert_eq!(eighths, vec![Some(Bar), Some(Beat), Some(Beat), Some(Group), Some(Beat), Some(Beat)]);
+        assert_eq!(at(10 * q), Some(Bar), "the second 6/8 bar");
+        assert_eq!(log.iter().filter(|c| c.0 >= 0 && c.0 < 13 * q).count(), 4 + 3 + 12);
+        // a count-in of one 6/8 bar from bar 3
+        let song = Song { time_changes: vec![TimeChange::new(2, six)], ..Default::default() };
+        assert_eq!(song.bar_ticks(2), 3 * PPQ as Tick);
+        let log = clicks_of(vec![TimeChange::new(1, six)], Some(3 * PPQ as Tick));
+        let count: Vec<Accent> = log.iter().filter(|c| c.0 <= -1000).map(|c| c.1).collect();
+        assert_eq!(count, vec![Bar, Beat, Beat, Group, Beat, Beat]);
     }
 
     #[test]

@@ -183,17 +183,26 @@ pub fn check(song: &Song) -> Report {
     let mut r = Report::default();
     let bars = song.length_bars();
     let notes: usize = song.tracks.iter().map(|t| t.notes.len()).sum();
+    // the signature, and its changes when it has them ("1/4, 4/4 at bar 2")
+    let mut sigs = format!("{}/{}", song.time_sig.num, song.time_sig.den);
+    for c in &song.time_changes {
+        sigs.push_str(&format!(", {} at bar {}", c.sig, c.bar));
+    }
     r.summary = format!(
-        "{}: {} track(s), {} note(s), {} bar(s), {:.0} bpm, {}/{}, key {}",
+        "{}: {} track(s), {} note(s), {} bar(s), {:.0} bpm, {}, key {}",
         if song.title.is_empty() { "untitled" } else { &song.title },
         song.tracks.len(),
         notes,
         bars,
         song.initial_bpm(),
-        song.time_sig.num,
-        song.time_sig.den,
+        sigs,
         song.key.as_deref().unwrap_or("(none)")
     );
+    for c in &song.time_changes {
+        for (k, v) in &c.attrs {
+            r.push(Level::Warning, format!("TIME at bar {}: {k}={v} is not a TIME attribute; kept in the file but ignored", c.bar));
+        }
+    }
 
     if song.tracks.is_empty() {
         r.push(Level::Error, "no ## TRACK blocks");
@@ -698,8 +707,7 @@ pub fn check(song: &Song) -> Report {
                 }
             }
             // notes in bars no section covers
-            let tpb = song.ticks_per_bar().max(1);
-            let mut loose: Vec<u32> = song.tracks.iter().flat_map(|t| t.notes.iter().map(|n| (n.start / tpb) as u32 + 1)).filter(|b| song.section_at_bar(*b).is_none()).collect();
+            let mut loose: Vec<u32> = song.tracks.iter().flat_map(|t| t.notes.iter().map(|n| song.bar_at(n.start))).filter(|b| song.section_at_bar(*b).is_none()).collect();
             loose.sort_unstable();
             loose.dedup();
             if let (Some(a), Some(b)) = (loose.first(), loose.last()) {
@@ -707,7 +715,10 @@ pub fn check(song: &Song) -> Report {
             }
             let map = crate::arrange::RepeatMap::new(song);
             let played = crate::arrange::played_song(song);
-            r.push(Level::Info, format!("play order: {} entries, {} bar(s) as it plays ({:.1} s)", song.play.len(), map.played_end().unwrap_or(0) / tpb, played.duration_seconds()));
+            r.push(Level::Info, format!("play order: {} entries, {} bar(s) as it plays ({:.1} s)", song.play.len(), match map.played_end().unwrap_or(0) {
+                0 => 0,
+                end => played.bar_at(end - 1),
+            }, played.duration_seconds()));
         }
     }
 

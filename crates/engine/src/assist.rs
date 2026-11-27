@@ -3,13 +3,14 @@
 //! Pure functions on the song model; the UI and the MCP tools call them.
 
 use crate::theory::{Key, Mode};
-use score::{Note, Song, Tick, Track, PPQ};
+use score::{Note, Song, Tick, TimeSig, Track, PPQ};
 
 // ---------------------------------------------------------------- drums
 
 pub const DRUM_STYLES: [&str; 7] = ["rock", "funk", "breakbeat", "halftime", "four", "march", "shuffle"];
 
-/// 16 steps per bar; `x` accent, `o` soft, `.` rest.
+/// Steps of a sixteenth; `x` accent, `o` soft, `.` rest. 16 steps for
+/// 4/4, 12 for the 3/4 and 6/8 patterns.
 struct Pat {
     kick: &'static str,
     snare: &'static str,
@@ -32,12 +33,83 @@ fn pattern(style: &str) -> Option<Pat> {
     })
 }
 
+/// The 3/4 pattern of a style: a waltz feel, kick on one, snare on two and three.
+fn pattern_3_4(style: &str) -> Option<Pat> {
+    let swing = pattern(style)?.swing;
+    Some(match style {
+        "rock" => Pat { kick: "x.......o...", snare: "....x...x...", hat: "x.o.x.o.x.o.", ohat: "............", swing },
+        "funk" => Pat { kick: "x..x......x.", snare: "....x..o..o.", hat: "xoxoxoxoxoxo", ohat: "......x.....", swing },
+        "breakbeat" => Pat { kick: "x.....x..x..", snare: "....x.....x.", hat: "x.x.x.x.x.x.", ohat: "..........x.", swing },
+        "halftime" => Pat { kick: "x.......o...", snare: "........x...", hat: "x.o.x.o.x.o.", ohat: "..........x.", swing },
+        "four" => Pat { kick: "x...x...x...", snare: "....x...x...", hat: "..x...x...x.", ohat: "............", swing },
+        "march" => Pat { kick: "x.......x...", snare: "x.o.x.o.xoxo", hat: "............", ohat: "............", swing },
+        "shuffle" => Pat { kick: "x.....x.....", snare: "....x...x...", hat: "x.ox.ox.ox.o", ohat: "............", swing },
+        _ => return None,
+    })
+}
+
+/// The 6/8 pattern of a style: two dotted-quarter beats, the backbeat on
+/// the fourth eighth, hats on the eighths.
+fn pattern_6_8(style: &str) -> Option<Pat> {
+    let swing = pattern(style)?.swing;
+    Some(match style {
+        "rock" => Pat { kick: "x.........x.", snare: "......x.....", hat: "x.o.o.x.o.o.", ohat: "............", swing },
+        "funk" => Pat { kick: "x...x.....x.", snare: "......x...o.", hat: "xoxoxoxoxoxo", ohat: "....x.......", swing },
+        "breakbeat" => Pat { kick: "x...x....x..", snare: "......x...x.", hat: "x.x.x.x.x.x.", ohat: "..........x.", swing },
+        "halftime" => Pat { kick: "x.......o...", snare: "......x.....", hat: "x.o.o.x.o.o.", ohat: "..........x.", swing },
+        "four" => Pat { kick: "x.....x.....", snare: "......x.....", hat: "..x.x...x.x.", ohat: "............", swing },
+        "march" => Pat { kick: "x.....x.....", snare: "x.o.o.x.o.xo", hat: "............", ohat: "............", swing },
+        "shuffle" => Pat { kick: "x.....x...x.", snare: "......x.....", hat: "x.ox.ox.ox.o", ohat: "............", swing },
+        _ => return None,
+    })
+}
+
+/// The pattern of a style for a bar of `sig`: its own in 4/4, 3/4 and
+/// 6/8 (true), else the 4/4 pattern cut or run on to the bar (false).
+fn pattern_for(style: &str, sig: TimeSig) -> Option<(Pat, bool)> {
+    match (sig.num, sig.den) {
+        (3, 4) => pattern_3_4(style).map(|p| (p, true)),
+        (6, 8) => pattern_6_8(style).map(|p| (p, true)),
+        (4, 4) => pattern(style).map(|p| (p, true)),
+        _ => pattern(style).map(|p| (p, false)),
+    }
+}
+
+/// Sixteenth steps in bar `bar`.
+fn steps_in(song: &Song, bar: u32) -> usize {
+    (song.bar_ticks(bar) / (PPQ as Tick / 4)).max(1) as usize
+}
+
+/// What the drum generators did with the signatures of `bars`, for the
+/// status line: None when every bar is 4/4, 3/4 or 6/8 (each has its own
+/// patterns), else which signatures took the 4/4 pattern cut or run on.
+pub fn drum_fit_note(song: &Song, bars: (u32, u32)) -> Option<String> {
+    let mut odd: Vec<TimeSig> = Vec::new();
+    for bar in bars.0.max(1)..=bars.1.max(bars.0) {
+        let sig = song.sig_at_bar(bar);
+        if !matches!((sig.num, sig.den), (4, 4) | (3, 4) | (6, 8)) && !odd.contains(&sig) {
+            odd.push(sig);
+        }
+    }
+    if odd.is_empty() {
+        return None;
+    }
+    let names: Vec<String> = odd.iter().map(|s| format!("{s} ({})", if s.bar_ticks() < 4 * PPQ as Tick { "cut" } else { "run on" })).collect();
+    Some(format!("the 4/4 pattern was fitted to the {} bars", names.join(", ")))
+}
+
+/// Lay `steps` from the bar's start, one sixteenth each, cycled to fill the
+/// bar and cut at its end.
 #[allow(clippy::too_many_arguments)]
 fn lay(notes: &mut Vec<Note>, song: &Song, bar: u32, steps: &str, key: u8, accent: u8, soft: u8, swing: f32) {
     let base = song.tick_of_bar(bar);
     let step = PPQ as Tick / 4;
-    for (i, c) in steps.chars().enumerate() {
-        let vel = match c {
+    let pat: Vec<char> = steps.chars().collect();
+    if pat.is_empty() {
+        return;
+    }
+    for i in 0..steps_in(song, bar) {
+        let vel = match pat[i % pat.len()] {
             'x' => accent,
             'o' => soft,
             _ => continue,
@@ -50,11 +122,13 @@ fn lay(notes: &mut Vec<Note>, song: &Song, bar: u32, steps: &str, key: u8, accen
     }
 }
 
-/// GM-keyed drum pattern (36 kick, 38 snare, 42/46 hats) for the bar range.
+/// GM-keyed drum pattern (36 kick, 38 snare, 42/46 hats) for the bar range,
+/// each bar in its own signature (see [`drum_fit_note`]).
 pub fn drum_pattern(song: &Song, style: &str, bars: (u32, u32)) -> Option<Vec<Note>> {
-    let p = pattern(style)?;
+    pattern(style)?;
     let mut notes = Vec::new();
     for bar in bars.0.max(1)..=bars.1.max(bars.0) {
+        let (p, _) = pattern_for(style, song.sig_at_bar(bar))?;
         lay(&mut notes, song, bar, p.kick, 36, 118, 95, p.swing);
         lay(&mut notes, song, bar, p.snare, 38, 112, 80, p.swing);
         lay(&mut notes, song, bar, p.hat, 42, 85, 55, p.swing);
@@ -64,30 +138,37 @@ pub fn drum_pattern(song: &Song, style: &str, bars: (u32, u32)) -> Option<Vec<No
     Some(notes)
 }
 
-/// A one-bar fill in `bar`: variant 0 = snare build, 1 = tom descent, 2 = syncopated kick/snare + crash.
+/// A one-bar fill in `bar`: variant 0 = snare build, 1 = tom descent, 2 =
+/// syncopated kick/snare + crash. The groove takes the first half of the
+/// bar and the fill the second, in any signature.
 pub fn drum_fill(song: &Song, style: &str, bar: u32, variant: u8) -> Vec<Note> {
-    let p = pattern(style).unwrap_or_else(|| pattern("rock").unwrap());
+    let sig = song.sig_at_bar(bar);
+    let p = pattern_for(style, sig).or_else(|| pattern_for("rock", sig)).map(|(p, _)| p).unwrap_or_else(|| pattern("rock").unwrap());
+    let n = steps_in(song, bar);
+    let half = n / 2;
+    let base = song.tick_of_bar(bar);
+    let step = PPQ as Tick / 4;
     let mut notes = Vec::new();
+    // `steps` cycled over the first half of the bar
+    let first_half = |steps: &str| -> String { steps.chars().cycle().take(half).chain(std::iter::repeat_n('.', n - half)).collect() };
+    let snare_at_two: String = (0..n).map(|i| if i == 4 && i < half { 'x' } else { '.' }).collect();
     match variant % 3 {
         0 => {
             // first half groove, second half snare roll with rising velocity
-            lay(&mut notes, song, bar, &p.kick[..8].to_string().clone().add_rest(8), 36, 118, 95, 0.0);
-            lay(&mut notes, song, bar, &p.hat[..8].to_string().add_rest(8), 42, 85, 55, 0.0);
-            lay(&mut notes, song, bar, "....x...........", 38, 112, 80, 0.0);
-            let base = song.tick_of_bar(bar);
-            let step = PPQ as Tick / 4;
-            for i in 8..16u32 {
-                let vel = 70 + ((i - 8) * 7) as u8;
+            lay(&mut notes, song, bar, &first_half(p.kick), 36, 118, 95, 0.0);
+            lay(&mut notes, song, bar, &first_half(p.hat), 42, 85, 55, 0.0);
+            lay(&mut notes, song, bar, &snare_at_two, 38, 112, 80, 0.0);
+            for i in half..n {
+                let vel = 70 + ((i - half) * 7).min(57) as u8;
                 notes.push(Note::new(base + i as Tick * step, step / 2, 38, vel.min(127)));
             }
         }
         1 => {
-            lay(&mut notes, song, bar, "x.......x.......", 36, 118, 95, 0.0);
-            lay(&mut notes, song, bar, "....x...........", 38, 112, 80, 0.0);
+            let kicks: String = (0..n).map(|i| if i == 0 || i == half { 'x' } else { '.' }).collect();
+            lay(&mut notes, song, bar, &kicks, 36, 118, 95, 0.0);
+            lay(&mut notes, song, bar, &snare_at_two, 38, 112, 80, 0.0);
             let toms = [50u8, 48, 47, 45, 43, 41];
-            let base = song.tick_of_bar(bar);
-            let step = PPQ as Tick / 4;
-            for (k, i) in (8..16u32).step_by(1).enumerate() {
+            for (k, i) in (half..n).enumerate() {
                 let tom = toms[(k / 2).min(toms.len() - 1)];
                 let key = if i % 2 == 0 { tom } else { 38 };
                 notes.push(Note::new(base + i as Tick * step, step / 2, key, if i % 2 == 0 { 110 } else { 85 }));
@@ -97,23 +178,12 @@ pub fn drum_fill(song: &Song, style: &str, bar: u32, variant: u8) -> Vec<Note> {
             lay(&mut notes, song, bar, "x..x..x...x.x...", 36, 118, 100, 0.0);
             lay(&mut notes, song, bar, "....x....x....xx", 38, 112, 90, 0.0);
             lay(&mut notes, song, bar, "x.x.x.x.x.x.x...", 42, 80, 55, 0.0);
-            lay(&mut notes, song, bar, "..............x.", 49, 110, 90, 0.0);
+            let crash: String = (0..n).map(|i| if i + 2 == n { 'x' } else { '.' }).collect();
+            lay(&mut notes, song, bar, &crash, 49, 110, 90, 0.0);
         }
     }
     notes.sort_by_key(|n| (n.start, n.pitch));
     notes
-}
-
-trait AddRest {
-    fn add_rest(self, n: usize) -> String;
-}
-impl AddRest for String {
-    fn add_rest(mut self, n: usize) -> String {
-        for _ in 0..n {
-            self.push('.');
-        }
-        self
-    }
 }
 
 // ---------------------------------------------------------------- chords
@@ -238,12 +308,12 @@ pub fn parse_progression(text: &str, key: Option<&Key>, song: &Song, bars: (u32,
     if segments.is_empty() {
         return Err("empty progression".into());
     }
-    let tpb = song.ticks_per_bar();
     let mut out = Vec::new();
     for (i, bar) in (bars.0.max(1)..=bars.1.max(bars.0)).enumerate() {
         let seg = &segments[i % segments.len()];
         let base = song.tick_of_bar(bar);
-        let len = tpb / seg.len() as Tick;
+        // the bar's own length: the bass and comp styles fill each chord
+        let len = song.bar_ticks(bar) / seg.len() as Tick;
         for (k, c) in seg.iter().enumerate() {
             out.push(PlacedChord { start: base + k as Tick * len, end: base + (k as Tick + 1) * len, chord: c.clone() });
         }
@@ -434,7 +504,9 @@ pub fn detect_key(song: &Song) -> Option<(Key, f32)> {
     }
     // Relative keys share every pitch class; songs start on their tonic, so the
     // first bar (and its lowest notes) breaks the tie.
-    let first = pitch_class_weights(song, Some((0, song.ticks_per_bar())));
+    // (with a pickup, the upbeat and the first full bar)
+    let first_end = if song.bar_ticks(1) < song.bar_ticks(2) { song.tick_of_bar(3) } else { song.bar_ticks(1) };
+    let first = pitch_class_weights(song, Some((0, first_end)));
     let total: f32 = w.iter().sum();
     let ftotal: f32 = first.iter().sum::<f32>().max(1e-6);
     for i in 0..12 {
@@ -588,7 +660,7 @@ mod tests {
         assert!(!roman[1].chord.minor);
         let split = parse_progression("Am | F G", Some(&key), &song, (1, 2)).unwrap();
         assert_eq!(split.len(), 3);
-        assert_eq!(split[2].start, song.tick_of_bar(2) + song.ticks_per_bar() / 2);
+        assert_eq!(split[2].start, song.tick_of_bar(2) + song.bar_ticks(2) / 2);
         assert!(parse_progression("Xm", None, &song, (1, 1)).is_err());
         let acc = accompany(&prog, "eighths", "arp16");
         assert_eq!(acc.bass.len(), 8 * 8);

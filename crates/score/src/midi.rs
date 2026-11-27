@@ -28,7 +28,8 @@ pub fn import_midi(bytes: &[u8]) -> Result<Song, MidiError> {
 
     let mut song = Song::default();
     song.tempos.clear();
-    let mut time_sig: Option<TimeSig> = None;
+    // every time signature event, by tick: they become the bar map
+    let mut time_sigs: Vec<(Tick, TimeSig)> = Vec::new();
     let mut key: Option<String> = None;
     let mut tracks: Vec<Track> = Vec::new();
 
@@ -56,9 +57,8 @@ pub fn import_midi(bytes: &[u8]) -> Result<Song, MidiError> {
                     song.tempos.push(TempoChange { tick, bpm });
                 }
                 TrackEventKind::Meta(MetaMessage::TimeSignature(n, d, _, _)) => {
-                    if time_sig.is_none() {
-                        time_sig = Some(TimeSig { num: n.max(1), den: 1u8 << d.min(6) });
-                    }
+                    time_sigs.retain(|(t, _)| *t != tick);
+                    time_sigs.push((tick, TimeSig { num: n.max(1), den: 1u8 << d.min(6) }));
                 }
                 TrackEventKind::Meta(MetaMessage::KeySignature(sharps, minor)) => {
                     if key.is_none() {
@@ -154,7 +154,11 @@ pub fn import_midi(bytes: &[u8]) -> Result<Song, MidiError> {
         let bpm = song.tempos.first().map(|t| t.bpm).unwrap_or(120.0);
         song.tempos.insert(0, TempoChange { tick: 0, bpm });
     }
-    song.time_sig = time_sig.unwrap_or_default();
+    time_sigs.sort_by_key(|(t, _)| *t);
+    let first = time_sigs.first().map(|(_, s)| *s).unwrap_or_default();
+    // the first event is bar 1's wherever it is (as before); later ones change it
+    let later: Vec<(Tick, TimeSig)> = time_sigs.iter().skip(1).copied().collect();
+    song.set_time_map_from_ticks(first, &later);
     song.key = key;
     song.tracks = tracks;
     Ok(song)
@@ -398,6 +402,11 @@ pub fn export_midi_with(song: &Song, plan: &ExportPlan) -> Result<Vec<u8>, MidiE
     }
     let den_pow = (song.time_sig.den as f32).log2().round() as u8;
     meta.push((0, TrackEventKind::Meta(MetaMessage::TimeSignature(song.time_sig.num, den_pow, 24, 8))));
+    // and at every change (the played song's: every pass of a repeat)
+    for c in &song.time_changes {
+        let den_pow = (c.sig.den as f32).log2().round() as u8;
+        meta.push((song.tick_of_bar(c.bar), TrackEventKind::Meta(MetaMessage::TimeSignature(c.sig.num, den_pow, 24, 8))));
+    }
     let song_sig = song.key.as_deref().and_then(crate::notes::KeySpelling::signature);
     if let Some((sharps, minor)) = song_sig {
         meta.push((0, TrackEventKind::Meta(MetaMessage::KeySignature(sharps, minor))));
@@ -726,5 +735,37 @@ mod tests {
         let back = import_midi(&export_midi(&s).unwrap()).unwrap();
         let got: Vec<(Tick, u8)> = back.tracks[0].notes.iter().map(|n| (n.start, n.vel)).collect();
         assert_eq!(got, vec![(0, 100), (480, 50), (4 * PPQ as Tick, 100)], "the last note's echo is past the song end");
+    }
+
+    /// Wave S: a file in 4/4, 3/4 and 4/4 imports with the same bar lines,
+    /// and exports a time signature event at each change.
+    #[test]
+    fn time_signature_changes_round_trip_with_their_bar_lines() {
+        let mut s = Song { time_changes: vec![TimeChange::new(3, TimeSig { num: 3, den: 4 }), TimeChange::new(5, TimeSig::default())], ..Default::default() };
+        let mut t = Track::new("a", 0, 0);
+        for bar in 1..=6 {
+            t.notes.push(Note::new(s.tick_of_bar(bar), 240, 60 + bar as u8, 100));
+        }
+        s.tracks.push(t);
+        let bytes = export_midi(&s).unwrap();
+        let smf = Smf::parse(&bytes).unwrap();
+        let mut at = 0u32;
+        let sigs: Vec<(u32, u8, u8)> = smf.tracks[0].iter().filter_map(|e| {
+            at += e.delta.as_int();
+            match e.kind {
+                TrackEventKind::Meta(MetaMessage::TimeSignature(n, d, _, _)) => Some((at, n, d)),
+                _ => None,
+            }
+        }).collect();
+        let q = PPQ;
+        assert_eq!(sigs, vec![(0, 4, 2), (8 * q, 3, 2), (14 * q, 4, 2)]);
+        let back = import_midi(&bytes).unwrap();
+        assert_eq!(back.time_sig, s.time_sig);
+        assert_eq!(back.time_changes, s.time_changes);
+        let bars: Vec<(u32, f64)> = back.tracks[0].notes.iter().map(|n| back.bar_beat(n.start)).collect();
+        assert_eq!(bars, (1..=6).map(|b| (b, 1.0)).collect::<Vec<_>>());
+        // a file with one signature imports as before: no TIME lines
+        let plain = import_midi(&export_midi(&Song { tracks: s.tracks.clone(), ..Default::default() }).unwrap()).unwrap();
+        assert!(plain.time_changes.is_empty());
     }
 }
