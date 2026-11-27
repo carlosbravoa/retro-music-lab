@@ -72,7 +72,7 @@ with line numbers for `.score` parse errors.
 
 | Tool | Parameters | Returns |
 |---|---|---|
-| `song_info` | none | JSON summary: title, key, tempo, time signature, length (`length_bars`, `duration_seconds` as written; `played_seconds` and `played_bars` too when a section has `repeat=` > 1 or the song has a play order, the length as it plays), `play` (the play order's entries as written: `["Intro", "Chorus+2 x2"]`, when it has one), tracks (each with its `range`, spelled for the key: `["D4", "Eb5"]` in G minor, and its mix: `vol`, `pan`, `reverb`, `chorus` in percent), `master` (percent), `reverb_type` (`room`, `hall`, `plate`), `reverb_time` (seconds), instruments, sections (each with its `transpose` and its own `key` when it has them) |
+| `song_info` | none | JSON summary: title, key, tempo, time signature, length (`length_bars`, `duration_seconds` as written; `played_seconds` and `played_bars` too when a section has `repeat=` > 1 or the song has a play order, the length as it plays), `play` (the play order's entries as written: `["Intro", "Chorus+2 x2"]`, when it has one), tracks (each with its `range`, spelled for the key: `["D4", "Eb5"]` in G minor, and its mix: `vol`, `pan`, `reverb`, `chorus` in percent), `master` (percent), `reverb_type` (`room`, `hall`, `plate`), `reverb_time` (seconds), instruments, sections (each with its `transpose` and its own `key` when it has them); `time_signature` is bar 1's, and a song with `## TIME` lines also has `time_changes` (`[{"bar": 9, "time_signature": "6/8"}]`) and, when bar 1 is an upbeat, `pickup_beats`. Positions in every tool are `bar:beat` of written bars, each bar in its own signature |
 | `song_get` | `track?: int`, `bars?: [first, last]` | `.score` text of the song, one track, or a bar range |
 | `song_replace` | `text: string` (full `.score`) | validation diagnostics / ok |
 | `song_check` | `text?: string` (full `.score`; omit to check the open song), `all?: bool` | plain-text report: parse errors with line numbers, unknown params, out-of-key notes (one line per track and section, each judged in its section's key; the first four named, every one with `all: true`), chip voice budget, overlaps, sample files that are missing (relative paths start at the open song's folder); ends `OK` / `OK with N warning(s)` / `FAIL` |
@@ -101,7 +101,7 @@ with line numbers for `.score` parse errors.
 | `ui_selection` | none | JSON: selected track, selected notes, visible bars, playhead |
 | `undo` | none | ok / error when nothing to undo |
 | `redo` | none | ok / error when nothing to redo |
-| `assist_drums` | `style`, `bars: [first, last]` | writes a kick/snare/hat pattern into the drum track (created if missing) |
+| `assist_drums` | `style`, `bars: [first, last]` | writes a kick/snare/hat pattern into the drum track (created if missing); 3/4 and 6/8 bars get the style's own pattern, other signatures the 4/4 one cut or run on (then the result has a `note` saying so) |
 | `assist_fill` | `bar`, `style?`, `variant?: 0..2` | one-bar drum fill |
 | `assist_accompany` | `progression`, `bars`, `bass_style?`, `comp_style?` | Bass + Comp tracks from chord names or roman numerals |
 | `assist_timing` | `track`, `bars?`, `strength?`, `swing?`, `humanize_ticks?`, `humanize_vel?`, `strict?` | quantize / humanize / strict chiptune |
@@ -110,8 +110,8 @@ with line numbers for `.score` parse errors.
 | `arrange_vary` | `track`, `bars`, `variation` (`diatonic:+2`, `octave:-1`, `transpose:3`, `invert`, `thin`, `retrograde`, `accent`) | one-click variation |
 | `arrange_counter_line` | `track`, `bars` | counter-line into a new track |
 | `arrange_duplicate_bars` | `bars`, `to_bar` | copies bars of every track, later material moves right |
-| `arrange_insert_bars` | `at_bar`, `count` | inserts empty bars |
-| `arrange_delete_bars` | `bars` | deletes bars, closing the gap |
+| `arrange_insert_bars` | `at_bar`, `count` | inserts empty bars (in the signature of the bar before them) |
+| `arrange_delete_bars` | `bars` | deletes bars, closing the gap (the bars after keep their signatures) |
 
 Every tool maps 1:1 onto a `mcp::Request` variant (`crates/mcp/src/lib.rs`);
 parameter names and shapes mirror the variant fields.

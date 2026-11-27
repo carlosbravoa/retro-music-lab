@@ -15,7 +15,6 @@ and delete items as they land. (NES DPCM landed in wave B.)
 
 ## Song building
 
-- **Time-signature changes.** Bar math is song-level today.
 - **Linked clips** beyond repeat markers.
 - **Lanes show only the first repeat pass** (velocity, volume, echo
   outlines); the ghost passes show only the notes.

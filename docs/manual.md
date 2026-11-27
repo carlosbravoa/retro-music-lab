@@ -12,7 +12,7 @@ Contents: [Getting started](#getting-started) ·
 [Writing drums and notes](#writing-drums-and-notes) · [Recording](#recording) ·
 [Sounds](#sounds) · [Samples](#samples) · [Assist](#assist) ·
 [Arranging](#arranging) · [Building a song](#building-a-song) ·
-[The mixer](#the-mixer) · [Saving and exporting](#saving-and-exporting) · [Sound output and MIDI out](#sound-output-and-midi-out) · [Setup tab](#the-setup-tab) ·
+[Time signatures](#time-signatures) · [The mixer](#the-mixer) · [Saving and exporting](#saving-and-exporting) · [Sound output and MIDI out](#sound-output-and-midi-out) · [Setup tab](#the-setup-tab) ·
 [Settings and display](#settings-and-display) ·
 [Keyboard shortcuts](#keyboard-shortcuts) · [Android tablets](#android-tablets) ·
 [Coding agents](#coding-agents) · [Command line](#command-line) ·
@@ -61,7 +61,8 @@ another one the same way, without a restart.
 
 - **Transport** (top): ◀◀ to the start (Home), play / stop (Space), record
   (Ctrl+R), undo ↶ and redo ↷, Loop (Ctrl+L), Click (the metronome, Ctrl+M),
-  the position as bar:beat, tempo, time signature and the key (see
+  the position as bar:beat, tempo, the time signature at the playhead (see
+  [Time signatures](#time-signatures)) and the key (see
   [Keys and scales](#keys-and-scales)), the Grid (note
   value for snapping and quantizing), Step (step entry), Snap time and Snap
   key (see [Snapping](#snapping)), Chord (chord mode), Roll / Grid (the two editors, Tab), Follow (scroll with
@@ -474,8 +475,9 @@ exports write what they sound like, and the checker counts them):
 - **Tempo changes**: right-click a bar number in the roll (or a bar row in
   the grid; long-press on touch) for Tempo change here; it shows as an
   orange flag with its bpm. The Song tab lists them (tap a position to go
-  there, drag the bpm, ✕ removes) and adds one at the playhead's bar. The
-  time signature stays one per song.
+  there, drag the bpm, ✕ removes) and adds one at the playhead's bar.
+  Time signature changes are made the same way; see
+  [Time signatures](#time-signatures).
 - **Echo**: Sound tab > Track effects > Echo (or the track's right-click
   menu): delay in beats with 1/8, dotted 1/8, 1/4 and 1/4T shortcuts, each
   repeat's volume and the number of repeats. The roll outlines the echoes
@@ -517,6 +519,60 @@ exports write what they sound like, and the checker counts them):
 
 `skills/retromusiclab-score/examples/song-building.score` uses all of them;
 `examples/mixer.score` is mixed with reverb, chorus, pan and a master level.
+
+## Time signatures
+
+![A pickup, 4/4, a 2/4 bar and a 6/8 bridge, with the Song tab's list](img/time-signatures.png)
+
+A song can change its time signature at any bar line, and start on an
+upbeat.
+
+- **A change**: right-click a bar number in the roll (or a bar row in the
+  grid; long-press on touch). Under the tempo part of the menu: the
+  numerator (1 to 16), the denominator (2, 4, 8 or 16) and *Time
+  signature change here*. From that bar on, bars have the new signature
+  until the next change. The roll marks a change with a teal flag and the
+  signature, left of its bar line; the grid's bar row shows it. The same
+  menu on a bar with a change changes it or removes it.
+- **What moves**: the notes keep their place in time and the bar lines
+  after the change move. A later change, and a section that starts or ends
+  later, keep their place when it is still on a bar line; otherwise they
+  move to the nearest bar line and the status line says which. Each change
+  is one undo step.
+- **The transport** shows the signature at the playhead (◆ when the song
+  has changes). Picking one there changes the signature in force at the
+  playhead: the song's (bar 1's) or the last change before it, and the
+  status line says which.
+- **Song tab > Time signature** lists bar 1's signature and every change:
+  tap the bar to go there, the signature to change it, ✕ to remove it;
+  *+ Time change at bar N* adds one at the playhead's bar.
+- **Pickup…** (Song tab): an upbeat. Give it a length in beats (quarter
+  notes, in quarters of a beat) and bar 1 becomes a short bar of that
+  length: the music moves one bar on and the first full bar is bar 2
+  (there is no bar 0). With a pickup there, Pickup… resizes it (the music
+  after it moves with its end, so the upbeat stays an upbeat) or takes it
+  out (deleting bar 1 and its notes).
+- **Bars stay bars**: insert, delete and duplicate bars keep each bar's
+  signature (inserted bars continue the bar before them); sections, the
+  play order and repeats play their bars in their own signatures; Ctrl+D
+  copies whole bars of their own length; Loop selection, paste at the
+  playhead's bar and End use the bars as they are.
+- **The click** follows the bar it is in: quarters in x/4 (5/4 as 3+2,
+  7/4 as 4+3), eighths in x/8 with the first of each group lighter than the
+  bar's first beat (6/8, 9/8 and 12/8 in threes, 7/8 as 2+2+3, 5/8 as
+  3+2), halves in x/2. The count-in before recording is one bar of the
+  signature at the playhead.
+- **Assist** writes each drum style's own pattern in 3/4 and 6/8 bars; in
+  other signatures it cuts the 4/4 pattern to the bar or runs it on, and
+  the status line says so. Fills put the fill in the second half of any
+  bar; chords, bass and comp fill each bar's own length.
+- **Exports** play time, not bars: the WAV, audio, stems and NSF sound the
+  same as the notes written in one signature. The MIDI export writes a
+  time signature at every change (each pass of a repeat or a play order),
+  and opening a MIDI file turns its time signature events into changes.
+- In the file: `time_signature:` is bar 1's, and `## TIME 9 6/8` changes it
+  from bar 9; beats in positions stay quarter notes (a 6/8 bar runs from
+  `01.00` to `03.50`). See the format's "Time signatures".
 
 ## The mixer
 

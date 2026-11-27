@@ -26,7 +26,9 @@ transport for touch and narrow windows.
 save keep what the song says (wave O); one reverb and chorus for every
 track, a master level and limiter, and a mixer (wave P); audio export as
 FLAC, MP3, OGG Vorbis or WAV with tags, stems, and `--render` by extension
-(wave Q).
+(wave Q); thirteen scales, a key per section and a `## PLAY` order (wave
+R); time signature changes (`## TIME`) and a pickup bar, with one bar map
+under the roll, the grid, the click, Assist and the MIDI export (wave S).
 
 ## 1. What it is
 

@@ -81,6 +81,13 @@ line in the file) send a chorus round again, a tone up, twice, while the
 roll shows the later passes as ghosts that edit the written notes; Unroll
 writes the played song out.
 
+Bars can change their time signature: right-click (long-press) a bar
+number for a time signature change from there (a `## TIME 9 6/8` line in
+the file), the Song tab lists the changes and puts a pickup (a short
+upbeat bar 1) in front; the roll, the grid, the metronome (6/8 clicks its
+eighths, the fourth lighter), the count-in, Assist's drum patterns and the
+MIDI export follow each bar's signature.
+
 Closing never asks to save: unsaved work is autosaved to a side file (never
 over your song) and the next start opens it again; Save keeps it, File >
 Revert to saved drops it.

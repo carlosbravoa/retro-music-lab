@@ -229,6 +229,7 @@ note lines; use them for scaffolding, then refine by hand.
 | `examples/g-minor-subject.score` | a four-bar GM subject and answer in G minor: flats from the key and sharps for raised degrees, comments on lines and blocks, GM programs by name (`program=Oboe`), a slide and vibrato that a MIDI export writes as pitch bend and CC 1; the answer's section is `key="D minor"`, so the checker passes it clean |
 | `examples/play-order.score` | twelve written bars of GM pop that play as twenty-four through a `## PLAY` line: verse and chorus twice, a break in its own key (`key="D dorian"`), the last chorus a tone up (`Chorus+2`) |
 | `examples/mixer.score` | an 8-bar GM and chip song mixed in the file: a hall reverb with its time, reverb and chorus sends on a SoundFont pad, a chip lead and the drums, pan, volumes and a master level |
+| `examples/time-signatures.score` | fifteen NES bars in three metres: a one-beat pickup (`time_signature: 1/4`, `## TIME 2 4/4`), a 4/4 verse, one 2/4 bar, a 6/8 bridge (beats `01.00` to `03.50`) and the chorus back in 4/4 |
 | `examples/dpcm-kit.score` | an 8-bar NES song with a DPCM kick and snare on the DMC channel (`kit=sample`, per-key `Snare_rate=`) under noise hats; the WAVs are not in the repo, so `--check` warns until you add `dpcm-kit.samples/kick.wav` and `snare.wav` |
 
 The repo copy lives at `skills/retromusiclab-score/` in the Retro Music Lab repo;
