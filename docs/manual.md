@@ -393,16 +393,17 @@ every one.
 Sections are named bar ranges. Select one in the strip to loop it; then:
 
 - **+ section** marks the Assist tab's bar range, the name box renames,
-  `< >` moves a section, Dup copies it right after itself, Delete bars
-  removes it and its bars, `x` forgets the marker and keeps the music.
+  `bars < >` moves the section's written bars (the notes move), Dup copies
+  it right after itself, Delete bars removes it and its bars, `x` forgets
+  the marker and keeps the music.
 - **Repeat** (`x2` … `x8`): the section plays that many times in a row and
   everything after it plays later. The roll draws the later passes as
   ghosted copies after the section, with an `x2` badge on the section and
   "A 2/3" over each pass; a ghosted note is the written one, so editing it
   (in any pass) edits them all. The transport shows the written bar and
   which pass is playing (`2/2`). Loops, seeks and the MIDI, WAV and NSF
-  exports all play the repeats. **Unroll** writes the repeats out as real
-  bars.
+  exports all play the repeats. **Unroll** writes the repeats (and the
+  play order, below) out as real bars.
 - **Vary** makes variations of the selected track or section: transpose,
   diatonic steps, octave, invert, thin, retrograde, accents; Counter-line
   writes a second melody that answers the first on a new track.
@@ -416,6 +417,51 @@ Sections are named bar ranges. Select one in the strip to loop it; then:
   another and sets the section's key to it (none when that is the song
   key); ±1 / ±12 move them. Drum tracks are never transposed.
 - **Sounds…** gives tracks another sound inside the section.
+
+### The play order
+
+![A play order: the later passes ghosted with their badges, a section left out after the end](img/order.png)
+
+A chorus that comes back later does not have to be written twice. Select
+the section and press **Play again**: the **Order** row under the sections
+now lists what plays, in order, one chip per entry (`Intro Verse Chorus
+Verse Chorus Break Chorus+2`). The first Play again starts the order from
+the sections as they stand (bars with notes outside every section get a
+section of their own), so what plays changes only by the new entry; the
+new one goes after the entry you last picked, else at the end.
+
+- Tap an entry for its menu: **Transpose** (−12, −1, +1, +12 or a number;
+  the pass plays that much higher on top of the section's own transpose,
+  drums never move), **Times** (`Chorus x2` plays it twice there), **Move
+  left / right**, **Play from here**, **Remove**. On the desktop, drag an
+  entry onto another to move it. An entry whose name matches no section
+  shows `?` and is skipped (the checker calls it an error).
+- With an order the song is exactly that sequence: sections not named, and
+  bars outside every section, do not play (Check song lists them as info).
+  **Use the written order** removes the order; the song plays bar 1 to the
+  end again. **Unroll** writes the played song out as real bars (later
+  passes named `Chorus 2`, `Chorus 3`) and drops the order.
+- The roll shows the song as it plays: the first time a section plays its
+  notes are the written ones; every later time is ghosted with a badge
+  (`Chorus 3/3 +2`) and drawn at that pass's transpose. Editing a ghosted
+  note (or clicking a new one into a ghosted pass) edits the written notes,
+  with the pass's transpose taken out. Sections the order leaves out are
+  drawn after the end line, veiled and marked *not played*; they stay
+  editable there and in the pattern grid, which always shows the written
+  bars.
+- The transport shows the written bar and, with an order, the section and
+  which time it plays (`Chorus 3/3 +2`). A loop over a section (select it)
+  loops the pass the playhead is in; seeking to a written bar goes to that
+  bar in the pass you are in, else the next one that plays it. Recording
+  during a later pass writes into the section's written bars. Without a
+  custom loop, Loop repeats the whole played song.
+- Everything that plays follows the order: the speakers and a MIDI device,
+  the WAV and audio exports and stems, the MIDI export (a section key's
+  signature at each of its passes) and the NSF. Tempo changes and the
+  volume and pan lanes are those of the written bars each pass plays, set
+  again where the order jumps.
+- In the file it is a `## PLAY` line after the SECTION lines; see the
+  format's "Play order". Assist and Vary still work on written bars.
 
 ## Building a song
 

@@ -75,6 +75,12 @@ the checker and the MIDI export's key signature follow it. `minor` accepts
 the raised sixth and seventh. `--check --all` lists every out-of-key note,
 grouped per track and section.
 
+Sections can play in any order without copying notes: Play again on a
+section and the Order row (a `## PLAY Intro Verse Chorus Verse Chorus+2`
+line in the file) send a chorus round again, a tone up, twice, while the
+roll shows the later passes as ghosts that edit the written notes; Unroll
+writes the played song out.
+
 Closing never asks to save: unsaved work is autosaved to a side file (never
 over your song) and the next start opens it again; Save keeps it, File >
 Revert to saved drops it.

@@ -72,7 +72,7 @@ with line numbers for `.score` parse errors.
 
 | Tool | Parameters | Returns |
 |---|---|---|
-| `song_info` | none | JSON summary: title, key, tempo, time signature, length (`length_bars`, `duration_seconds` as written; `played_seconds` too when a section has `repeat=` > 1, the length as it plays), tracks (each with its `range`, spelled for the key: `["D4", "Eb5"]` in G minor, and its mix: `vol`, `pan`, `reverb`, `chorus` in percent), `master` (percent), `reverb_type` (`room`, `hall`, `plate`), `reverb_time` (seconds), instruments, sections (each with its `transpose` and its own `key` when it has them) |
+| `song_info` | none | JSON summary: title, key, tempo, time signature, length (`length_bars`, `duration_seconds` as written; `played_seconds` and `played_bars` too when a section has `repeat=` > 1 or the song has a play order, the length as it plays), `play` (the play order's entries as written: `["Intro", "Chorus+2 x2"]`, when it has one), tracks (each with its `range`, spelled for the key: `["D4", "Eb5"]` in G minor, and its mix: `vol`, `pan`, `reverb`, `chorus` in percent), `master` (percent), `reverb_type` (`room`, `hall`, `plate`), `reverb_time` (seconds), instruments, sections (each with its `transpose` and its own `key` when it has them) |
 | `song_get` | `track?: int`, `bars?: [first, last]` | `.score` text of the song, one track, or a bar range |
 | `song_replace` | `text: string` (full `.score`) | validation diagnostics / ok |
 | `song_check` | `text?: string` (full `.score`; omit to check the open song), `all?: bool` | plain-text report: parse errors with line numbers, unknown params, out-of-key notes (one line per track and section, each judged in its section's key; the first four named, every one with `all: true`), chip voice budget, overlaps, sample files that are missing (relative paths start at the open song's folder); ends `OK` / `OK with N warning(s)` / `FAIL` |
@@ -88,10 +88,11 @@ with line numbers for `.score` parse errors.
 | `set_tempo` | `bpm: number` | ok |
 | `set_key` | `key: string` (e.g. `A minor`) | ok |
 | `mix_set` | `track?: int`, `vol?` (0..150), `pan?` (-100..100), `reverb?` (0..100), `chorus?` (0..100) for that track; `master?` (0..200), `reverb_type?` (`room`/`hall`/`plate`), `reverb_time?` (seconds, 0.2..10; 0 = the room's own) for the song | the `song_info` summary; only the fields given change, one undo step. Writes the same keys as the score text (`reverb=20` on the TRACK line, `master: 80` in the header) |
-| `transport_play` | `bars?: [first, last]` | ok |
+| `transport_play` | `bars?: [first, last]` (written bars) | `playing`; with bars in a song with repeats or a play order, which pass the loop started: `played_bar`, `section`, `pass`, `passes`, `transpose` (the pass the playhead is in, else the next that plays them) |
 | `transport_stop` | none | ok |
-| `transport_locate` | `bar: int` | ok |
-| `transport_loop` | `bars?: [first, last]` (omit to clear) | ok |
+| `transport_locate` | `bar: int` (a written bar) | `bar`, and the pass it went to as for `transport_play`; `played: false` when a play order leaves the bar out (nothing moves) |
+| `transport_loop` | `bars?: [first, last]` (written bars; omit to clear) | `loop`, `bars`, and the pass the loop covers |
+| `play_set` | `order: string`: a `## PLAY` line's body, `Intro Verse Chorus+2 x2` (`+n` transposes that pass, `xN` repeats it, quote names with spaces); empty removes the order | the `song_info` summary (with `play`, `played_bars`, `played_seconds`); an unknown section name is an error and nothing changes; one undo step |
 | `render_preview` | `bars?: [first, last]`, `path?: string` | path of the rendered WAV |
 | `export_midi` | `path: string` | ok; the file plays as a MIDI device would: `vol=`/`pan=` and lanes as CC 7/CC 10, section swaps as program changes, `key:` as a key signature, `slide=` as pitch bend |
 | `export_audio` | `path?: string`, `stems?: string` (a folder), `format?: wav\|flac\|mp3\|ogg`, `normalize?: bool`, `bits?: 16\|24`, `quality?: low\|standard\|best` | `path`'s extension picks the format (`.wav .flac .mp3 .ogg`; the error says which this build lacks); `stems` writes `NN Track name.ext` per playing track (muted ones skipped), all the mix's length, in `format` (default: `path`'s, else WAV); tags from `title:`, `artist:`, `album:`. `normalize` omitted: the app's File > Export setting. Returns seconds, peak, `normalised_db`, bytes, and for stems the files. Runs in the app's thread: a long song takes a few seconds |
