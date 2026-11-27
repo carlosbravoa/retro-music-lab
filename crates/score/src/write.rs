@@ -25,9 +25,8 @@ pub fn fmt_beats(beats: f64) -> String {
 
 /// `bar:beat` for a tick, with as many decimals as the tick needs.
 pub fn fmt_pos(song: &Song, tick: Tick) -> String {
-    let tpb = song.ticks_per_bar().max(1);
-    let bar = tick / tpb + 1;
-    let rem = tick % tpb;
+    let bar = song.bar_at(tick);
+    let rem = tick - song.tick_of_bar(bar);
     let beat = rem as f64 / PPQ as f64 + 1.0;
     let d = decimals(beat, |back| ((back - 1.0) * PPQ as f64).round() == rem as f64);
     let b = format!("{beat:.d$}");
@@ -202,6 +201,17 @@ pub fn write_score(song: &Song) -> String {
             } else {
                 let _ = writeln!(o, "{text}");
             }
+        }
+        o.push('\n');
+    }
+    if !song.time_changes.is_empty() {
+        for c in &song.time_changes {
+            write_before(&mut o, some(&c.comments));
+            let mut line = format!("## TIME {}  {}", c.bar, c.sig);
+            if !c.attrs.is_empty() {
+                let _ = write!(line, "  {}", fmt_attrs(&c.attrs));
+            }
+            write_line(&mut o, &line, some(&c.comments));
         }
         o.push('\n');
     }

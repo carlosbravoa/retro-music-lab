@@ -48,7 +48,7 @@ tracks: 2
 | key | meaning |
 |---|---|
 | `tempo` | initial tempo in bpm (later changes: `## TEMPO`) |
-| `time_signature` | `num/den`; beats in the body are always quarter notes |
+| `time_signature` | `num/den`, the signature of bar 1 (later changes: `## TIME`); beats in the body are always quarter notes |
 | `grid` | resolution the file was written at; the parser accepts any beat fraction |
 | `key` | a tonic and a scale, e.g. `A minor`, `Bb major`, `F#m`, `D dorian`, `A minor pentatonic`, `E blues` (see "Keys and scales"); used by the checker, Snap key, the scale shading, the pads, chord mode and the harmony helper, and it decides how note names are spelled (see "Note lines"). A MIDI export writes its key signature. Text that is not a key is kept as written and treated as no key |
 | `swing` | percent: a note starting exactly on the second grid unit of each pair (the off-beat sixteenth at `grid: 4`, the off-beat eighth at `grid: 2`) plays late by that percent of half a unit; 0–60 is the useful range. Recording takes it out again before quantizing |
@@ -137,6 +137,9 @@ pentatonic`, `g HARMONIC minor`).
 - `## PLAY name name+2 name x2 ...` — the order the sections play in (see
   "Play order" below). Written after the SECTION lines.
 - `## TEMPO bar:beat N bpm` — tempo change at that position.
+- `## TIME bar num/den` — from written bar `bar` on, bars have that
+  signature, until the next TIME line (see "Time signatures" below).
+  Written after the PLAY lines, before the TEMPO lines.
 - `## AUTOMATION track=N param=volume|pan` — followed by `bar:beat value` lines; see
   "Playback settings" below.
 - `## TRACK [idx] "name" channel=N program=N [instrument=id] [notes=N] [k=v...] [Percussion]`
@@ -152,9 +155,50 @@ pentatonic`, `g HARMONIC minor`).
 
 The keys each block understands are listed in one place,
 `score::known_keys` (`crates/score/src/model.rs`); `--check` warns about any
-other key on a TRACK, SECTION, TEMPO or AUTOMATION line, naming the line and
+other key on a TRACK, SECTION, TEMPO, TIME or AUTOMATION line, naming the line and
 the key (`track 0 "Oboe": glow=40 is not a TRACK attribute`), and the
 file keeps it.
+
+## Time signatures
+
+The header's `time_signature:` is bar 1's. A `## TIME <bar> <num>/<den>`
+line changes it at a bar line: from that written bar on, every bar has the
+new signature until the next TIME line. `num` is 1..255 and `den` a power
+of two (1, 2, 4, 8, 16, 32, 64); a TIME line on bar 1 is the same as the
+header, and two on one bar are an error. TIME lines may sit anywhere in
+the file (the writer puts them after the PLAY lines); positions are read
+with all of them in force.
+
+```
+time_signature: 4/4
+## TIME 8   2/4     # one short bar before the chorus
+## TIME 9   4/4
+## TIME 17  6/8     # the bridge
+## TIME 25  4/4
+```
+
+Beats in positions and durations stay quarter notes, whatever the
+signature: a 3/4 bar has beats `01.00` to `03.75`, a 6/8 bar (three
+quarters) `01.00` to `03.50` in eighths (the fourth eighth is `02.50`), a
+2/4 bar `01.00` and `02.00`, a 7/8 bar `01.00` to `04.00`. In a song with
+TIME lines a position past the end of its bar is an error that names the
+bar's signature (`position '008:03.00' is past the end of bar 8: the bar is
+2/4, its beats (quarter notes) run from 01.00 to before 03.00`); a song
+without them keeps the old rule (a beat past the bar runs on into the next).
+
+A pickup (an upbeat) is a short first bar: `time_signature: 1/4` with
+`## TIME 2 4/4` is a one-beat upbeat; the song's first full bar is bar 2.
+There is no bar 0.
+
+Sections, the play order, repeats, tempo changes and automation are all
+written in these bars; a MIDI export writes a time signature event at
+every change (on every pass of a repeated section or play order entry),
+and a MIDI file's time signature events become TIME lines. The metronome
+clicks the signature's own beat with the bar's first beat accented: every
+quarter in x/4, every eighth in x/8 with the start of each group lighter
+(6/8, 9/8 and 12/8 in threes, 7/8 as 2+2+3, other x/8 in twos), 5/4 and
+5/8 as 3+2, 7/4 as 4+3. The count-in is one bar of the signature at the
+record point.
 
 ## Playback settings (non-destructive)
 
@@ -412,7 +456,7 @@ them); a comment before a `##` line stays before that block, and one at
 the end of an automation point's line or before it stays with the point.
 The `# SCORE v2` line and the `# Columns:` legend are the writer's own and
 are not repeated. Blank lines and alignment are the writer's. Content from a newer build is kept, not lost:
-unknown `k=v` attributes on SECTION, TRACK, TEMPO, AUTOMATION and
+unknown `k=v` attributes on SECTION, TRACK, TEMPO, TIME, AUTOMATION and
 INSTRUMENT lines stay on their line, and an unknown `## BLOCK ...` line is kept together with its
 body lines (up to the next `##`) and written back verbatim after the known
 blocks. Playback ignores both; the checker warns about them.

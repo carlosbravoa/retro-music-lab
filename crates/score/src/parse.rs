@@ -113,7 +113,53 @@ fn parse_pos(song: &Song, tok: &str, line: usize) -> Result<Tick, ParseError> {
     if bar == 0 || beat < 1.0 {
         return Err(err(line, format!("position '{tok}' is 1-based (first beat is 001:01.00)")));
     }
+    // with TIME lines a beat must be inside its bar (without them a beat
+    // past the bar's end runs on, as it always did)
+    if song.has_time_changes() {
+        let sig = song.sig_at_bar(bar);
+        let len = sig.quarters_per_bar();
+        if ((beat - 1.0) * PPQ as f64).round() >= (len * PPQ as f64).round() {
+            let last = format!("{:05.2}", 1.0 + len);
+            return Err(err(line, format!("position '{tok}' is past the end of bar {bar}: the bar is {sig}, its beats (quarter notes) run from 01.00 to before {last}")));
+        }
+    }
     Ok(song.tick_at(bar, beat))
+}
+
+/// A `## TIME <bar> <num>/<den>` line's tokens.
+fn parse_time_change(toks: &[String], line: usize) -> Result<TimeChange, ParseError> {
+    let want = "TIME needs a bar and a signature, like ## TIME 9 6/8";
+    let bar: u32 = toks.first().ok_or_else(|| err(line, want))?.parse().map_err(|_| err(line, format!("bad bar '{}' in TIME, {want}", toks[0])))?;
+    if bar == 0 {
+        return Err(err(line, "TIME bars are 1-based (bar 1 is the header's time_signature)"));
+    }
+    let sig_tok = toks.get(1).ok_or_else(|| err(line, want))?;
+    let sig = TimeSig::parse(sig_tok).ok_or_else(|| err(line, format!("bad time signature '{sig_tok}' in TIME, want n/d with d 1, 2, 4, 8, 16, 32 or 64")))?;
+    let mut attrs: Attrs = Vec::new();
+    for t in &toks[2..] {
+        let (k, v) = split_kv(t).ok_or_else(|| err(line, format!("unexpected token '{t}' in TIME")))?;
+        attrs.push((k.to_string(), v.to_string()));
+    }
+    Ok(TimeChange { bar, sig, attrs, comments: Comments::default() })
+}
+
+/// Every `## TIME` line of a file, read before the notes so a position
+/// means the same wherever the TIME lines are written.
+fn scan_time_changes(text: &str) -> Result<Vec<TimeChange>, ParseError> {
+    let mut out: Vec<TimeChange> = Vec::new();
+    for (idx, raw) in text.lines().enumerate() {
+        let Some((kind, toks)) = block_tokens(raw.trim_end()) else { continue };
+        if kind != "TIME" {
+            continue;
+        }
+        let c = parse_time_change(&toks, idx + 1)?;
+        if out.iter().any(|x| x.bar == c.bar) {
+            return Err(err(idx + 1, format!("second TIME line for bar {}", c.bar)));
+        }
+        out.push(c);
+    }
+    out.sort_by_key(|c| c.bar);
+    Ok(out)
 }
 
 fn parse_beats(tok: &str, line: usize, what: &str) -> Result<Tick, ParseError> {
@@ -193,6 +239,8 @@ pub fn parse_score(text: &str) -> Result<Song, ParseError> {
     let mut in_auto: Option<usize> = None;
     // inside an unknown `##` block: its text is collected into song.extra_blocks
     let mut in_extra = false;
+    // the TIME lines, laid out once the header is read
+    let mut time_changes = Some(scan_time_changes(text)?);
 
     for (idx, raw) in text.lines().enumerate() {
         let line = idx + 1;
@@ -204,6 +252,16 @@ pub fn parse_score(text: &str) -> Result<Song, ParseError> {
             continue;
         }
         if s.trim_start().starts_with("##") {
+            if let Some(changes) = time_changes.take() {
+                // a TIME line on bar 1 is the header's signature
+                for c in changes {
+                    if c.bar == 1 {
+                        song.time_sig = c.sig;
+                    } else {
+                        song.time_changes.push(c);
+                    }
+                }
+            }
             if !seen_block {
                 key_spelling = song.key.as_deref().and_then(crate::notes::KeySpelling::parse);
                 let rest = pending.split_off(header_split.min(pending.len()));
@@ -261,6 +319,15 @@ pub fn parse_score(text: &str) -> Result<Song, ParseError> {
                         } else {
                             song.comments.push((CommentAnchor::Play, comments));
                         }
+                    }
+                }
+                "TIME" => {
+                    // read by scan_time_changes; its comments go with it
+                    let bar = toks.first().and_then(|b| b.parse::<u32>().ok()).unwrap_or(0);
+                    if let Some(c) = song.time_changes.iter_mut().find(|c| c.bar == bar) {
+                        c.comments = comments;
+                    } else if !comments.is_empty() {
+                        song.comments.push((CommentAnchor::HeaderEnd, comments));
                     }
                 }
                 "SECTION" => {
@@ -830,5 +897,34 @@ swing: 10%
         assert!(e.msg.contains("bad note name"));
         let e = parse_score("001:01.00 C4 1.00 v100\n").unwrap_err();
         assert!(e.msg.contains("before any"));
+    }
+
+    #[test]
+    fn time_lines_place_positions_wherever_they_are_written() {
+        // TIME after the track: the notes still count bar 2 in 3/4
+        let text = "time_signature: 4/4\n## TRACK 0 \"a\"\n003:01.00 C4 1 v100\n## TIME 2 3/4  # waltz\n";
+        let s = crate::parse_score(text).unwrap();
+        assert_eq!(s.tracks[0].notes[0].start, 7 * PPQ as Tick);
+        assert_eq!(s.time_changes[0].comments.trailing.as_deref(), Some("# waltz"));
+        let again = crate::parse_score(&crate::write_score(&s)).unwrap();
+        assert_eq!(again, s);
+    }
+
+    #[test]
+    fn time_line_errors_name_the_bar_and_signature() {
+        let e = crate::parse_score("time_signature: 4/4\n## TIME 2 3/4\n## TRACK 0 \"a\"\n002:04.00 C4 1 v100\n").unwrap_err();
+        assert_eq!(e.line, 4);
+        assert!(e.msg.contains("past the end of bar 2") && e.msg.contains("3/4") && e.msg.contains("before 04.00"), "{}", e.msg);
+        assert!(crate::parse_score("time_signature: 4/4\n## TIME 2 3/4\n## TRACK 0 \"a\"\n002:03.99 C4 1 v100\n").is_ok());
+        assert!(crate::parse_score("## TIME 2 3/5\n").unwrap_err().msg.contains("bad time signature"));
+        assert!(crate::parse_score("## TIME 0 3/4\n").is_err());
+        assert!(crate::parse_score("## TIME 2 3/4\n## TIME 2 6/8\n").unwrap_err().msg.contains("second TIME"));
+        assert!(crate::parse_score("## TIME 2\n").is_err());
+        // without TIME lines a beat past the bar runs on, as before
+        let s = crate::parse_score("time_signature: 4/4\n## TRACK 0 \"a\"\n001:05.00 C4 1 v100\n").unwrap();
+        assert_eq!(s.tracks[0].notes[0].start, 4 * PPQ as Tick);
+        // a newer build's attribute on a TIME line is kept
+        let s = crate::parse_score("## TIME 3 7/8 feel=2+2+3\n").unwrap();
+        assert!(crate::write_score(&s).contains("## TIME 3  7/8  feel=2+2+3"));
     }
 }

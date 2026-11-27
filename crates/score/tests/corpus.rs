@@ -154,3 +154,24 @@ fn play_order_round_trips() {
     let s = parse_score("## SECTION A bars=1-1\n## PLAY A Nowhere\n").unwrap();
     assert_eq!((s.play.len(), s.play_order().len()), (2, 1), "kept, skipped when playing");
 }
+
+/// Wave S: TIME lines (a pickup, a 2/4 bar, a 6/8 stretch, with a
+/// comment) round-trip byte for byte, and positions count each bar in its
+/// own signature.
+#[test]
+fn time_signatures_round_trip_and_count_their_bars() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/scores/time-signatures-and-pickup.score");
+    let text = std::fs::read_to_string(&path).unwrap();
+    let song = parse_score(&text).unwrap();
+    assert_eq!(write_score(&song), text);
+    let q = PPQ as Tick;
+    assert_eq!(song.time_sig, TimeSig { num: 1, den: 4 });
+    assert_eq!(song.time_changes.len(), 4);
+    assert_eq!(song.time_changes[1].comments.trailing.as_deref(), Some("# the turn"));
+    // pickup 1 q, bars 2-3 of 4 q, bar 4 of 2 q, bars 5-7 of 3 q
+    assert_eq!([2, 4, 5, 8].map(|b| song.tick_of_bar(b)), [q, 9 * q, 11 * q, 20 * q]);
+    assert_eq!(song.tempos[1].tick, 11 * q);
+    assert_eq!(song.tracks[0].notes[1].start, q / 2);
+    assert_eq!(song.automation[0].points[1].0, 17 * q + 2 * q);
+    assert_eq!(song.length_bars(), 8);
+}

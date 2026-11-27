@@ -121,6 +121,12 @@ same file.
   4/4 is `0.25`. Leave small gaps (`0.375` instead of `0.5`) so repeated notes
   retrigger on chips with no release.
 - **Tempo** 120–180 for action, 80–110 for calm. 4/4 unless asked.
+- **Time signature changes.** `time_signature:` is bar 1's; `## TIME 17
+  6/8` changes it from written bar 17 on (until the next TIME line), `##
+  TIME 8 2/4` then `## TIME 9 4/4` is one short bar. Beats stay quarter
+  notes: a 6/8 bar has beats `01.00` to `03.50`, and with TIME lines a
+  position past its bar's end is an error. A pickup is a short bar 1:
+  `time_signature: 1/4` plus `## TIME 2 4/4` (no bar 0).
 - **Song-building tricks without copying notes** (details in
   `score-format-v2.md`, "Playback settings"): `echo=0.75 echo_n=2` on a TRACK
   line for a dotted-eighth echo on the lead; an `## AUTOMATION track=N

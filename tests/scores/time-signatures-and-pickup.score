@@ -1,0 +1,53 @@
+# SCORE v2
+title: Time signatures corpus
+tempo: 112 bpm
+time_signature: 1/4
+grid: 1/16 note (4 units per beat)
+key: D major
+preset: gm
+length_bars: 8
+tracks: 2
+
+# Columns:  bar:beat  note  dur(beats)  velocity  [effect=value ...]
+# Positions are 1-based. Percussion tracks (channel=9) use GM drum names.
+
+## SECTION "Verse"  bars=2-3
+## SECTION "Turn"  bars=4-4
+## SECTION "Bridge"  bars=5-7
+
+# a one-beat pickup, then 4/4; a 2/4 bar before the bridge in 6/8
+## TIME 2  4/4
+## TIME 4  2/4  # the turn
+## TIME 5  6/8
+## TIME 8  4/4
+
+## TEMPO 005:01.00  96 bpm
+
+## TRACK 0  "Melody"  channel=0  program=73  notes=13
+001:01.00  A4          0.50  v90
+001:01.50  B4          0.50  v90
+002:01.00  D5          1.00  v100
+002:04.00  F#5         1.00  v100
+003:01.00  E5          2.00  v100
+004:01.00  A4          1.50  v100
+004:02.50  C#5         0.50  v90
+005:01.00  D5          1.50  v100
+005:02.50  F#5         0.50  v90
+005:03.00  E5          0.50  v90
+006:01.00  B4          3.00  v100
+007:02.50  A4          1.00  v90
+008:01.00  D5          4.00  v100
+
+## TRACK 1  "Drums"  channel=9  program=0  notes=6  Percussion
+002:01.00  Kick        0.50  v100
+002:03.00  Snare       0.50  v100
+004:01.00  Kick        0.50  v100
+005:01.00  Kick        0.50  v100
+005:02.50  Snare       0.50  v100
+008:01.00  Kick        0.50  v100
+
+## AUTOMATION track=0  param=volume
+005:01.00  100
+007:03.00  70
+008:01.00  100
+

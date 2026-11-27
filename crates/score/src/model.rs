@@ -36,6 +36,8 @@ pub mod known_keys {
     pub const SECTION: &[&str] = &["bars", "repeat", "inst", "transpose", "key"];
     /// TEMPO line (none besides the position and bpm).
     pub const TEMPO: &[&str] = &[];
+    /// TIME line (none besides the bar and the signature).
+    pub const TIME: &[&str] = &[];
     /// AUTOMATION line.
     pub const AUTOMATION: &[&str] = &["track", "param"];
 }
@@ -56,6 +58,116 @@ impl TimeSig {
     /// Beats per bar where a beat is always a quarter note (matches the text format).
     pub fn quarters_per_bar(&self) -> f64 {
         self.num as f64 * 4.0 / self.den as f64
+    }
+
+    /// Length of one bar in ticks (at least 1).
+    pub fn bar_ticks(&self) -> Tick {
+        ((self.quarters_per_bar() * PPQ as f64).round() as Tick).max(1)
+    }
+
+    /// Ticks of one click of the metronome: the signature's own unit (a
+    /// quarter in 3/4, an eighth in 6/8 and 7/8, a half in 2/2).
+    pub fn click_ticks(&self) -> Tick {
+        (4 * PPQ as Tick / self.den.max(1) as Tick).max(1)
+    }
+
+    /// The accent of click `k` (0-based) of a bar: the bar's first, the
+    /// first of each later group (6/8 and 12/8 in threes, 5/x as 3+2, 7/8
+    /// as 2+2+3, 7/4 as 4+3, other x/8 and x/16 in twos), else a beat.
+    pub fn click_accent(&self, k: u32) -> Accent {
+        if k == 0 {
+            return Accent::Bar;
+        }
+        if self.group_starts().any(|g| g == k) {
+            Accent::Group
+        } else {
+            Accent::Beat
+        }
+    }
+
+    /// The clicks (0-based) where a group after the first starts.
+    fn group_starts(&self) -> impl Iterator<Item = u32> {
+        let n = self.num as u32;
+        let groups: &'static [u32] = match (n, self.den >= 8) {
+            (5, _) => &[3],
+            (7, true) => &[2, 4],
+            (7, false) => &[4],
+            _ => &[],
+        };
+        // compound metres (6/8, 9/8, 12/8...) and the other x/8, x/16
+        let step = if self.den >= 8 && n > 3 && groups.is_empty() { if n.is_multiple_of(3) { 3 } else { 2 } } else { 0 };
+        let regular = (1..n).filter(move |k| step > 0 && k % step == 0);
+        groups.iter().copied().chain(regular)
+    }
+
+    /// Where the roll draws beat lines in a bar (tick offsets after the
+    /// bar line): every click in x/2 and x/4, the start of each group in
+    /// x/8 and x/16 (the dotted quarters of 6/8).
+    pub fn beat_offsets(&self) -> impl Iterator<Item = Tick> + '_ {
+        let unit = self.click_ticks();
+        (1..self.num as u32).filter(move |&k| self.den <= 4 || self.click_accent(k) != Accent::Beat || self.num <= 3).map(move |k| k as Tick * unit)
+    }
+
+    /// A signature `n/d` with `n` 1..=255 and `d` a power of two 1..=64.
+    pub fn parse(text: &str) -> Option<TimeSig> {
+        let (n, d) = text.trim().split_once('/')?;
+        let num: u8 = n.trim().parse().ok()?;
+        let den: u8 = d.trim().parse().ok()?;
+        (num > 0 && den > 0 && den <= 64 && den.is_power_of_two()).then_some(TimeSig { num, den })
+    }
+
+    /// A bar of `ticks` as a signature over 4, 8 or 16 (None when it is
+    /// no whole number of sixteenths, or longer than 255 of them).
+    pub fn of_length(ticks: Tick) -> Option<TimeSig> {
+        let q = PPQ as Tick;
+        [(4u8, q), (8, q / 2), (16, q / 4)].into_iter().find(|(_, u)| ticks > 0 && ticks.is_multiple_of(*u) && ticks / u <= 255).map(|(den, u)| TimeSig { num: (ticks / u) as u8, den })
+    }
+}
+
+impl std::fmt::Display for TimeSig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}/{}", self.num, self.den)
+    }
+}
+
+/// How hard the metronome clicks: a bar's first beat, the first beat of a
+/// group inside the bar (the fourth eighth of 6/8), any other beat.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Accent {
+    Bar,
+    Group,
+    Beat,
+}
+
+/// A `## TIME <bar> <num>/<den>` line: from written bar `bar` (2 or later)
+/// on, bars have signature `sig`, until the next one.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TimeChange {
+    pub bar: u32,
+    pub sig: TimeSig,
+    /// `k=v` attributes this build does not know (kept for the round trip).
+    pub attrs: Attrs,
+    /// Comments before the TIME line and at its end.
+    pub comments: Comments,
+}
+
+impl TimeChange {
+    pub fn new(bar: u32, sig: TimeSig) -> TimeChange {
+        TimeChange { bar, sig, attrs: Vec::new(), comments: Comments::default() }
+    }
+}
+
+/// One stretch of bars of one signature: its first bar and tick.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BarRun {
+    pub bar: u32,
+    pub tick: Tick,
+    pub sig: TimeSig,
+}
+
+impl BarRun {
+    pub fn bar_ticks(&self) -> Tick {
+        self.sig.bar_ticks()
     }
 }
 
@@ -380,7 +492,12 @@ pub struct Song {
     pub source: String,
     /// Sorted by tick; always at least one entry at tick 0.
     pub tempos: Vec<TempoChange>,
+    /// The signature of bar 1 (the header's `time_signature:`).
     pub time_sig: TimeSig,
+    /// Signature changes (`## TIME 9 6/8`), sorted by bar, each at bar 2 or
+    /// later, one per bar. Bar math goes through [`Song::tick_of_bar`],
+    /// [`Song::bar_beat`] and the other bar-map methods.
+    pub time_changes: Vec<TimeChange>,
     /// Text-format grid, units per beat (4 = sixteenths).
     pub grid: u32,
     pub key: Option<String>,
@@ -419,6 +536,7 @@ impl Default for Song {
             source: String::new(),
             tempos: vec![TempoChange { tick: 0, bpm: 120.0 }],
             time_sig: TimeSig::default(),
+            time_changes: Vec::new(),
             grid: 4,
             key: None,
             swing: 0.0,
@@ -441,38 +559,328 @@ impl Song {
         self.tempos.first().map(|t| t.bpm).unwrap_or(120.0)
     }
 
+    /// The length of bar 1. Only for code that has not been told which
+    /// bar it asks about; bar math uses [`Song::bar_ticks`] of a bar.
+    #[doc(hidden)]
     pub fn ticks_per_bar(&self) -> Tick {
-        (self.time_sig.quarters_per_bar() * PPQ as f64).round() as Tick
+        self.time_sig.bar_ticks()
     }
 
     pub fn end_tick(&self) -> Tick {
         self.tracks.iter().map(Track::end_tick).max().unwrap_or(0)
     }
 
+    /// The song has a `## TIME` line (more than one signature, or a pickup).
+    pub fn has_time_changes(&self) -> bool {
+        !self.time_changes.is_empty()
+    }
+
+    /// The stretch of one signature holding bar `bar` (1-based).
+    pub fn run_of_bar(&self, bar: u32) -> BarRun {
+        let mut run = BarRun { bar: 1, tick: 0, sig: self.time_sig };
+        for c in &self.time_changes {
+            if c.bar > bar.max(1) {
+                break;
+            }
+            if c.bar > run.bar {
+                run.tick += (c.bar - run.bar) as Tick * run.bar_ticks();
+                run.bar = c.bar;
+            }
+            run.sig = c.sig;
+        }
+        run
+    }
+
+    /// The stretch of one signature holding `tick`.
+    pub fn run_at(&self, tick: Tick) -> BarRun {
+        let mut run = BarRun { bar: 1, tick: 0, sig: self.time_sig };
+        for c in &self.time_changes {
+            let at = run.tick + (c.bar.saturating_sub(run.bar)) as Tick * run.bar_ticks();
+            if at > tick {
+                break;
+            }
+            run = BarRun { bar: c.bar.max(run.bar), tick: at, sig: c.sig };
+        }
+        run
+    }
+
+    /// Every stretch of one signature, from bar 1.
+    pub fn runs(&self) -> Vec<BarRun> {
+        let mut out = vec![BarRun { bar: 1, tick: 0, sig: self.time_sig }];
+        for c in &self.time_changes {
+            let last = *out.last().unwrap();
+            if c.bar > last.bar {
+                out.push(BarRun { bar: c.bar, tick: last.tick + (c.bar - last.bar) as Tick * last.bar_ticks(), sig: c.sig });
+            } else {
+                out.last_mut().unwrap().sig = c.sig;
+            }
+        }
+        out
+    }
+
+    /// The signature of bar `bar` (1-based).
+    pub fn sig_at_bar(&self, bar: u32) -> TimeSig {
+        self.run_of_bar(bar).sig
+    }
+
+    /// The signature in force at `tick`.
+    pub fn sig_at(&self, tick: Tick) -> TimeSig {
+        self.run_at(tick).sig
+    }
+
+    /// The length of bar `bar` in ticks.
+    pub fn bar_ticks(&self, bar: u32) -> Tick {
+        self.sig_at_bar(bar).bar_ticks()
+    }
+
+    /// The bar (1-based) holding `tick`.
+    pub fn bar_at(&self, tick: Tick) -> u32 {
+        let r = self.run_at(tick);
+        r.bar + ((tick - r.tick) / r.bar_ticks()) as u32
+    }
+
+    /// The start of the bar holding `tick`.
+    pub fn bar_start(&self, tick: Tick) -> Tick {
+        self.tick_of_bar(self.bar_at(tick))
+    }
+
+    /// `tick` is on a bar line.
+    pub fn is_bar_line(&self, tick: Tick) -> bool {
+        self.bar_start(tick) == tick
+    }
+
+    /// The bar whose line is nearest `tick` (ties: the earlier).
+    pub fn nearest_bar(&self, tick: Tick) -> u32 {
+        let b = self.bar_at(tick);
+        let (lo, hi) = (self.tick_of_bar(b), self.tick_of_bar(b + 1));
+        if tick - lo <= hi - tick {
+            b
+        } else {
+            b + 1
+        }
+    }
+
     /// Number of bars needed to contain every note (at least 1).
     pub fn length_bars(&self) -> u32 {
-        let tpb = self.ticks_per_bar().max(1);
-        let end = self.end_tick();
-        end.div_ceil(tpb).max(1) as u32
+        match self.end_tick() {
+            0 => 1,
+            end => self.bar_at(end - 1),
+        }
     }
 
-    /// `(bar, beat)` 1-based for a tick; beat is fractional (1.0 = downbeat).
+    /// `(bar, beat)` 1-based for a tick; beat is fractional in quarter
+    /// notes (1.0 = downbeat).
     pub fn bar_beat(&self, tick: Tick) -> (u32, f64) {
-        let tpb = self.ticks_per_bar().max(1);
-        let bar = tick / tpb;
-        let rem = tick - bar * tpb;
-        (bar as u32 + 1, rem as f64 / PPQ as f64 + 1.0)
+        let bar = self.bar_at(tick);
+        let rem = tick - self.tick_of_bar(bar);
+        (bar, rem as f64 / PPQ as f64 + 1.0)
     }
 
-    /// Tick for a 1-based `bar:beat` position.
+    /// Tick for a 1-based `bar:beat` position (a beat past the bar's end
+    /// runs on into the next bars, as the parser always allowed).
     pub fn tick_at(&self, bar: u32, beat: f64) -> Tick {
-        let bars = (bar.max(1) - 1) as f64 * self.ticks_per_bar() as f64;
-        let beats = (beat - 1.0).max(0.0) * PPQ as f64;
-        (bars + beats).round() as Tick
+        let beats = ((beat - 1.0).max(0.0) * PPQ as f64).round() as Tick;
+        self.tick_of_bar(bar) + beats
     }
 
+    /// The first tick of bar `bar` (1-based; bar 0 counts as 1).
     pub fn tick_of_bar(&self, bar: u32) -> Tick {
-        (bar.max(1) as Tick - 1) * self.ticks_per_bar()
+        let r = self.run_of_bar(bar);
+        r.tick + (bar.max(1) - r.bar) as Tick * r.bar_ticks()
+    }
+
+    /// The start and end (exclusive) of bars `lo..=hi`.
+    pub fn bars_ticks(&self, lo: u32, hi: u32) -> (Tick, Tick) {
+        (self.tick_of_bar(lo.max(1)), self.tick_of_bar(hi.max(lo).max(1) + 1))
+    }
+
+    /// The bar lines from `lo` up to (not including) `hi`, with their bar
+    /// number and signature.
+    pub fn bar_lines(&self, lo: Tick, hi: Tick) -> Vec<(u32, Tick, TimeSig)> {
+        let mut out = Vec::new();
+        let mut bar = self.bar_at(lo);
+        let mut t = self.tick_of_bar(bar);
+        while t < hi {
+            let sig = self.sig_at_bar(bar);
+            if t >= lo {
+                out.push((bar, t, sig));
+            }
+            t += sig.bar_ticks();
+            bar += 1;
+        }
+        out
+    }
+
+    /// The next metronome click at or after `tick` (fractional ticks, as the
+    /// sequencer counts) and its accent. Allocation-free.
+    pub fn click_at_or_after(&self, tick: f64) -> (Tick, Accent) {
+        let t = tick.max(0.0).ceil() as Tick;
+        let r = self.run_at(t);
+        let bar = r.bar + ((t - r.tick) / r.bar_ticks()) as u32;
+        let start = r.tick + (bar - r.bar) as Tick * r.bar_ticks();
+        let unit = r.sig.click_ticks();
+        let k = (t - start).div_ceil(unit);
+        if k < r.sig.num as Tick && start + k * unit < start + r.bar_ticks() {
+            return (start + k * unit, r.sig.click_accent(k as u32));
+        }
+        (start + r.bar_ticks(), Accent::Bar)
+    }
+
+    /// Bar `bar` and the bars after it get signature `sig`, until the next
+    /// change (bar 1 sets the header's). The music keeps its ticks and the
+    /// bar lines after the change move; a later TIME line, and a section
+    /// starting or ending later, keep their tick when it is still on a bar
+    /// line, else move to the nearest one. Returns what moved, for the
+    /// status line. A change that repeats the signature before it is dropped.
+    pub fn set_time_sig_at(&mut self, bar: u32, sig: TimeSig) -> Vec<String> {
+        let bar = bar.max(1);
+        let at = self.tick_of_bar(bar);
+        let later: Vec<(Tick, TimeChange)> = self.time_changes.iter().filter(|c| c.bar > bar).map(|c| (self.tick_of_bar(c.bar), c.clone())).collect();
+        let secs: Vec<(usize, Tick, Tick)> = self
+            .sections
+            .iter()
+            .enumerate()
+            .map(|(i, s)| {
+                let (lo, hi) = self.bars_ticks(s.start_bar, s.end_bar);
+                (i, lo, hi)
+            })
+            .filter(|(_, _, hi)| *hi > at)
+            .collect();
+        self.time_changes.retain(|c| c.bar < bar || (c.bar == bar && bar > 1));
+        if bar == 1 {
+            self.time_sig = sig;
+        } else if let Some(c) = self.time_changes.iter_mut().find(|c| c.bar == bar) {
+            c.sig = sig;
+        } else {
+            self.time_changes.push(TimeChange::new(bar, sig));
+        }
+        let mut said = Vec::new();
+        for (tick, mut c) in later {
+            let nb = self.nearest_bar(tick);
+            if nb <= self.time_changes.last().map(|l| l.bar).unwrap_or(1).max(bar) {
+                said.push(format!("the {} change at bar {} fell on bar {} and was dropped", c.sig, c.bar, nb));
+                continue;
+            }
+            if self.tick_of_bar(nb) != tick {
+                said.push(format!("the {} change moved to bar {nb} (its old place is no bar line now)", c.sig));
+            }
+            c.bar = nb;
+            self.time_changes.push(c);
+        }
+        for (i, lo, hi) in secs {
+            let a = self.nearest_bar(lo);
+            let b = self.nearest_bar(hi).max(a + 1) - 1;
+            let moved = self.tick_of_bar(a) != lo || self.tick_of_bar(b + 1) != hi;
+            let s = &mut self.sections[i];
+            if moved {
+                said.push(format!("section {} moved to bars {a}-{b} (its old start or end is no bar line now)", s.name));
+            }
+            s.start_bar = a;
+            s.end_bar = b;
+        }
+        self.drop_redundant_time_changes();
+        said
+    }
+
+    /// Remove the change at bar `bar` (2 or later): its bars take the
+    /// signature before it ([`Song::set_time_sig_at`]). False when there is none.
+    pub fn remove_time_sig_at(&mut self, bar: u32) -> Option<Vec<String>> {
+        if bar < 2 || !self.time_changes.iter().any(|c| c.bar == bar) {
+            return None;
+        }
+        let before = self.sig_at_bar(bar - 1);
+        let said = self.set_time_sig_at(bar, before);
+        self.time_changes.retain(|c| c.bar != bar);
+        Some(said)
+    }
+
+    /// Drop changes that repeat the signature before them (kept when they
+    /// carry comments or attributes, as written).
+    fn drop_redundant_time_changes(&mut self) {
+        let mut prev = self.time_sig;
+        self.time_changes.sort_by_key(|c| c.bar);
+        self.time_changes.dedup_by_key(|c| c.bar);
+        self.time_changes.retain(|c| {
+            let keep = c.sig != prev || !c.comments.is_empty() || !c.attrs.is_empty();
+            prev = c.sig;
+            keep
+        });
+    }
+
+    /// The signature of every bar from 1 to `bars`, each with the TIME line
+    /// written there (for [`Song::splice_bars`]).
+    fn bar_sigs(&self, bars: u32) -> Vec<(TimeSig, Option<TimeChange>)> {
+        (1..=bars).map(|b| (self.sig_at_bar(b), self.time_changes.iter().find(|c| c.bar == b).cloned())).collect()
+    }
+
+    /// Edit the bar map only: remove `remove` bars at bar `at` and put bars
+    /// of the signatures `insert` there. The bars around keep their
+    /// signatures (TIME lines move with their bars; a bar that no longer
+    /// follows its own signature gets a TIME line). Ticks, notes and
+    /// sections are the caller's.
+    pub fn splice_bars(&mut self, at: u32, remove: u32, insert: &[TimeSig]) {
+        let at = at.max(1);
+        let last = self.time_changes.last().map(|c| c.bar).unwrap_or(1);
+        let n = last.max(at + remove) + 1;
+        let mut bars = self.bar_sigs(n);
+        let from = (at - 1) as usize;
+        let to = (from + remove as usize).min(bars.len());
+        bars.splice(from..to, insert.iter().map(|s| (*s, None)));
+        self.time_sig = bars[0].0;
+        self.time_changes.clear();
+        let mut prev = bars[0].0;
+        for (i, (sig, origin)) in bars.into_iter().enumerate().skip(1) {
+            let bar = i as u32 + 1;
+            match origin {
+                Some(mut c) => {
+                    c.bar = bar;
+                    self.time_changes.push(c);
+                }
+                None if sig != prev => self.time_changes.push(TimeChange::new(bar, sig)),
+                None => {}
+            }
+            prev = sig;
+        }
+    }
+
+    /// Lay the bar map out from signature changes at ticks (bar 1's
+    /// signature, then (tick, signature) pairs in order). A change that
+    /// falls inside a bar shortens that bar to end there when the part is
+    /// a whole number of sixteenths, else it moves to the nearest bar line.
+    pub fn set_time_map_from_ticks(&mut self, first: TimeSig, changes: &[(Tick, TimeSig)]) {
+        self.time_sig = first;
+        self.time_changes.clear();
+        for &(tick, sig) in changes {
+            if tick == 0 {
+                self.time_sig = sig;
+                continue;
+            }
+            let b = self.bar_at(tick);
+            let start = self.tick_of_bar(b);
+            let bar = if start == tick {
+                b
+            } else if let Some(short) = TimeSig::of_length(tick - start) {
+                self.put_time_change(b, short);
+                b + 1
+            } else {
+                self.nearest_bar(tick).max(2)
+            };
+            self.put_time_change(bar, sig);
+        }
+        self.drop_redundant_time_changes();
+    }
+
+    /// Set the signature from `bar` on without moving anything else.
+    fn put_time_change(&mut self, bar: u32, sig: TimeSig) {
+        self.time_changes.retain(|c| c.bar <= bar);
+        if bar <= 1 {
+            self.time_sig = sig;
+            self.time_changes.clear();
+        } else if let Some(c) = self.time_changes.iter_mut().find(|c| c.bar == bar) {
+            c.sig = sig;
+        } else {
+            self.time_changes.push(TimeChange::new(bar, sig));
+        }
     }
 
     /// Tempo in effect at `tick`.
@@ -750,5 +1158,162 @@ mod tests {
         assert!(s.remove_tempo_at(bar3));
         assert!(!s.remove_tempo_at(0), "the initial tempo stays");
         assert_eq!(s.tempos.len(), 2);
+    }
+
+    /// 4/4 bars 1-2, a 2/4 bar 3, 6/8 bars 4-5, 4/4 from bar 6.
+    fn three_changes() -> Song {
+        Song { time_changes: vec![TimeChange::new(3, TimeSig { num: 2, den: 4 }), TimeChange::new(4, TimeSig { num: 6, den: 8 }), TimeChange::new(6, TimeSig { num: 4, den: 4 })], ..Default::default() }
+    }
+
+    #[test]
+    fn the_bar_map_goes_both_ways_in_every_bar() {
+        let s = three_changes();
+        let q = PPQ as Tick;
+        let starts = [0, 4 * q, 8 * q, 10 * q, 13 * q, 16 * q, 20 * q, 24 * q];
+        for (i, &t) in starts.iter().enumerate() {
+            let bar = i as u32 + 1;
+            assert_eq!(s.tick_of_bar(bar), t, "bar {bar}");
+            assert_eq!(s.bar_at(t), bar);
+            assert_eq!(s.bar_beat(t), (bar, 1.0));
+            let len = s.bar_ticks(bar);
+            assert_eq!(starts.get(i + 1).map(|n| n - t).unwrap_or(4 * q), len, "length of bar {bar}");
+            // every eighth inside the bar, there and back
+            for off in (0..len).step_by(q as usize / 2) {
+                let (b, beat) = s.bar_beat(t + off);
+                assert_eq!(b, bar);
+                assert_eq!(s.tick_at(b, beat), t + off);
+            }
+            assert_eq!(s.bar_beat(t + len - 1).0, bar, "the last tick of bar {bar}");
+        }
+        assert_eq!(s.sig_at_bar(4), TimeSig { num: 6, den: 8 });
+        assert_eq!(s.sig_at(12 * q), TimeSig { num: 6, den: 8 });
+        assert_eq!(s.sig_at(9 * q), TimeSig { num: 2, den: 4 });
+        assert_eq!(s.sig_at(100 * q), TimeSig::default());
+        assert!(s.is_bar_line(10 * q) && !s.is_bar_line(11 * q));
+        assert_eq!(s.nearest_bar(11 * q), 4);
+        assert_eq!(s.nearest_bar(12 * q), 5);
+        let lines: Vec<u32> = s.bar_lines(9 * q, 20 * q).iter().map(|l| l.0).collect();
+        assert_eq!(lines, vec![4, 5, 6]);
+        let mut n = s.clone();
+        n.tracks.push(Track::new("t", 0, 0));
+        n.tracks[0].notes.push(Note::new(13 * q, 1, 60, 100));
+        assert_eq!(n.length_bars(), 5);
+        n.tracks[0].notes[0].start = 16 * q;
+        assert_eq!(n.length_bars(), 6);
+    }
+
+    #[test]
+    fn a_change_on_bar_one_is_the_header() {
+        let a = crate::parse_score("time_signature: 4/4\n## TIME 1 3/4\n## TIME 3 4/4\n## TRACK 0 \"a\"\n003:01.00 C4 1 v100\n").unwrap();
+        let b = crate::parse_score("time_signature: 3/4\n## TIME 3 4/4\n## TRACK 0 \"a\"\n003:01.00 C4 1 v100\n").unwrap();
+        assert_eq!(a.time_sig, TimeSig { num: 3, den: 4 });
+        assert_eq!(a.time_changes, b.time_changes);
+        assert_eq!(a.tracks[0].notes, b.tracks[0].notes);
+        assert_eq!(a.tracks[0].notes[0].start, 6 * PPQ as Tick);
+        assert_eq!(crate::write_score(&a), crate::write_score(&b));
+    }
+
+    #[test]
+    fn a_song_without_time_lines_counts_as_before() {
+        let mut s = Song::default();
+        let q = PPQ as Tick;
+        for bar in 1..40u32 {
+            assert_eq!(s.tick_of_bar(bar), (bar as Tick - 1) * 4 * q);
+        }
+        assert_eq!(s.bar_beat(4 * q * 7 + 3 * q / 2), (8, 2.5));
+        assert_eq!(s.tick_at(1, 9.0), 8 * q, "a beat past the bar runs on");
+        s.time_sig = TimeSig { num: 3, den: 4 };
+        assert_eq!(s.tick_of_bar(5), 12 * q);
+        assert_eq!(s.length_bars(), 1);
+    }
+
+    #[test]
+    fn clicks_follow_the_signature() {
+        let acc = |num, den| (0..num as u32).map(|k| TimeSig { num, den }.click_accent(k)).collect::<Vec<_>>();
+        use Accent::*;
+        assert_eq!(acc(4, 4), vec![Bar, Beat, Beat, Beat]);
+        assert_eq!(acc(3, 4), vec![Bar, Beat, Beat]);
+        assert_eq!(acc(6, 8), vec![Bar, Beat, Beat, Group, Beat, Beat]);
+        assert_eq!(acc(5, 4), vec![Bar, Beat, Beat, Group, Beat]);
+        assert_eq!(acc(7, 8), vec![Bar, Beat, Group, Beat, Group, Beat, Beat]);
+        assert_eq!(acc(12, 8).iter().filter(|a| **a == Group).count(), 3);
+        assert_eq!(TimeSig { num: 6, den: 8 }.click_ticks(), PPQ as Tick / 2);
+        let s = three_changes();
+        let q = PPQ as Tick;
+        let mut t = 0.0;
+        let mut clicks = Vec::new();
+        while t < 17.0 * q as f64 {
+            let (c, a) = s.click_at_or_after(t);
+            clicks.push((c, a));
+            t = c as f64 + 1.0;
+        }
+        // 4 + 4 quarters, 2 quarters, 6 + 6 eighths, then quarters
+        assert_eq!(clicks.iter().filter(|c| c.0 < 10 * q).count(), 10);
+        assert_eq!(clicks.iter().filter(|c| c.0 >= 10 * q && c.0 < 16 * q).count(), 12);
+        assert_eq!(clicks.iter().find(|c| c.0 == 10 * q).unwrap().1, Bar);
+        assert_eq!(clicks.iter().find(|c| c.0 == 10 * q + 3 * q / 2).unwrap().1, Group);
+        assert_eq!(clicks.iter().find(|c| c.0 == 10 * q + q / 2).unwrap().1, Beat);
+        assert_eq!(clicks.iter().find(|c| c.0 == 8 * q).unwrap().1, Bar);
+        assert_eq!(s.click_at_or_after(8.5 * q as f64), (9 * q, Beat));
+    }
+
+    #[test]
+    fn a_new_signature_rebars_what_follows() {
+        let q = PPQ as Tick;
+        let mut s = Song::default();
+        s.time_changes.push(TimeChange::new(9, TimeSig { num: 6, den: 8 }));
+        s.sections.push(Section { name: "A".into(), start_bar: 5, end_bar: 8, ..Default::default() });
+        s.sections.push(Section { name: "B".into(), start_bar: 9, end_bar: 10, ..Default::default() });
+        // bars 5-8 become 2/4: bar 9 (tick 32 q) is bar 13 now
+        let said = s.set_time_sig_at(5, TimeSig { num: 2, den: 4 });
+        assert!(said.is_empty(), "{said:?}");
+        assert_eq!(s.time_changes.iter().map(|c| (c.bar, c.sig.num)).collect::<Vec<_>>(), vec![(5, 2), (13, 6)]);
+        assert_eq!((s.sections[0].start_bar, s.sections[0].end_bar), (5, 12));
+        assert_eq!((s.sections[1].start_bar, s.sections[1].end_bar), (13, 14));
+        assert_eq!(s.tick_of_bar(13), 32 * q);
+        // 3/4 from bar 5: 32 q is no bar line (5 bars of 3/4 end at 31 q)
+        let said = s.set_time_sig_at(5, TimeSig { num: 3, den: 4 });
+        assert_eq!(said.len(), 3, "{said:?}");
+        assert_eq!(s.time_changes.iter().map(|c| c.bar).collect::<Vec<_>>(), vec![5, 10]);
+        // setting the signature before it drops the change
+        let mut t = Song::default();
+        t.set_time_sig_at(3, TimeSig { num: 3, den: 4 });
+        t.set_time_sig_at(3, TimeSig::default());
+        assert!(t.time_changes.is_empty());
+        t.set_time_sig_at(3, TimeSig { num: 3, den: 4 });
+        assert!(t.remove_time_sig_at(3).is_some());
+        assert!(t.time_changes.is_empty());
+        assert!(t.remove_time_sig_at(3).is_none());
+    }
+
+    #[test]
+    fn splicing_bars_keeps_their_signatures() {
+        let mut s = three_changes();
+        // two 3/4 bars before bar 4: the 6/8 bars move to 6-7
+        s.splice_bars(4, 0, &[TimeSig { num: 3, den: 4 }; 2]);
+        let m: Vec<(u32, String)> = s.time_changes.iter().map(|c| (c.bar, c.sig.to_string())).collect();
+        assert_eq!(m, vec![(3, "2/4".into()), (4, "3/4".into()), (6, "6/8".into()), (8, "4/4".into())]);
+        // delete the first 6/8 bar and the 3/4 bars: the second 6/8 bar keeps its signature
+        s.splice_bars(4, 3, &[]);
+        let m: Vec<(u32, String)> = s.time_changes.iter().map(|c| (c.bar, c.sig.to_string())).collect();
+        assert_eq!(m, vec![(3, "2/4".into()), (4, "6/8".into()), (5, "4/4".into())]);
+        // a pickup: one bar of 1/4 in front
+        let mut p = Song::default();
+        p.splice_bars(1, 0, &[TimeSig { num: 1, den: 4 }]);
+        assert_eq!(p.time_sig, TimeSig { num: 1, den: 4 });
+        assert_eq!(p.time_changes, vec![TimeChange::new(2, TimeSig::default())]);
+        assert_eq!(p.tick_of_bar(2), PPQ as Tick);
+    }
+
+    #[test]
+    fn a_map_from_ticks_shortens_a_bar_a_change_falls_in() {
+        let q = PPQ as Tick;
+        let mut s = Song::default();
+        s.set_time_map_from_ticks(TimeSig::default(), &[(8 * q, TimeSig { num: 3, den: 4 }), (14 * q, TimeSig::default())]);
+        assert_eq!(s.time_changes.iter().map(|c| c.bar).collect::<Vec<_>>(), vec![3, 5]);
+        // a change half way through bar 2: bar 2 becomes 2/4
+        s.set_time_map_from_ticks(TimeSig::default(), &[(6 * q, TimeSig { num: 3, den: 4 })]);
+        assert_eq!(s.time_changes.iter().map(|c| (c.bar, c.sig.to_string())).collect::<Vec<_>>(), vec![(2, "2/4".to_string()), (3, "3/4".to_string())]);
+        assert_eq!(s.tick_of_bar(3), 6 * q);
     }
 }
