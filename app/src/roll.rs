@@ -86,6 +86,10 @@ pub struct RollView {
     pub marks: Vec<SnapMark>,
     /// The document revision the marks belong to: any other edit clears them.
     marks_rev: u64,
+    /// A tutorial step's guide notes on the selected track that no real
+    /// note matches yet, set by the caller every frame: dashed outlines in
+    /// the accent colour, no fill; a click inside one adds exactly it.
+    pub guide: Vec<Note>,
 }
 
 /// A note a snap moved, for the roll's highlight.
@@ -169,7 +173,7 @@ pub fn notes_in_rect(notes: &[Note], map: &engine::arrange::RepeatMap, drums: bo
 
 impl Default for RollView {
     fn default() -> Self {
-        RollView { px_per_beat: 48.0, row_h: if crate::platform::touch_first() { 18.0 } else { 10.0 }, scroll_x: 0.0, scroll_pitch: 84.0, follow: true, follow_pref: true, selection: HashSet::new(), loop_range: None, drag: None, ctx_note: None, ctx_empty: None, ctx_header: None, tempo_buf: 120.0, time_buf: score::TimeSig::default(), can_paste: false, select_mode: false, key: None, shade_scale: true, reveal_at: None, view: Vec2::new(800.0, 500.0), show_volume: false, show_pan: false, auto_drag: None, vel_drag: false, hover_selected: false, show_ghosts: true, repeats: Default::default(), snap_time: true, marks: Vec::new(), marks_rev: 0 }
+        RollView { px_per_beat: 48.0, row_h: if crate::platform::touch_first() { 18.0 } else { 10.0 }, scroll_x: 0.0, scroll_pitch: 84.0, follow: true, follow_pref: true, selection: HashSet::new(), loop_range: None, drag: None, ctx_note: None, ctx_empty: None, ctx_header: None, tempo_buf: 120.0, time_buf: score::TimeSig::default(), can_paste: false, select_mode: false, key: None, shade_scale: true, reveal_at: None, view: Vec2::new(800.0, 500.0), show_volume: false, show_pan: false, auto_drag: None, vel_drag: false, hover_selected: false, show_ghosts: true, repeats: Default::default(), snap_time: true, marks: Vec::new(), marks_rev: 0, guide: Vec::new() }
     }
 }
 
@@ -209,6 +213,8 @@ pub enum RollAction {
     /// New automation points of the selected track for lane `param`
     /// (`volume`, `pan`), with the undo label.
     SetLanePoints { param: &'static str, points: Vec<(Tick, f32)>, label: &'static str },
+    /// A click inside a guide note's outline: add exactly this note.
+    AddGuide(Note),
 }
 
 /// An automation lane of the roll: its parameter, label, value range and
@@ -638,6 +644,15 @@ impl RollView {
             None
         };
 
+        // a guide note's outline: where it is first played, its length wide
+        // (at least 6 points), its row tall
+        let guide_rect = |g: &Note| {
+            let x0 = x_of(g.start as f32);
+            let x1 = (x0 + g.dur as f32 * px_per_tick).max(x0 + 6.0);
+            let y = y_of(g.pitch as f32 + 1.0);
+            Rect::from_min_max(Pos2::new(x0, y), Pos2::new(x1, y + row_h))
+        };
+
         // --- automation lanes (volume, pan): click adds a point, drag moves
         // one (a drag on empty lane places one), right-click / long press
         // removes, double-click clears
@@ -980,6 +995,10 @@ impl RollView {
                             self.selection.clear();
                             self.selection.insert(i);
                         }
+                    } else if let Some(g) = self.guide.iter().find(|g| guide_rect(g).contains(pos)).filter(|_| track.is_some() && !ctrl) {
+                        // inside a guide note's outline: exactly that note
+                        self.selection.clear();
+                        action = RollAction::AddGuide(g.clone());
                     } else if track.is_some() && !ctrl {
                         // Ctrl is for the selection: Ctrl+click on empty space adds nothing
                         let t = tick_at(pos.x) as Tick;
@@ -1366,6 +1385,20 @@ impl RollView {
         }
         for n in extra {
             draw_note(n, Color32::from_rgb(255, 230, 60), None, sel_is_drums);
+        }
+        // guide notes still open: a dashed accent outline, no fill (the
+        // faint other-track ghosts are filled, snap marks solid)
+        if track.is_some() {
+            let gp = painter.with_clip_rect(grid);
+            for g in &self.guide {
+                // a gap at each end, so outlines in a row stay apart
+                let r = guide_rect(g).shrink2(Vec2::new(2.0, 1.0));
+                if r.max.x < grid.min.x || r.min.x > grid.max.x || r.max.y < grid.min.y || r.min.y > grid.max.y {
+                    continue;
+                }
+                let pts = [r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom(), r.left_top()];
+                gp.extend(egui::Shape::dashed_line(&pts, Stroke::new(1.5_f32, crate::theme::ACCENT), 4.0, 3.0));
+            }
         }
         // notes a snap just moved: a fading ghost where each was, an accent
         // outline where it is now

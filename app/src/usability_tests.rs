@@ -327,8 +327,8 @@ fn repeats_map_the_playhead_recording_and_midi_export_to_written_bars() {
 fn every_tutorial_links_to_a_manual_section_and_the_manual_images_exist() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
     let manual = std::fs::read_to_string(root.join("docs/manual.md")).unwrap();
-    // GitHub's anchors: the heading in lower case, spaces as dashes
-    let anchors: Vec<String> = manual.lines().filter_map(|l| l.strip_prefix("## ")).map(|h| h.to_lowercase().chars().filter(|c| c.is_alphanumeric() || *c == ' ' || *c == '-').collect::<String>().replace(' ', "-")).collect();
+    // GitHub's anchors: the heading (## or ###) in lower case, spaces as dashes
+    let anchors: Vec<String> = manual.lines().filter_map(|l| l.strip_prefix("## ").or_else(|| l.strip_prefix("### "))).map(|h| h.to_lowercase().chars().filter(|c| c.is_alphanumeric() || *c == ' ' || *c == '-').collect::<String>().replace(' ', "-")).collect();
     for t in crate::tutorial::tutorials() {
         assert!(anchors.iter().any(|a| a == t.manual), "tutorial {} links to #{}, not a heading of docs/manual.md", t.id, t.manual);
     }
@@ -643,4 +643,23 @@ fn a_transposed_ghost_pass_edits_the_written_notes() {
     // dragging the ghost up a row moves the written note up a semitone
     let act = rig.drag(at, egui::pos2(at.x, at.y - rig.roll.row_h));
     assert!(matches!(act, crate::roll::RollAction::MoveSelected { dt: 0, dp: 1 }), "{act:?}");
+}
+
+/// Wave T: a click inside a guide note's outline (anywhere along it) adds
+/// exactly that note; a click a row away adds a normal note at the pointer.
+#[test]
+fn a_click_inside_a_guide_outline_adds_exactly_that_note() {
+    let q = PPQ as Tick;
+    let mut rig = RollRig::new(&[]);
+    let g = Note::new(4 * q, 2 * q, 64, 100);
+    rig.roll.guide = vec![g.clone()];
+    rig.frame(Vec::new());
+    let act = rig.click(egui::pos2(rig.x(5 * q) + 3.0, rig.y(64)));
+    assert!(matches!(&act, crate::roll::RollAction::AddGuide(n) if *n == g), "{act:?}");
+    let act = rig.click(egui::pos2(rig.x(5 * q) + 3.0, rig.y(65)));
+    assert!(matches!(act, crate::roll::RollAction::AddNote { start, pitch: 65 } if start == 5 * q), "{act:?}");
+    // matched (no longer passed in): a click there is a normal one
+    rig.roll.guide.clear();
+    let act = rig.click(egui::pos2(rig.x(5 * q) + 3.0, rig.y(64)));
+    assert!(matches!(act, crate::roll::RollAction::AddNote { start, pitch: 64 } if start == 5 * q), "{act:?}");
 }

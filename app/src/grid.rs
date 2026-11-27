@@ -21,11 +21,16 @@ pub struct GridView {
     tempo_buf: f64,
     /// The signature being edited in a bar row's menu.
     time_buf: score::TimeSig,
+    /// A tutorial step's guide notes no real note matches yet, and their
+    /// track; set by the caller every frame. An empty cell where one starts
+    /// shows it in the accent colour inside a dashed outline, and a click
+    /// there adds exactly that note.
+    pub guide: Option<(usize, Vec<score::Note>)>,
 }
 
 impl Default for GridView {
     fn default() -> Self {
-        GridView { row: 0, col: 0, step: 1, scroll_to_cursor: true, follow_play: false, scroll_to_row: None, tempo_buf: 120.0, time_buf: score::TimeSig::default() }
+        GridView { row: 0, col: 0, step: 1, scroll_to_cursor: true, follow_play: false, scroll_to_row: None, tempo_buf: 120.0, time_buf: score::TimeSig::default(), guide: None }
     }
 }
 
@@ -36,6 +41,8 @@ pub enum GridAction {
     SetTempo { tick: Tick, bpm: Option<f64> },
     /// Set (Some) or remove (None) the time signature from written bar `bar` on.
     SetTimeSig { bar: u32, sig: Option<score::TimeSig> },
+    /// A click on a guide note's cell (row, track): add exactly this note.
+    AddGuide(usize, usize, score::Note),
 }
 
 impl GridView {
@@ -164,7 +171,13 @@ impl GridView {
                             }
                         };
                         let c = PALETTE[ti % PALETTE.len()];
-                        let mut rt = RichText::new(text).monospace().color(if hi > lo { c } else { Color32::from_gray(70) });
+                        // an empty cell where an open guide note starts
+                        let guide = if hi == lo { self.guide.as_ref().filter(|(gt, _)| *gt == ti).and_then(|(_, g)| g.iter().find(|n| n.start >= tick && n.start < tick + step_ticks)) } else { None };
+                        let text = match guide {
+                            Some(g) => format!("{:<6} ···", score::notes::note_text(g, tr.is_percussion(), score::notes::key_at(song, g.start).as_ref())),
+                            None => text,
+                        };
+                        let mut rt = RichText::new(text).monospace().color(if hi > lo { c } else if guide.is_some() { crate::theme::ACCENT } else { Color32::from_gray(70) });
                         if self.row == r && self.col == ti {
                             rt = rt.background_color(Color32::from_rgb(60, 90, 140));
                         } else if is_play {
@@ -174,7 +187,15 @@ impl GridView {
                         } else if is_beat {
                             rt = rt.background_color(Color32::from_gray(38));
                         }
-                        if ui.add_sized([col_w, row_h], egui::Label::new(rt).sense(egui::Sense::click())).clicked() {
+                        let cell = ui.add_sized([col_w, row_h], egui::Label::new(rt).sense(egui::Sense::click()));
+                        if let Some(g) = guide {
+                            let rr = cell.rect.shrink(1.0);
+                            let pts = [rr.left_top(), rr.right_top(), rr.right_bottom(), rr.left_bottom(), rr.left_top()];
+                            ui.painter().extend(egui::Shape::dashed_line(&pts, egui::Stroke::new(1.5_f32, crate::theme::ACCENT), 4.0, 3.0));
+                            if cell.on_hover_text("A guide note: click to add it").clicked() {
+                                action = GridAction::AddGuide(r, ti, g.clone());
+                            }
+                        } else if cell.clicked() {
                             action = GridAction::SetCursor(r, ti);
                         }
                     }

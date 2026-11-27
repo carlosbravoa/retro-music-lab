@@ -40,6 +40,16 @@ impl App {
         self.set_status(format!("{name} plays again as entry {} of the order{extra}", at + 1));
     }
 
+    /// "+ section": a section named by the name box (else S1, S2...)
+    /// covering the Assist tab's bar range.
+    pub fn add_section_from_bars(&mut self) {
+        let (a, b) = self.assist.bars;
+        let n = self.doc.song().sections.len();
+        let name = if self.arr.new_name.trim().is_empty() { format!("S{}", n + 1) } else { self.arr.new_name.trim().to_string() };
+        self.doc.edit(format!("add section {name}"), |s| s.sections.push(Section { name, start_bar: a, end_bar: b.max(a), repeat: 1, ..Default::default() }));
+        self.arr.new_name.clear();
+    }
+
     /// Change play order entry `i` with `f`, as one undo step (`label`).
     pub fn edit_entry(&mut self, label: &str, f: impl FnOnce(&mut Vec<score::PlayEntry>)) {
         self.doc.edit(label, |s| f(&mut s.play));
@@ -449,10 +459,7 @@ fn sections_row(ui: &mut egui::Ui, app: &mut App) {
         // add a section from the assist bar range
         ui.add(egui::TextEdit::singleline(&mut app.arr.new_name).desired_width(50.0).hint_text("name"));
         if ui.button("+ section").on_hover_text("Add a section covering the Assist bar range").clicked() {
-            let (a, b) = app.assist.bars;
-            let name = if app.arr.new_name.trim().is_empty() { format!("S{}", sections.len() + 1) } else { app.arr.new_name.trim().to_string() };
-            app.doc.edit(format!("add section {name}"), |s| s.sections.push(Section { name, start_bar: a, end_bar: b.max(a), repeat: 1, ..Default::default() }));
-            app.arr.new_name.clear();
+            app.add_section_from_bars();
         }
         if let Some(i) = app.arr.selected.filter(|i| *i < sections.len()) {
             ui.separator();

@@ -745,7 +745,7 @@ impl App {
                     }
                 });
                 ui.menu_button("Help", |ui| {
-                    ui.menu_button("Tutorials", |ui| self.tutorial_list(ui, false));
+                    ui.menu_button("Tutorials", |ui| self.tutorial_menu(ui));
                     if ui.button(sc("Keyboard shortcuts", "F1")).clicked() {
                         self.uist.show_help = !self.uist.show_help;
                         ui.close();
@@ -962,9 +962,16 @@ impl App {
                 self.roll.repeats = repeats.clone();
                 self.roll.snap_time = self.snap_time;
                 self.roll.expire_marks(self.doc.revision);
+                self.roll.guide = self.open_guide(self.selected);
                 let roll_t0 = std::time::Instant::now();
                 let roll_action = self.roll.show(ui, self.doc.song(), self.selected, played, playing, self.quant.ticks(), &extra, ann.as_ref());
                 self.roll_time = roll_t0.elapsed();
+                if std::mem::take(&mut self.tut.reveal) {
+                    // the roll knows its size now: bring the guide notes into view
+                    self.reveal_guide();
+                    self.tut.reveal = false;
+                    ctx.request_repaint();
+                }
                 match roll_action {
                     RollAction::Seek(t) => match repeats.played_end() {
                         // past the end of a play order: the bars there are not played
@@ -1039,11 +1046,17 @@ impl App {
                     RollAction::SetTimeSig { bar, sig: Some(sig) } => self.set_time_sig(bar, sig),
                     RollAction::SetTimeSig { bar, sig: None } => self.remove_time_sig(bar),
                     RollAction::SetLanePoints { param, points, label } => self.set_lane_points(param, points, label),
+                    RollAction::AddGuide(n) => {
+                        if let Some(ti) = self.selected {
+                            self.add_guide_note(ti, &n);
+                        }
+                    }
                     RollAction::None => {}
                 }
             }
             View::Grid => {
                 self.grid.follow_play = playing && self.roll.follow_pref;
+                self.grid.guide = self.guide_marks().map(|(t, _)| (t, self.open_guide(Some(t))));
                 match self.grid.show(ui, self.doc.song(), pos, self.quant.ticks(), self.selected) {
                     GridAction::SetCursor(r, c) => {
                         self.grid.row = r;
@@ -1053,6 +1066,12 @@ impl App {
                     GridAction::SetTempo { tick, bpm } => self.set_tempo_change(tick, bpm),
                     GridAction::SetTimeSig { bar, sig: Some(sig) } => self.set_time_sig(bar, sig),
                     GridAction::SetTimeSig { bar, sig: None } => self.remove_time_sig(bar),
+                    GridAction::AddGuide(r, c, n) => {
+                        self.grid.row = r;
+                        self.grid.col = c;
+                        self.selected = Some(c);
+                        self.add_guide_note(c, &n);
+                    }
                     GridAction::None => {}
                 }
             }
@@ -1087,15 +1106,17 @@ impl App {
         let unsaved = self.leftover_slots();
         let recent: Vec<String> = self.settings.recent.iter().take(5).cloned().collect();
         // rough content height so the block sits a little above centre
-        let content_h = 120.0 + rows as f32 * (CARD.y + GAP) + 60.0 + if unsaved.is_empty() { 0.0 } else { 16.0 + 22.0 * unsaved.len() as f32 } + if recent.is_empty() { 0.0 } else { 30.0 + 22.0 * recent.len() as f32 } + 40.0;
-        let top = ((ui.available_height() - content_h) * 0.4).max(16.0);
+        // a short window (a tablet) gets less air between the blocks
+        let gap_y = if ui.available_height() < 720.0 { 12.0 } else { 22.0 };
+        let content_h = 120.0 + rows as f32 * (CARD.y + GAP) + 60.0 + if unsaved.is_empty() { 0.0 } else { 16.0 + 22.0 * unsaved.len() as f32 } + 130.0 + if recent.is_empty() || ui.available_width() >= 1000.0 { 0.0 } else { 30.0 + 22.0 * recent.len() as f32 } + 40.0;
+        let top = ((ui.available_height() - content_h) * 0.4).max(if gap_y < 22.0 { 6.0 } else { 16.0 });
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
         ui.add_space(top);
         ui.vertical_centered(|ui| {
             ui.label(RichText::new("Retro Music Lab").size(34.0).strong());
             ui.add_space(2.0);
             ui.label(RichText::new("NES, Game Boy, C64, Atari and MIDI, made easy.").size(15.0).color(TEXT_DIM));
-            ui.add_space(22.0);
+            ui.add_space(gap_y);
             ui.label(RichText::new("START A NEW SONG WITH").small().color(TEXT_DIM));
             ui.add_space(8.0);
 
@@ -1129,7 +1150,7 @@ impl App {
                 self.load_song(engine::presets::start_song(chip), None, format!("New {} song: track 1 is selected. {how}", chips::presets::chip_display_name(chip)));
             }
 
-            ui.add_space(14.0);
+            ui.add_space(if gap_y < 22.0 { 8.0 } else { 14.0 });
             let btn = |t: &str| egui::Button::new(RichText::new(t).size(14.0)).min_size(Vec2::new(132.0, 34.0));
             let row_w = 4.0 * 132.0 + 3.0 * GAP;
             ui.horizontal_wrapped(|ui| {
@@ -1161,13 +1182,43 @@ impl App {
                 }
             }
 
-            ui.add_space(22.0);
-            ui.label(RichText::new("LEARN").small().color(TEXT_DIM));
-            ui.add_space(4.0);
-            self.tutorial_list(ui, true);
+            // LEARN (the tutorials in three groups side by side) with RECENT
+            // beside it when the window is wide enough, so both fit a
+            // tablet's height; else RECENT under it
+            ui.add_space(gap_y);
+            let (col_w, recent_w, gap) = (212.0, 200.0, 24.0);
+            let learn_w = 3.0 * col_w + 2.0 * 14.0;
+            let side = !recent.is_empty() && ui.available_width() >= learn_w + gap + recent_w;
+            if side {
+                ui.horizontal_top(|ui| {
+                    ui.add_space((ui.available_width() - (learn_w + gap + recent_w)).max(0.0) / 2.0);
+                    ui.allocate_ui_with_layout(Vec2::new(learn_w, 0.0), egui::Layout::top_down(egui::Align::Center), |ui| {
+                        ui.set_width(learn_w);
+                        ui.label(RichText::new("LEARN").small().color(TEXT_DIM));
+                        ui.add_space(4.0);
+                        self.learn_block(ui, col_w);
+                    });
+                    ui.add_space(gap);
+                    ui.allocate_ui_with_layout(Vec2::new(recent_w, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+                        ui.set_width(recent_w);
+                        ui.label(RichText::new("RECENT").small().color(TEXT_DIM));
+                        ui.add_space(4.0);
+                        for r in &recent {
+                            let name = std::path::Path::new(r).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| r.clone());
+                            if ui.link(RichText::new(&name).size(14.0)).on_hover_text(r).clicked() {
+                                self.open(PathBuf::from(r));
+                            }
+                        }
+                    });
+                });
+            } else {
+                ui.label(RichText::new("LEARN").small().color(TEXT_DIM));
+                ui.add_space(4.0);
+                self.learn_block(ui, col_w);
+            }
 
-            if !recent.is_empty() {
-                ui.add_space(22.0);
+            if !recent.is_empty() && !side {
+                ui.add_space(gap_y);
                 ui.label(RichText::new("RECENT").small().color(TEXT_DIM));
                 ui.add_space(4.0);
                 for r in &recent {
@@ -1775,7 +1826,7 @@ impl App {
                         for (k, d) in [
                             ("Space", "play / stop"),
                             ("Ctrl+R", "record into the selected track (1-bar count-in); with Loop on, every pass adds notes. Notes are kept as played until Stop, which snaps them (Snap time, Snap key) as its own undo step and outlines the moved ones"),
-                            ("Help > Tutorials", "step-by-step guides: first beat, melody, accompaniment, sounds, arranging"),
+                            ("Help > Tutorials", "eight step-by-step guides in three groups (Start here, Write and arrange, Sound and mix), the suggested next one marked; dashed outlines in the roll and grid are a step's guide notes: click inside one to add it, or Fill it in for me"),
                             ("Home / End", "to start / to the last bar with notes (the roll scrolls there)"),
                             ("Ctrl+L", "loop on/off"),
                             ("Ctrl+M", "metronome"),

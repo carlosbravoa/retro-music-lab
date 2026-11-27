@@ -1768,17 +1768,26 @@ impl App {
     /// Snap key; selected and auditioned.
     pub fn roll_add_note(&mut self, start: Tick, pitch: u8) {
         let Some(ti) = self.selected else { return };
+        self.add_note_on(ti, start, pitch, self.quant.ticks());
+    }
+
+    /// Add a note of `dur` ticks on track `ti` (one undo step), its pitch
+    /// moved into the key with Snap key; selected when `ti` is the selected
+    /// track, and auditioned. A click on empty roll space and on a
+    /// tutorial's guide note both come here.
+    pub fn add_note_on(&mut self, ti: usize, start: Tick, pitch: u8, dur: Tick) {
         if ti >= self.doc.song().tracks.len() {
             return;
         }
-        let dur = self.quant.ticks();
         let vel = self.keymap.velocity;
         let p = self.snap_key_pitches(ti, start, &[pitch])[0];
         self.doc.edit("add note", |s| s.tracks[ti].notes.push(Note::new(start, dur, p, vel)));
         self.mark_written(ti, start, dur, vel, &[pitch], &[p]);
         let t = &self.doc.song().tracks[ti];
-        if let Some(i) = t.notes.iter().position(|n| n.start == start && n.pitch == p) {
-            self.roll.selection.insert(i);
+        if self.selected == Some(ti) {
+            if let Some(i) = t.notes.iter().position(|n| n.start == start && n.pitch == p) {
+                self.roll.selection.insert(i);
+            }
         }
         self.audition(ti as u16, p);
     }
@@ -2429,7 +2438,14 @@ fn parse_cli() -> Result<Cli> {
             "--mixer" => cli.mixer = true,
             "--check" => cli.check = true,
             "--all" => cli.check_all = true,
-            "--tutorial" => cli.tutorial = Some(args.next().context("--tutorial needs an id: first-beat|melody|accompany|sound|arrange")?),
+            "--tutorial" => {
+                let ids = tutorial::list_order().into_iter().map(|i| tutorial::tutorials()[i].id).collect::<Vec<_>>().join("|");
+                let id = args.next().with_context(|| format!("--tutorial needs an id: {ids}"))?;
+                if !tutorial::tutorials().iter().any(|t| t.id == id) {
+                    anyhow::bail!("unknown tutorial {id}: {ids}");
+                }
+                cli.tutorial = Some(id);
+            }
             "--tab" => cli.tab = Some(args.next().context("--tab needs a tab: sound|assist|song|setup")?),
             "--picker" => cli.picker = Some(args.next().context("--picker needs a category: song|gm|chips|samples|presets")?),
             "--save" => cli.save = Some(PathBuf::from(args.next().context("--save needs a .score or .mid path")?)),
@@ -2450,7 +2466,7 @@ fn parse_cli() -> Result<Cli> {
             "--midi-in" => cli.midi_in = Some(args.next().context("--midi-in needs a port name substring or all")?),
             "--demo" => cli.demo = Some(args.next().context("--demo needs a chip: nes|gameboy|c64|atari|gm")?),
             "-h" | "--help" => {
-                println!("retromusiclab [song.score|song.mid] [--demo nes|gameboy|c64|atari|gm] [--play] [--check [--all]] [--save out.score|out.mid] [--export-midi out.mid] [--render out.wav|.flac|.mp3|.ogg [--seconds N] [--normalize] [--bits 16|24] [--quality low|standard|best]] [--stems DIR [--format wav|flac|mp3|ogg] [--normalize] [--bits 16|24] [--quality ...]] [--nsf out.nsf] [--grid] [--pads] [--mixer] [--tutorial id] [--picker song|gm|chips|samples|presets] [--tab sound|assist|song|setup] [--no-mcp] [--midi-out name (every track to that MIDI device, this run only)] [--midi-in name|all] [--scale N] [--size WxH (UI points)] [--screenshot out.ppm [--frames N]]");
+                println!("retromusiclab [song.score|song.mid] [--demo nes|gameboy|c64|atari|gm] [--play] [--check [--all]] [--save out.score|out.mid] [--export-midi out.mid] [--render out.wav|.flac|.mp3|.ogg [--seconds N] [--normalize] [--bits 16|24] [--quality low|standard|best]] [--stems DIR [--format wav|flac|mp3|ogg] [--normalize] [--bits 16|24] [--quality ...]] [--nsf out.nsf] [--grid] [--pads] [--mixer] [--tutorial first-beat|melody|jam|accompany|arrange|form|sound|mix] [--picker song|gm|chips|samples|presets] [--tab sound|assist|song|setup] [--no-mcp] [--midi-out name (every track to that MIDI device, this run only)] [--midi-in name|all] [--scale N] [--size WxH (UI points)] [--screenshot out.ppm [--frames N]]");
                 std::process::exit(0);
             }
             other if !other.starts_with('-') => cli.path = Some(PathBuf::from(other)),
@@ -2763,6 +2779,10 @@ pub fn run() -> Result<()> {
     }
     if let Some(id) = &cli.tutorial {
         app.start_tutorial_by_id(id);
+        // RML_TUTORIAL_STEP=<n>: open at step n (from 1), running the earlier steps' preparations
+        if let Some(n) = std::env::var("RML_TUTORIAL_STEP").ok().and_then(|v| v.trim().parse::<usize>().ok()) {
+            app.tutorial_jump(n.saturating_sub(1));
+        }
     }
     if let Some(t) = &cli.tab {
         app.uist.tab = match t.as_str() {

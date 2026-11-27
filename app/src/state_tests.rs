@@ -5,7 +5,7 @@
 //! `input_tests.rs`.
 
 use crate::*;
-use egui_sdl2_gl::sdl2::keyboard::Scancode;
+use egui_sdl2_gl::sdl2::keyboard::{Keycode, Mod, Scancode};
 
 fn app(preset: &str) -> (engine::AudioEngine, App) {
     let (eng, handle) = engine::create(48000, 256, None);
@@ -120,6 +120,21 @@ fn step_record_advances_writes_chords_and_leaves_rests() {
     assert!(app.play_pos() >= pos && app.play_pos() < pos + step);
 }
 
+/// A Ctrl shortcut, as the keyboard delivers it.
+fn ctrl_key(app: &mut App, sc: Scancode, k: Keycode) {
+    app.key_down(sc, Some(k), Mod::LCTRLMOD, false);
+}
+
+/// Render up to output frame `t` (`at` counts what was rendered), so a
+/// sequence of key presses keeps its timing over many calls.
+fn run_until(eng: &mut engine::AudioEngine, t: usize, at: &mut usize) {
+    if t > *at {
+        let n = (t - *at).div_ceil(256) * 256;
+        run(eng, n);
+        *at += n;
+    }
+}
+
 /// Satisfy the current tutorial step the way a user would, check it ticks
 /// off, then press Next.
 fn do_step(app: &mut App, eng: &mut engine::AudioEngine, tut: &str, si: usize, dir: &std::path::Path) {
@@ -213,6 +228,138 @@ fn do_step(app: &mut App, eng: &mut engine::AudioEngine, tut: &str, si: usize, d
             app.apply_variation(engine::arrange::Variation::Octave(1), "Octave up");
         }
         ("arrange", 3) => app.export_midi_to(dir.join("arrange.mid")),
+        // wave T: the three new tutorials, through the app's own actions
+        ("jam", 0) => {
+            ctrl_key(app, Scancode::L, Keycode::L);
+            if !app.metronome {
+                ctrl_key(app, Scancode::M, Keycode::M);
+            }
+        }
+        ("jam", 1) => {
+            // a click inside each outline (the roll's AddGuide)
+            let d = drums;
+            for n in app.open_guide(Some(d)) {
+                assert!(!app.tutorial_done());
+                app.add_guide_note(d, &n);
+            }
+        }
+        ("jam", 2) => {
+            // Select all in this bar (only bar 1 has notes), Ctrl+D three times
+            app.select_all();
+            assert_eq!(app.roll.selection.len(), 4);
+            for _ in 0..3 {
+                ctrl_key(app, Scancode::D, Keycode::D);
+            }
+        }
+        ("jam", 3) => {
+            // live hats on the eighths, a 64th late, over a loop pass
+            let beat = (48000.0 * 60.0 / app.doc.song().tempos[0].bpm) as usize;
+            let mut at = 0usize;
+            app.toggle_record();
+            run_until(eng, 4 * beat, &mut at); // the count-in bar
+            for k in 0..18 {
+                let t = 4 * beat + k * beat / 2 + beat / 16;
+                run_until(eng, t, &mut at);
+                app.note_down(Scancode::G);
+                run_until(eng, t + beat / 8, &mut at);
+                app.note_up(Scancode::G);
+                if k == 4 {
+                    assert!(!app.tutorial_done(), "not while recording");
+                }
+            }
+            app.toggle_record();
+            run(eng, 256);
+        }
+        ("jam", 4) => {
+            app.assist.strength = 1.0;
+            app.quantize_target();
+        }
+        ("jam", 5) => {
+            assert_eq!(app.selected, app.doc.song().tracks.iter().position(|t| t.name == "Bass"));
+            let open = app.open_guide(app.selected);
+            assert_eq!(open.iter().map(|n| n.pitch).collect::<Vec<_>>(), vec![45, 45, 41, 43], "A A F G in A minor");
+            app.fill_guide();
+        }
+        ("jam", 6) => {
+            ctrl_key(app, Scancode::H, Keycode::H);
+            app.note_down(Scancode::Q);
+            app.note_up(Scancode::Q);
+        }
+        ("jam", 7) => {
+            ctrl_key(app, Scancode::H, Keycode::H);
+            ctrl_key(app, Scancode::K, Keycode::K);
+            app.handle.send(Command::Play);
+            run(eng, 1024);
+            app.poll_tutorial();
+            app.note_down(Scancode::E);
+            app.note_up(Scancode::E);
+            app.stop();
+            run(eng, 256);
+        }
+        ("jam", 8) => record(app, eng, Scancode::W),
+        ("jam", 9) => {
+            app.doc.path = Some(dir.join("jam.score"));
+            app.save();
+        }
+        ("form", 0) => app.take_offer(tutorial::Offer::Demo { chip: "nes", bare: true }),
+        ("form", 1) => {
+            for (name, bars) in [("Verse", (1, 4)), ("Chorus", (5, 8))] {
+                app.assist.bars = bars;
+                app.arr.new_name = name.into();
+                app.add_section_from_bars();
+            }
+        }
+        ("form", 2) => {
+            app.select_section(0);
+            app.play_again(0, app.arr.entry);
+            app.select_section(1);
+            app.play_again(1, app.arr.entry);
+            let names: Vec<String> = app.doc.song().play.iter().map(|e| e.name.clone()).collect();
+            assert_eq!(names, ["Verse", "Chorus", "Verse", "Chorus"]);
+        }
+        ("form", 3) => app.edit_entry("entry 4 x2", |p| p[3].times = 2),
+        ("form", 4) => {
+            app.edit_entry("entry 4 transpose +1", |p| p[3].transpose = 1);
+            app.edit_entry("entry 4 transpose +2", |p| p[3].transpose = 2);
+        }
+        ("form", 5) => app.apply_key_pick(Some(1), key_ui::KeyPick::Set(engine::theory::Key::parse("C major").unwrap())),
+        ("form", 6) => play(app, eng),
+        ("mix", 0) => app.take_offer(tutorial::Offer::Demo { chip: "gm", bare: false }),
+        ("mix", 1) => app.uist.dock_set_shown(dock::Tab::Mixer, true),
+        ("mix", 2) => {
+            app.mixer_set(0, mixer_ui::Ctl::Vol, 80.0, true);
+            app.mixer_set(1, mixer_ui::Ctl::Vol, 120.0, true);
+            play(app, eng);
+        }
+        ("mix", 3) => {
+            app.mixer_set(0, mixer_ui::Ctl::Pan, -40.0, true);
+            app.mixer_set(1, mixer_ui::Ctl::Pan, 40.0, true);
+        }
+        ("mix", 4) => app.mixer_set(0, mixer_ui::Ctl::Reverb, 40.0, true),
+        ("mix", 5) => {
+            // the Song tab's Reverb room box
+            let room = score::reverb_type(app.doc.song());
+            let pick = *score::ReverbType::ALL.iter().find(|t| **t != room).unwrap();
+            app.doc.edit("reverb room", |s| score::set_reverb_type(s, pick));
+            app.push_mix();
+        }
+        ("mix", 6) => app.master_set(80.0, true),
+        ("mix", 7) => {
+            if sf2::find_soundfont().is_some() {
+                app.export_audio_to(dir.join("mix.wav"));
+                let ctx = egui::Context::default();
+                for _ in 0..600 {
+                    app.poll_export(&ctx);
+                    if app.export_job.is_none() {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+            } else {
+                // no SoundFont to render with here: the MIDI export sets the same flag
+                app.export_midi_to(dir.join("mix.mid"));
+            }
+        }
         _ => {}
     }
     assert!(app.tutorial_done(), "tutorial {tut}: step {} did not tick off", si + 1);
@@ -227,9 +374,18 @@ fn every_tutorial_reaches_its_last_step_through_what_it_waits_for() {
         app.selected = Some(0);
         // the melodic tutorials want a few notes to work on
         app.doc.edit("seed", |s| s.tracks[0].notes.push(Note::new(0, PPQ as Tick, 69, 100)));
+        if t.id == "mix" {
+            // no song yet: the first step offers the General MIDI demo
+            app.load_song(score::Song::default(), None, String::new());
+        }
+        let new = ["jam", "form", "mix"].contains(&t.id);
         app.start_tutorial(ti);
         for si in 0..t.steps.len() {
             assert_eq!(app.tut.active, Some((ti, si)), "tutorial {} out of step", t.id);
+            // the new tutorials' steps all start undone (but the optional last one of Song form)
+            if new && (t.id, si) != ("form", 7) {
+                assert!(!app.tutorial_done(), "tutorial {}: step {} is done before it was done", t.id, si + 1);
+            }
             do_step(&mut app, &mut eng, t.id, si, &dir);
         }
         assert_eq!(app.tut.active, None, "tutorial {} finished", t.id);
@@ -659,4 +815,113 @@ fn a_note_drawn_or_stepped_on_a_c_sharp_row_lands_on_d_with_snap_key() {
     app.note_up(Scancode::S);
     assert!(app.doc.song().tracks[0].notes.iter().any(|n| n.start == 0 && n.pitch == 50));
     assert_eq!(app.status_line, "C#3 → D3 (Snap key)");
+}
+
+#[test]
+fn tutorials_have_unique_ids_texts_touch_texts_and_levels() {
+    let tuts = tutorial::tutorials();
+    assert_eq!(tuts.len(), 8);
+    let mut ids: Vec<&str> = tuts.iter().map(|t| t.id).collect();
+    ids.sort_unstable();
+    ids.dedup();
+    assert_eq!(ids.len(), tuts.len(), "ids are unique");
+    for t in &tuts {
+        assert!(!t.title.is_empty() && !t.blurb.is_empty() && t.minutes > 0);
+        for (si, s) in t.steps.iter().enumerate() {
+            assert!(!s.title.is_empty() && !s.text.trim().is_empty(), "{} step {}", t.id, si + 1);
+            // a step that names a shortcut has tablet wording (the new ones)
+            if ["jam", "form", "mix"].contains(&t.id) && (s.text.contains("Ctrl+") || s.text.contains("Space")) {
+                assert!(tutorial::touch_text(t.id, si).is_some(), "{} step {} needs a touch text", t.id, si + 1);
+            }
+        }
+        for si in 0..64 {
+            if let Some(text) = tutorial::touch_text(t.id, si) {
+                assert!(si < t.steps.len(), "touch text for {} step {} that does not exist", t.id, si + 1);
+                assert!(!text.contains("Ctrl+"), "{} {si}: {text}", t.id);
+            }
+        }
+    }
+    let idx = |id: &str| tuts.iter().position(|t| t.id == id).unwrap();
+    let order: Vec<&str> = tutorial::list_order().iter().map(|i| tuts[*i].id).collect();
+    assert_eq!(order, ["first-beat", "melody", "jam", "accompany", "arrange", "form", "sound", "mix"]);
+    let done = |ids: &[&str]| ids.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    // the suggested one: the first unfinished in list order
+    assert_eq!(tutorial::suggested(&[]), Some(idx("first-beat")));
+    assert_eq!(tutorial::suggested(&done(&["first-beat", "melody"])), Some(idx("jam")));
+    assert_eq!(tutorial::suggested(&done(&order)), None);
+    // after one: the next unfinished in its group, else the first unfinished anywhere
+    assert_eq!(tutorial::next_after(&done(&["first-beat"]), idx("first-beat")), Some(idx("melody")));
+    assert_eq!(tutorial::next_after(&done(&["first-beat", "melody"]), idx("first-beat")), Some(idx("jam")));
+    assert_eq!(tutorial::next_after(&done(&["first-beat", "melody", "jam"]), idx("jam")), Some(idx("accompany")));
+    assert_eq!(tutorial::next_after(&done(&["sound", "mix"]), idx("mix")), Some(idx("first-beat")));
+    assert_eq!(tutorial::next_after(&done(&order), idx("mix")), None);
+}
+
+#[test]
+fn the_bass_guide_follows_the_key() {
+    use engine::theory::Key;
+    let k = |s: &str| tutorial::bass_roots(&Key::parse(s).unwrap());
+    assert_eq!(k("A minor"), [45, 45, 41, 43], "A A F G");
+    assert_eq!(k("C major"), [48, 48, 41, 43], "C C F G");
+    assert_eq!(k("E minor"), [40, 40, 48, 50], "E E C D");
+    assert_eq!(k("D dorian"), [50, 50, 46, 48], "a minor mode: i VI VII");
+}
+
+#[test]
+fn guide_notes_match_click_fill_and_stay_out_of_the_song() {
+    use tutorial::guide_matches;
+    let q = PPQ as Tick / 4; // a 16th
+    let g = Note::new(PPQ as Tick, PPQ as Tick / 2, 36, 100);
+    assert!(guide_matches(&Note::new(PPQ as Tick + q / 2, 10, 36, 90), &g, q), "half a step late");
+    assert!(guide_matches(&Note::new(PPQ as Tick - q / 2, 10, 36, 90), &g, q), "half a step early");
+    assert!(!guide_matches(&Note::new(PPQ as Tick + q / 2 + 1, 10, 36, 90), &g, q), "more than half a step");
+    assert!(!guide_matches(&Note::new(PPQ as Tick, 10, 38, 90), &g, q), "another drum");
+
+    let _dir = scratch_config();
+    let (_eng, mut app) = app("nes");
+    let d = app.doc.song().tracks.iter().position(|t| t.is_percussion()).unwrap();
+    app.doc.edit("seed", |s| s.tracks[0].notes.push(Note::new(0, PPQ as Tick, 69, 100)));
+    let text = score::write::write_score(app.doc.song());
+    let info = crate::bridge::song_info(&app).to_string();
+    let render = |app: &App| crate::render::render_song(app.doc.song(), Some(1.0), None).unwrap();
+    let audio = render(&app);
+    app.start_tutorial_by_id("jam");
+    app.tutorial_jump(1);
+    assert_eq!(app.tut.active.map(|a| a.1), Some(1), "Kick and snare by hand");
+    assert_eq!(app.selected, Some(d), "the step selects the drums");
+    // view state only: not in the song, its text, the agent's view, the audio
+    assert_eq!(score::write::write_score(app.doc.song()), text);
+    assert_eq!(crate::bridge::song_info(&app).to_string(), info);
+    assert!(render(&app) == audio, "a render with a guide step on is the render without");
+    let open = app.open_guide(Some(d));
+    assert_eq!(open.iter().map(|n| (n.pitch, n.start)).collect::<Vec<_>>(), vec![(36, 0), (38, PPQ as Tick), (36, 2 * PPQ as Tick), (38, 3 * PPQ as Tick)]);
+    assert!(app.open_guide(Some(0)).is_empty(), "only on their track");
+    // a click inside an outline: exactly that note, one undo step
+    let depth = app.doc.undo_labels().count();
+    let g = open[1].clone();
+    app.add_guide_note(d, &g);
+    assert_eq!(app.doc.undo_labels().count(), depth + 1);
+    let added = app.doc.song().tracks[d].notes.iter().find(|n| n.start == g.start).unwrap();
+    assert_eq!((added.start, added.dur, added.pitch), (g.start, g.dur, g.pitch));
+    assert_eq!(app.open_guide(Some(d)).len(), 3);
+    // a note more than half a step off does not count
+    let q = app.quant.ticks();
+    app.add_note_on(d, open[0].start + q, 36, q);
+    assert_eq!(app.open_guide(Some(d)).len(), 3);
+    // Fill it in for me: the missing three, one undo step; then nothing more
+    let (before, depth) = (app.doc.song().tracks[d].notes.len(), app.doc.undo_labels().count());
+    app.fill_guide();
+    assert_eq!(app.doc.undo_labels().count(), depth + 1);
+    assert_eq!(app.doc.song().tracks[d].notes.len(), before + 3);
+    assert!(app.open_guide(Some(d)).is_empty() && app.tutorial_done());
+    app.fill_guide();
+    assert_eq!(app.doc.undo_labels().count(), depth + 1, "nothing missing, no step");
+    // leaving the step or closing the tutorial takes them away
+    app.tutorial_next();
+    assert_ne!(app.guide_marks().map(|g| g.1.len()), Some(4));
+    app.close_tutorial();
+    assert!(app.guide_marks().is_none() && app.tut.guide.is_none());
+    // a step without guide notes has none
+    app.start_tutorial_by_id("melody");
+    assert!(app.guide_marks().is_none());
 }
