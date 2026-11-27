@@ -26,11 +26,15 @@ pub struct GridView {
     /// shows it in the accent colour inside a dashed outline, and a click
     /// there adds exactly that note.
     pub guide: Option<(usize, Vec<score::Note>)>,
+    /// Screen x range of the guide track's column (the tutorial window
+    /// stays clear of it), and the guide cells drawn this frame.
+    pub guide_span: Option<(f32, f32)>,
+    pub guide_cells: Vec<(egui::Rect, score::Note)>,
 }
 
 impl Default for GridView {
     fn default() -> Self {
-        GridView { row: 0, col: 0, step: 1, scroll_to_cursor: true, follow_play: false, scroll_to_row: None, tempo_buf: 120.0, time_buf: score::TimeSig::default(), guide: None }
+        GridView { row: 0, col: 0, step: 1, scroll_to_cursor: true, follow_play: false, scroll_to_row: None, tempo_buf: 120.0, time_buf: score::TimeSig::default(), guide: None, guide_span: None, guide_cells: Vec::new() }
     }
 }
 
@@ -62,6 +66,8 @@ impl GridView {
         let ncols = song.tracks.len();
         let col_w = 90.0;
 
+        self.guide_span = None;
+        self.guide_cells.clear();
         // header: step size, then per track its name and sound (click selects)
         ui.horizontal(|ui| {
             ui.add_sized([70.0, row_h * 2.0], egui::DragValue::new(&mut self.step).range(1..=32).prefix("Step ")).on_hover_text("Rows the cursor advances after a note is entered (also the note length)");
@@ -80,6 +86,9 @@ impl GridView {
                     ui.add(egui::Label::new(text).truncate());
                     ui.add(egui::Label::new(RichText::new(sound).small().color(Color32::from_gray(130))).truncate());
                 });
+                if self.guide.as_ref().is_some_and(|(g, _)| *g == ti) {
+                    self.guide_span = Some((inner.response.rect.min.x, inner.response.rect.max.x));
+                }
                 let head = ui.interact(inner.response.rect, ui.id().with(("grid_head", ti)), egui::Sense::click());
                 if head.on_hover_text("Select this track").clicked() {
                     action = GridAction::SetCursor(self.row, ti);
@@ -189,6 +198,7 @@ impl GridView {
                         }
                         let cell = ui.add_sized([col_w, row_h], egui::Label::new(rt).sense(egui::Sense::click()));
                         if let Some(g) = guide {
+                            self.guide_cells.push((cell.rect, g.clone()));
                             let rr = cell.rect.shrink(1.0);
                             let pts = [rr.left_top(), rr.right_top(), rr.right_bottom(), rr.left_bottom(), rr.left_top()];
                             ui.painter().extend(egui::Shape::dashed_line(&pts, egui::Stroke::new(1.5_f32, crate::theme::ACCENT), 4.0, 3.0));

@@ -426,3 +426,51 @@ Desktop:
 Tablet (after the next APK): the same, with taps; check that the start
 page shows RECENT without scrolling, the outlines are big enough to tap
 at the roll's Fit zoom, and long-press > Copy / Paste here copies bar 1.
+
+### Review fixes
+
+- **Guide notes off screen at a small size.** The roll revealed them once,
+  when the step began or one frame later, using the roll's size at that
+  moment. That size was the default (800x500) or the first layout's, so at
+  1056x660 the hats' row (HiHatC) was judged visible and stayed below the
+  roll. `RollView::reveal_keep` now remembers the range and reveals it
+  again whenever the note area changes size (first layout, a smaller
+  window). It stops once the user scrolls or the step has no guide notes.
+  Back and Next go through the same path; the grid still moves its
+  cursor row and scrolls to it, and its columns are always laid out from
+  the left. Checked at `--scale 1 --size 1056x660` and at 918x488 points
+  (what this display caps `--scale 2` to): the hat outlines are on screen
+  in both, and the kick/snare and bass outlines are on screen in the roll
+  and the grid.
+- **The window covering the guide notes.** The tutorial window now picks
+  its side each frame: on a guide step, the side that covers less of the
+  outlines on screen. In the roll that is their x range; in the grid it
+  is the guide track's column. On a tie it goes right, because the first
+  bars are on the left. In the 918x488 grid it now sits bottom left and
+  the Drums column is clear. In the roll at that size the hats span the
+  whole width, so the window still covers bars 2 to 4 there; bar 1 stays
+  clear.
+- **Steps that say to pick a track in the Tracks list** now count the
+  track list as covered: the window goes right. At 1056x660 the
+  bottom-left window covered the Bass and Drums rows (checked on screen).
+  The one step where that hid the track the text asks for was Your first
+  beat, step 2 "Select the Drums track". Record a melody step 1 and Shape
+  a sound step 1 ask for Lead, which stayed visible; they move right too,
+  by the same rule. The jam steps select their track themselves.
+- **Tests.**
+  - The roll rig, at 520x260 and then 420x200 points after a reveal made
+    at the default size: the first guide outline must be inside the note
+    area, and at least four of the sixteen. A user scroll afterwards must
+    not be undone. The old code fails this test.
+  - The pattern grid driven through egui pointer events: a click on the
+    guide cell returns `AddGuide` with the guide's row, the drums column
+    and exactly that note; the cell under it only moves the cursor. The
+    app's handling is now `App::grid_add_guide`.
+- **The mix walk's export** ran the audio export on this machine. Checked
+  with strace on the test binary: it opened
+  `/usr/share/sounds/sf2/default-GM.sf2` and wrote `mix.wav` in the
+  test's temp directory. No MIDI file was written.
+- **Checks**: `scripts/ci.sh` rerun after these fixes: exit 0, 400
+  tests passed, 0 failed, clippy, the release build, the example scores
+  and the Android check clean; the real settings file unchanged. New
+  screenshots `fix-*.png` in the scratchpad's `wave-t/`, all looked at.

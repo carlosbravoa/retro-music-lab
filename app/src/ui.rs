@@ -966,12 +966,6 @@ impl App {
                 let roll_t0 = std::time::Instant::now();
                 let roll_action = self.roll.show(ui, self.doc.song(), self.selected, played, playing, self.quant.ticks(), &extra, ann.as_ref());
                 self.roll_time = roll_t0.elapsed();
-                if std::mem::take(&mut self.tut.reveal) {
-                    // the roll knows its size now: bring the guide notes into view
-                    self.reveal_guide();
-                    self.tut.reveal = false;
-                    ctx.request_repaint();
-                }
                 match roll_action {
                     RollAction::Seek(t) => match repeats.played_end() {
                         // past the end of a play order: the bars there are not played
@@ -1066,12 +1060,7 @@ impl App {
                     GridAction::SetTempo { tick, bpm } => self.set_tempo_change(tick, bpm),
                     GridAction::SetTimeSig { bar, sig: Some(sig) } => self.set_time_sig(bar, sig),
                     GridAction::SetTimeSig { bar, sig: None } => self.remove_time_sig(bar),
-                    GridAction::AddGuide(r, c, n) => {
-                        self.grid.row = r;
-                        self.grid.col = c;
-                        self.selected = Some(c);
-                        self.add_guide_note(c, &n);
-                    }
+                    GridAction::AddGuide(r, c, n) => self.grid_add_guide(r, c, &n),
                     GridAction::None => {}
                 }
             }

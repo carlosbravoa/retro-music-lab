@@ -390,6 +390,8 @@ struct RollRig {
     pos: egui::Pos2,
     playhead: Tick,
     playing: bool,
+    /// The window, in points.
+    size: egui::Vec2,
 }
 
 const RIG_QUANT: Tick = PPQ as Tick / 4;
@@ -398,7 +400,7 @@ impl RollRig {
     fn new(notes: &[Note]) -> RollRig {
         let mut song = engine::presets::new_song("nes");
         song.tracks[0].notes = notes.to_vec();
-        let mut rig = RollRig { ctx: egui::Context::default(), roll: crate::roll::RollView::default(), song, time: 0.0, mods: egui::Modifiers::NONE, pos: egui::pos2(600.0, 500.0), playhead: 0, playing: false };
+        let mut rig = RollRig { ctx: egui::Context::default(), roll: crate::roll::RollView::default(), song, time: 0.0, mods: egui::Modifiers::NONE, pos: egui::pos2(600.0, 500.0), playhead: 0, playing: false, size: egui::vec2(1000.0, 600.0) };
         rig.roll.follow = false;
         rig.frame(vec![egui::Event::PointerMoved(rig.pos)]);
         rig.frame(Vec::new());
@@ -407,7 +409,7 @@ impl RollRig {
 
     fn frame(&mut self, events: Vec<egui::Event>) -> crate::roll::RollAction {
         self.time += 1.0 / 60.0;
-        let raw = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 600.0))), time: Some(self.time), modifiers: self.mods, events, ..Default::default() };
+        let raw = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, self.size)), time: Some(self.time), modifiers: self.mods, events, ..Default::default() };
         let mut action = crate::roll::RollAction::None;
         let (roll, song, playhead, playing) = (&mut self.roll, &self.song, self.playhead, self.playing);
         let _ = self.ctx.run(raw, |ctx| {
@@ -619,7 +621,7 @@ fn a_transposed_ghost_pass_edits_the_written_notes() {
     let song = crate::play_order_tests::ordered();
     let bar = song.bar_ticks(1);
     let lead = song.tracks[0].notes.clone();
-    let mut rig = RollRig { ctx: egui::Context::default(), roll: crate::roll::RollView::default(), song, time: 0.0, mods: egui::Modifiers::NONE, pos: egui::pos2(600.0, 500.0), playhead: 0, playing: false };
+    let mut rig = RollRig { ctx: egui::Context::default(), roll: crate::roll::RollView::default(), song, time: 0.0, mods: egui::Modifiers::NONE, pos: egui::pos2(600.0, 500.0), playhead: 0, playing: false, size: egui::vec2(1000.0, 600.0) };
     rig.roll.follow = false;
     rig.roll.repeats = engine::arrange::RepeatMap::new(&rig.song);
     rig.roll.scroll_pitch = 84.0;
@@ -662,4 +664,83 @@ fn a_click_inside_a_guide_outline_adds_exactly_that_note() {
     rig.roll.guide.clear();
     let act = rig.click(egui::pos2(rig.x(5 * q) + 3.0, rig.y(64)));
     assert!(matches!(act, crate::roll::RollAction::AddNote { start, pitch: 64 } if start == 5 * q), "{act:?}");
+}
+
+/// Wave T review: guide notes revealed when a step starts stay in view
+/// when the roll gets its real (small) size only afterwards, and again
+/// after the window shrinks; a scroll of the user's ends that.
+#[test]
+fn revealed_guide_notes_stay_in_the_visible_roll_at_a_small_size() {
+    let q = PPQ as Tick;
+    let mut rig = RollRig::new(&[]);
+    // closed hats on the eighths of bars 1-2, far below the default view (rows 84 down)
+    rig.roll.guide = (0..16).map(|k| Note::new(k * q / 2, q / 2, 42, 100)).collect();
+    // the step starts before the roll is laid out at its real size
+    rig.roll.reveal_keep(0, 8 * q, 42, 42);
+    for size in [egui::vec2(520.0, 260.0), egui::vec2(420.0, 200.0)] {
+        rig.size = size;
+        rig.frame(Vec::new());
+        rig.frame(Vec::new());
+        let area = rig.roll.note_area;
+        assert!(area.height() < 240.0, "a small roll: {area:?}");
+        assert_eq!(rig.roll.guide_rects.len(), 16);
+        let first = rig.roll.guide_rects[0];
+        assert!(area.contains_rect(first), "the first guide note {first:?} is in the note area {area:?}");
+        let seen = rig.roll.guide_rects.iter().filter(|r| area.contains_rect(**r)).count();
+        assert!(seen >= 4, "only {seen} guide notes in view at {size:?}");
+        assert!(rig.roll.guide_span.is_some());
+    }
+    // the user scrolls away: the roll stays where they put it
+    rig.roll.scroll_pitch = 100.0;
+    rig.frame(Vec::new());
+    rig.size = egui::vec2(500.0, 240.0);
+    rig.frame(Vec::new());
+    assert_eq!(rig.roll.scroll_pitch, 100.0);
+}
+
+/// Wave T review: a click on a guide cell of the pattern grid returns that
+/// note; a click on another cell only moves the cursor.
+#[test]
+fn a_click_on_a_guide_cell_in_the_grid_adds_exactly_that_note() {
+    let song = engine::presets::new_song("nes");
+    let drums = song.tracks.iter().position(|t| t.is_percussion()).unwrap();
+    let q = PPQ as Tick;
+    let g = Note::new(q, q / 2, 38, 100);
+    let mut grid = crate::grid::GridView::default();
+    grid.guide = Some((drums, vec![g.clone()]));
+    let ctx = egui::Context::default();
+    let mut time = 0.0;
+    let mut frame = |grid: &mut crate::grid::GridView, events: Vec<egui::Event>| {
+        time += 1.0 / 60.0;
+        let raw = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 500.0))), time: Some(time), events, ..Default::default() };
+        let mut action = crate::grid::GridAction::None;
+        let _ = ctx.run(raw, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| action = grid.show(ui, &song, 0, q / 4, Some(0)));
+        });
+        action
+    };
+    frame(&mut grid, Vec::new());
+    frame(&mut grid, Vec::new());
+    assert_eq!(grid.guide_cells.len(), 1, "one guide cell drawn");
+    let (cell, n) = grid.guide_cells[0].clone();
+    assert_eq!(n, g);
+    let span = grid.guide_span.unwrap();
+    assert!(cell.min.x >= span.0 - 1.0 && cell.max.x <= span.1 + 1.0, "the cell is in the drums column");
+    let mut click = |grid: &mut crate::grid::GridView, at: egui::Pos2| {
+        frame(grid, vec![egui::Event::PointerMoved(at)]);
+        let ev = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+        let a = frame(grid, vec![ev(true)]);
+        let b = frame(grid, vec![ev(false)]);
+        if matches!(b, crate::grid::GridAction::None) { a } else { b }
+    };
+    match click(&mut grid, cell.center()) {
+        crate::grid::GridAction::AddGuide(r, c, n) => {
+            assert_eq!((r, c), ((q / (q / 4)) as usize, drums), "row of beat 2, the drums column");
+            assert_eq!(n, g);
+        }
+        _ => panic!("a click on the guide cell must add the guide note"),
+    }
+    // the cell under it (another row): only the cursor
+    let below = cell.center() + egui::vec2(0.0, cell.height());
+    assert!(matches!(click(&mut grid, below), crate::grid::GridAction::SetCursor(_, c) if c == drums));
 }

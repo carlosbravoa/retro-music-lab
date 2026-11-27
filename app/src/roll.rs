@@ -90,6 +90,28 @@ pub struct RollView {
     /// note matches yet, set by the caller every frame: dashed outlines in
     /// the accent colour, no fill; a click inside one adds exactly it.
     pub guide: Vec<Note>,
+    /// The guide outlines as drawn this frame (screen rects, not clipped)
+    /// and the note area they must be in to be seen.
+    pub guide_rects: Vec<Rect>,
+    pub note_area: Rect,
+    /// Screen x range of the guide outlines on screen, for the tutorial
+    /// window to stay clear of; None when none is visible.
+    pub guide_span: Option<(f32, f32)>,
+    /// A range [`RollView::reveal_keep`] keeps in view while the view
+    /// changes size (first layout, a smaller window), until the user scrolls.
+    keep: Option<Keep>,
+}
+
+/// What `reveal_keep` revealed: the range, and the view and scroll it left.
+#[derive(Clone, Copy)]
+struct Keep {
+    lo: Tick,
+    hi: Tick,
+    plo: u8,
+    phi: u8,
+    view: Vec2,
+    sx: f32,
+    sp: f32,
 }
 
 /// A note a snap moved, for the roll's highlight.
@@ -173,7 +195,7 @@ pub fn notes_in_rect(notes: &[Note], map: &engine::arrange::RepeatMap, drums: bo
 
 impl Default for RollView {
     fn default() -> Self {
-        RollView { px_per_beat: 48.0, row_h: if crate::platform::touch_first() { 18.0 } else { 10.0 }, scroll_x: 0.0, scroll_pitch: 84.0, follow: true, follow_pref: true, selection: HashSet::new(), loop_range: None, drag: None, ctx_note: None, ctx_empty: None, ctx_header: None, tempo_buf: 120.0, time_buf: score::TimeSig::default(), can_paste: false, select_mode: false, key: None, shade_scale: true, reveal_at: None, view: Vec2::new(800.0, 500.0), show_volume: false, show_pan: false, auto_drag: None, vel_drag: false, hover_selected: false, show_ghosts: true, repeats: Default::default(), snap_time: true, marks: Vec::new(), marks_rev: 0, guide: Vec::new() }
+        RollView { px_per_beat: 48.0, row_h: if crate::platform::touch_first() { 18.0 } else { 10.0 }, scroll_x: 0.0, scroll_pitch: 84.0, follow: true, follow_pref: true, selection: HashSet::new(), loop_range: None, drag: None, ctx_note: None, ctx_empty: None, ctx_header: None, tempo_buf: 120.0, time_buf: score::TimeSig::default(), can_paste: false, select_mode: false, key: None, shade_scale: true, reveal_at: None, view: Vec2::new(800.0, 500.0), show_volume: false, show_pan: false, auto_drag: None, vel_drag: false, hover_selected: false, show_ghosts: true, repeats: Default::default(), snap_time: true, marks: Vec::new(), marks_rev: 0, guide: Vec::new(), guide_rects: Vec::new(), note_area: Rect::NOTHING, guide_span: None, keep: None }
     }
 }
 
@@ -484,6 +506,19 @@ impl RollView {
         }
     }
 
+    /// [`RollView::reveal`], and keep doing it whenever the note area
+    /// changes size, until the user scrolls or [`RollView::stop_keep`].
+    /// A step's guide notes use this: the step may start before the roll
+    /// knows its size, and the window may get smaller.
+    pub fn reveal_keep(&mut self, lo: Tick, hi: Tick, pitch_lo: u8, pitch_hi: u8) {
+        self.reveal(lo, hi, pitch_lo, pitch_hi);
+        self.keep = Some(Keep { lo, hi, plo: pitch_lo, phi: pitch_hi, view: self.view, sx: self.scroll_x, sp: self.scroll_pitch });
+    }
+
+    pub fn stop_keep(&mut self) {
+        self.keep = None;
+    }
+
     /// Highlight `moves` (track, note before, note after), made by the edit
     /// that left the document at revision `rev`.
     pub fn mark_moved(&mut self, moves: Vec<(usize, Note, Note)>, rev: u64) {
@@ -589,6 +624,16 @@ impl RollView {
         let px_per_tick = self.px_per_beat / PPQ as f32;
         let visible_ticks = grid.width() / px_per_tick;
         self.view = grid.size();
+        self.note_area = grid;
+        // keep a revealed range in view while the area changes size; a
+        // scroll of the user's (here or since) ends it
+        if let Some(k) = self.keep {
+            if k.sx != self.scroll_x || k.sp != self.scroll_pitch {
+                self.keep = None;
+            } else if k.view != self.view {
+                self.reveal_keep(k.lo, k.hi, k.plo, k.phi);
+            }
+        }
         let rm = self.repeats.clone();
         if let Some(t) = self.reveal_at.take() {
             self.scroll_x = (rm.to_played(t) as f32 - visible_ticks * 0.1).max(0.0);
@@ -1388,14 +1433,19 @@ impl RollView {
         }
         // guide notes still open: a dashed accent outline, no fill (the
         // faint other-track ghosts are filled, snap marks solid)
+        self.guide_rects.clear();
+        self.guide_span = None;
         if track.is_some() {
             let gp = painter.with_clip_rect(grid);
             for g in &self.guide {
                 // a gap at each end, so outlines in a row stay apart
                 let r = guide_rect(g).shrink2(Vec2::new(2.0, 1.0));
+                self.guide_rects.push(r);
                 if r.max.x < grid.min.x || r.min.x > grid.max.x || r.max.y < grid.min.y || r.min.y > grid.max.y {
                     continue;
                 }
+                let (x0, x1) = (r.min.x.max(grid.min.x), r.max.x.min(grid.max.x));
+                self.guide_span = Some(self.guide_span.map_or((x0, x1), |(a, b)| (a.min(x0), b.max(x1))));
                 let pts = [r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom(), r.left_top()];
                 gp.extend(egui::Shape::dashed_line(&pts, Stroke::new(1.5_f32, crate::theme::ACCENT), 4.0, 3.0));
             }

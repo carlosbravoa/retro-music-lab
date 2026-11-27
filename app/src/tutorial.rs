@@ -94,9 +94,6 @@ pub struct TutorialState {
     /// The current step's guide notes (cleared when the step or the
     /// tutorial ends).
     pub guide: Option<Guide>,
-    /// Scroll the roll to the guide notes once it has been laid out (the
-    /// step may start before the roll knows its size).
-    pub reveal: bool,
 }
 
 // ------------------------------------------------------------------ helpers
@@ -1011,11 +1008,14 @@ impl App {
         self.reveal_guide();
     }
 
-    /// Scroll the roll and the grid to the guide notes (and once more after
-    /// the roll's next frame, when its size is known).
+    /// Scroll the roll and the grid to the guide notes; the roll keeps
+    /// them in view while its size changes (its first layout, a smaller
+    /// window) until the user scrolls.
     pub fn reveal_guide(&mut self) {
-        let Some(g) = &self.tut.guide else { return };
-        self.tut.reveal = true;
+        let Some(g) = &self.tut.guide else {
+            self.roll.stop_keep();
+            return;
+        };
         let first = g.notes.iter().map(|n| n.start).min().unwrap_or(0);
         let hi = g.notes.iter().map(|n| n.end()).max().unwrap_or(first + 1);
         // from the bar before the first one, for context (the bar to copy, the fill's lead-in)
@@ -1024,7 +1024,7 @@ impl App {
         let plo = g.notes.iter().map(|n| n.pitch).min().unwrap_or(60);
         let phi = g.notes.iter().map(|n| n.pitch).max().unwrap_or(60);
         let track = g.track;
-        self.roll.reveal(lo, hi, plo, phi);
+        self.roll.reveal_keep(lo, hi, plo, phi);
         self.roll.follow = false;
         self.grid.row = (first / self.quant.ticks().max(1)) as usize;
         self.grid.col = track;
@@ -1136,6 +1136,16 @@ impl App {
     pub fn close_tutorial(&mut self) {
         self.tut.active = None;
         self.tut.guide = None;
+        self.roll.stop_keep();
+    }
+
+    /// A click on a guide note's cell in the grid (row `r`, track `c`):
+    /// the cursor goes there, the track is selected, the note is added.
+    pub fn grid_add_guide(&mut self, r: usize, c: usize, n: &Note) {
+        self.grid.row = r;
+        self.grid.col = c;
+        self.selected = Some(c);
+        self.add_guide_note(c, n);
     }
 
     fn finish_tutorial(&mut self, index: usize) {
@@ -1166,6 +1176,7 @@ impl App {
         let guide_track = guide.as_ref().and_then(|(g, _)| self.doc.song().tracks.get(*g)).map(|tr| tr.name.clone());
         let offer = step.offer.filter(|o| self.offer_shown(*o, done));
         let next_tut = if si + 1 == n { next_after(&self.tut.completed, ti) } else { None };
+        let right = self.tutorial_on_right(ctx, step, guide.is_some());
         let mut open = true;
         let mut next = false;
         let mut back = false;
@@ -1180,9 +1191,7 @@ impl App {
             .collapsible(true)
             .resizable(false)
             .default_width(330.0)
-            // bottom left; on a step with guide notes bottom right, so the
-            // first bars of the roll (where they usually are) stay in view
-            .anchor(if guide.is_some() { Align2::RIGHT_BOTTOM } else { Align2::LEFT_BOTTOM }, Vec2::new(if guide.is_some() { -12.0 } else { 12.0 }, if self.uist.show_keys && !self.doc.song().tracks.is_empty() { -(46.0 + crate::keyboard_strip::height(self)) } else { -36.0 }))
+            .anchor(if right { Align2::RIGHT_BOTTOM } else { Align2::LEFT_BOTTOM }, Vec2::new(if right { -12.0 } else { 12.0 }, if self.uist.show_keys && !self.doc.song().tracks.is_empty() { -(46.0 + crate::keyboard_strip::height(self)) } else { -36.0 }))
             .show(ctx, |ui| {
                 ui.set_width(330.0);
                 ui.horizontal(|ui| {
@@ -1294,6 +1303,31 @@ impl App {
         } else if next || skip {
             self.tutorial_next();
         }
+    }
+
+    /// Where the tutorial window goes: bottom left, unless it would cover
+    /// what the step is about there. On a guide step, the side that covers
+    /// less of the guide notes on screen (the roll's outlines, the grid's
+    /// column), the right on a tie (the first bars are on the left); on a
+    /// step that says to pick a track in the Tracks list, the right.
+    fn tutorial_on_right(&self, ctx: &egui::Context, step: &Step, guide: bool) -> bool {
+        let screen = ctx.content_rect();
+        let span = if guide {
+            match self.view {
+                crate::View::Roll => self.roll.guide_span,
+                crate::View::Grid => self.grid.guide_span,
+            }
+        } else if step.text.contains("Tracks list") && !self.doc.song().tracks.is_empty() {
+            Some((screen.min.x, screen.min.x + 250.0))
+        } else {
+            None
+        };
+        let Some((x0, x1)) = span else { return guide };
+        let w = ctx.memory(|m| m.area_rect(egui::Id::new("tutorial"))).map(|r| r.width()).unwrap_or(354.0);
+        let overlap = |a: f32, b: f32| (x1.min(b) - x0.max(a)).max(0.0);
+        let left = overlap(screen.min.x + 12.0, screen.min.x + 12.0 + w);
+        let right = overlap(screen.max.x - 12.0 - w, screen.max.x - 12.0);
+        right < left || (right == left && guide)
     }
 
     /// Help > Tutorials: the groups with their headings and counts, the
