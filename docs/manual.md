@@ -61,7 +61,8 @@ another one the same way, without a restart.
 
 - **Transport** (top): ◀◀ to the start (Home), play / stop (Space), record
   (Ctrl+R), undo ↶ and redo ↷, Loop (Ctrl+L), Click (the metronome, Ctrl+M),
-  the position as bar:beat, tempo, time signature and key, the Grid (note
+  the position as bar:beat, tempo, time signature and the key (see
+  [Keys and scales](#keys-and-scales)), the Grid (note
   value for snapping and quantizing), Step (step entry), Snap time and Snap
   key (see [Snapping](#snapping)), Chord (chord mode), Roll / Grid (the two editors, Tab), Follow (scroll with
   the playhead; scrolling the time axis away pauses it and dims the button
@@ -173,8 +174,9 @@ In the **piano roll** (Roll, Tab switches):
   Alt+drag or middle-drag pans. On touch: two fingers pinch and pan, and
   − + Fit in the roll header size the rows. Click the bar header to move
   the playhead. Home / End go to the start / the last bar with notes.
-- Rows of the song key are shaded (View > Shade scale rows); the tonic a
-  little stronger.
+- Rows of the song key's scale are shaded (View > Shade scale rows); the
+  tonic a little stronger, minor's raised sixth and seventh fainter. Inside a
+  section with a key of its own its bars are shaded in that key.
 - Undo / redo: Ctrl+Z / Ctrl+Y or ↶ ↷; the roll scrolls to the change and
   selects its track. Edit > History jumps several steps at once.
 
@@ -226,11 +228,14 @@ written. Neither ever changes what you hear while you play.
   dragged them (the grid lines are still drawn; resizing still goes by the
   grid). A raw note keeps its played timing on a swung song too: only a
   note exactly on an off-beat grid line is swung.
-- **Snap key** (Ctrl+K, off by default): notes outside the song key move to
+- **Snap key** (Ctrl+K, off by default): notes outside the key move to
   its nearest note (half way between, they go up), a recording when you
-  stop it, a note you click or step in at once. Drum tracks are left
+  stop it, a note you click or step in at once. The key is the one where
+  the note is: its section's key, else the song's. In a minor key the
+  raised sixth and seventh stay (a played G# in A minor is kept); in E
+  blues the blue note Bb stays and F moves to E. Drum tracks are left
   alone. With no key in the song it does nothing (the status bar hint says
-  so).
+  so); a chromatic key moves nothing.
 
 Notes a snap moved are outlined in orange for about three seconds, with a
 faint ghost where they were. Both toggles are remembered.
@@ -351,9 +356,35 @@ The **Assist tab** writes and tidies parts for the bar range at its top
 - **Timing**: Quantize (strength and swing) the selected notes or the whole
   track to the Grid, Humanize, or Strict (full quantize, four velocity
   levels, no doubled notes).
-- **Harmony**: Detect key, show chords (the chord of each bar in the roll
-  header), out-of-key notes outlined in red, and Snap strong beats (notes on
-  beats 1 and 3 move to the nearest chord tone).
+- **Harmony**: Detect key (major or minor; a song without a key gets it,
+  a song that has one keeps it and Detect offers its answer with Use and
+  Keep, so a mode you chose is never overwritten), show chords (the chord
+  of each bar in the roll header, in its section's key), out-of-key notes
+  outlined in red, and Snap strong beats (notes on beats 1 and 3 move to
+  the nearest chord tone).
+
+## Keys and scales
+
+The transport's key button shows the key at the playhead, with ◆ when it
+is a section's own. Tap it for the picker: a tonic menu and a scale menu
+(Common: major, minor, harmonic minor, melodic minor; Modes: dorian,
+phrygian, lydian, mixolydian, locrian; Pentatonic and blues: major
+pentatonic, minor pentatonic, blues; None: chromatic), the scale's notes
+written out under them, a field to type a key (`E blues`, `F# maj`, `Dm`)
+and No key. When the playhead is in a section, the section's key is under
+the song's, with Same as the song.
+
+Everything that uses the key uses the scale: Snap key, the shading, the
+Scale pads (five pads to the octave for a pentatonic, six for the blues,
+then octaves), chord mode and the Chords pads (triads of scale tones; the
+pentatonic scales, the blues and chromatic use their parent major or
+minor), Vary's diatonic steps, Modulate and the counter-line. `minor`
+accepts the raised sixth and seventh of the harmonic and melodic minor for
+the checker, Snap key and the out-of-key outline; chords keep the natural
+minor's. Chromatic is no key constraint at all, but its tonic still names
+the notes. Check song groups out-of-key notes per track and section, each
+judged in the key it is in; `--check --all` on the command line lists
+every one.
 
 ## Arranging
 
@@ -375,9 +406,15 @@ Sections are named bar ranges. Select one in the strip to loop it; then:
 - **Vary** makes variations of the selected track or section: transpose,
   diatonic steps, octave, invert, thin, retrograde, accents; Counter-line
   writes a second melody that answers the first on a new track.
-- **Key…** plays the section transposed (a `+2` badge in the roll header),
-  Modulate to… rewrites its melodic notes degree for degree into another
-  key, ±1 / ±12 move them. Drum tracks are never transposed.
+- **Key…**: *Key of this section* gives the section a key of its own (the
+  same tonic and scale menus as the transport; *Same as the song* removes
+  it); its chip in the strip then shows it (`Middle [11-12] · Bb major`).
+  Play transposed plays the section transposed (a `+2` badge in the roll
+  header) without touching the notes; the section key is the key the notes
+  are written in, so a transposed last chorus needs none. Modulate to…
+  rewrites its melodic notes degree for degree from the section's key into
+  another and sets the section's key to it (none when that is the song
+  key); ±1 / ±12 move them. Drum tracks are never transposed.
 - **Sounds…** gives tracks another sound inside the section.
 
 ## Building a song
@@ -754,6 +791,7 @@ Headless, no window or audio device:
 
 ```sh
 retromusiclab song.score --check        # validate; exit 1 on errors
+retromusiclab song.score --check --all  # ... listing every out-of-key note
 retromusiclab song.score --render out.wav [--seconds N] [--normalize]
 retromusiclab song.score --render out.flac --bits 24   # the extension picks: .wav .flac .mp3 .ogg
 retromusiclab song.score --render out.mp3 --quality best  # low|standard|best (MP3 V5/V2/V0, OGG q3/q5/q8)

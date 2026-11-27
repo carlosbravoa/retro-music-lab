@@ -47,7 +47,7 @@ build and the touch gestures.
 retromusiclab                          # the start page (or the unsaved work of last time, restored)
 retromusiclab song.score --play        # or song.mid
 retromusiclab --demo nes               # a demo per chip: nes gameboy c64 atari gm
-retromusiclab song.score --check       # validate (headless; exit 1 on errors)
+retromusiclab song.score --check       # validate (headless; exit 1 on errors; --all lists every out-of-key note)
 retromusiclab song.score --render out.flac  # headless audio: .wav .flac .mp3 .ogg (--normalize: peak at -1 dBFS)
 retromusiclab song.score --stems stems/ --format flac  # one file per track, lined up at zero
 retromusiclab song.score --export-midi out.mid  # headless MIDI file (or --save out.mid)
@@ -65,6 +65,15 @@ track sending as much as its `reverb=` and `chorus=` say; View > Mixer
 shows every track's meter, fader, pan and sends side by side with the
 song's master level, its limiter and a clip light, and audio exports can be
 normalised to -1 dBFS.
+
+Keys are a tonic and a scale: major, the three minors, the church modes,
+the pentatonics, the blues or chromatic, picked from the transport (the
+key at the playhead, with the scale's notes written out). A section can
+have a key of its own (`key="Bb major"` on its SECTION line; Sections >
+Key…), and Snap key, the scale shading, the pads, chord mode, note names,
+the checker and the MIDI export's key signature follow it. `minor` accepts
+the raised sixth and seventh. `--check --all` lists every out-of-key note,
+grouped per track and section.
 
 Closing never asks to save: unsaved work is autosaved to a side file (never
 over your song) and the next start opens it again; Save keeps it, File >

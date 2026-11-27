@@ -57,7 +57,8 @@ Tools speak `.score` v2 (see `docs/score-format-v2.md`):
 - Velocity is 1..127 (default 100). Effects are `key=value` tokens
   (`arp=0,4,7`, `slide=+2`, `duty=25`, `vib=4/0.3`, `cut=0.5`).
 - Note names in every result (`song_get`, `notes_get`, `song_info`, the
-  assist reports, `song_check`) are spelled for the song's `key:` and keep
+  assist reports, `song_check`) are spelled for the song's `key:` (or the
+  section's `key=`) and keep
   the spelling a note was written with (see the format's "Note lines").
 - Tracks are referred to by their 0-based index (`## TRACK n`); bar ranges are
   `[first, last]`, 1-based inclusive. Instruments by their id (`## INSTRUMENT id`).
@@ -71,10 +72,10 @@ with line numbers for `.score` parse errors.
 
 | Tool | Parameters | Returns |
 |---|---|---|
-| `song_info` | none | JSON summary: title, key, tempo, time signature, length (`length_bars`, `duration_seconds` as written; `played_seconds` too when a section has `repeat=` > 1, the length as it plays), tracks (each with its `range`, spelled for the key: `["D4", "Eb5"]` in G minor, and its mix: `vol`, `pan`, `reverb`, `chorus` in percent), `master` (percent), `reverb_type` (`room`, `hall`, `plate`), `reverb_time` (seconds), instruments, sections |
+| `song_info` | none | JSON summary: title, key, tempo, time signature, length (`length_bars`, `duration_seconds` as written; `played_seconds` too when a section has `repeat=` > 1, the length as it plays), tracks (each with its `range`, spelled for the key: `["D4", "Eb5"]` in G minor, and its mix: `vol`, `pan`, `reverb`, `chorus` in percent), `master` (percent), `reverb_type` (`room`, `hall`, `plate`), `reverb_time` (seconds), instruments, sections (each with its `transpose` and its own `key` when it has them) |
 | `song_get` | `track?: int`, `bars?: [first, last]` | `.score` text of the song, one track, or a bar range |
 | `song_replace` | `text: string` (full `.score`) | validation diagnostics / ok |
-| `song_check` | `text?: string` (full `.score`; omit to check the open song) | plain-text report: parse errors with line numbers, unknown params, out-of-key notes, chip voice budget, overlaps, sample files that are missing (relative paths start at the open song's folder); ends `OK` / `OK with N warning(s)` / `FAIL` |
+| `song_check` | `text?: string` (full `.score`; omit to check the open song), `all?: bool` | plain-text report: parse errors with line numbers, unknown params, out-of-key notes (one line per track and section, each judged in its section's key; the first four named, every one with `all: true`), chip voice budget, overlaps, sample files that are missing (relative paths start at the open song's folder); ends `OK` / `OK with N warning(s)` / `FAIL` |
 | `track_replace` | `track: int`, `text: string` (note lines; `## TRACK` header optional) | ok, note count |
 | `notes_add` | `track: int`, `notes: [{pos, note, dur, vel?, effects?}]` | ok, note count |
 | `notes_remove` | `track: int`, `bars: [first, last]`, `pitches?: [string]` | removed count |
@@ -103,7 +104,7 @@ with line numbers for `.score` parse errors.
 | `assist_fill` | `bar`, `style?`, `variant?: 0..2` | one-bar drum fill |
 | `assist_accompany` | `progression`, `bars`, `bass_style?`, `comp_style?` | Bass + Comp tracks from chord names or roman numerals |
 | `assist_timing` | `track`, `bars?`, `strength?`, `swing?`, `humanize_ticks?`, `humanize_vel?`, `strict?` | quantize / humanize / strict chiptune |
-| `assist_harmony` | `track?` | report: key, chord per bar, out-of-key notes, strong-beat clashes (note, chord and scale names spelled for the key: `Bb`, `Eb` in G minor) |
+| `assist_harmony` | `track?` | report: key, `scale` and `also_in_key` (minor's raised sixth and seventh), `section_keys`, chord per bar (in its section's key), out-of-key notes, strong-beat clashes (note, chord and scale names spelled for the key: `Bb`, `Eb` in G minor) |
 | `assist_snap_strong_beats` | `track` | moves strong-beat non-chord notes to chord tones |
 | `arrange_vary` | `track`, `bars`, `variation` (`diatonic:+2`, `octave:-1`, `transpose:3`, `invert`, `thin`, `retrograde`, `accent`) | one-click variation |
 | `arrange_counter_line` | `track`, `bars` | counter-line into a new track |
