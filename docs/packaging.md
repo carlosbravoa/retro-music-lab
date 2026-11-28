@@ -5,6 +5,12 @@ with the `rust` plugin and the `gnome` extension. It bundles the FluidR3 GM
 SoundFont and two font families (licenses: `docs/licenses.md`), so General
 MIDI and the UI work with nothing else installed.
 
+Store (2026-11-28): the name `retro-music-lab` is registered and 0.2.0 is
+revision 1 on `latest/edge` (`snapcraft upload <file> --release=edge`;
+`snapcraft release retro-music-lab 1 stable` promotes it). The LXD build
+needed about 6 GB on the disk holding `/var/snap/lxd`; with 5.9 GB free it
+filled the disk.
+
 Status (2026-11-06): built with snapcraft 9.2.1 in LXD,
 `retro-music-lab_0.1.0_amd64.snap`, 148 MB (the SoundFont is most of it),
 `snapcraft lint` clean. Two things broke on the first builds and are fixed
@@ -25,8 +31,10 @@ Audio export (wave Q, 2026-11-26): the MP3 and Ogg Vorbis encoders are C
 libraries (LAME; libogg and aoTuV libvorbis) whose crates carry the sources
 and compile them with `cc` during `cargo build`, so the rust part's
 `build-packages` gained `build-essential` (a C compiler; nothing to link
-and no runtime package). FLAC is pure Rust (`flacenc`). The snap has not
-been rebuilt since: the first build after this change is untested; check
+and no runtime package). FLAC is pure Rust (`flacenc`). Built that way on 2026-11-28
+(`retro-music-lab_0.2.0_amd64.snap`, 151 MB, lint clean): the binary from
+the unpacked snap renders MP3, Ogg, FLAC and WAV with the bundled
+SoundFont. Not yet run under confinement; to check there, see
 that `retro-music-lab --render /tmp/x.mp3 song.score` and `.ogg` work
 inside it (`snap run --shell`, as below; a confined snap reads `/tmp` as
 its own, so pick a path under `$HOME` to look at the result). The Android
