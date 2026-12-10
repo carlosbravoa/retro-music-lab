@@ -133,3 +133,19 @@ and `docs/mcp-tools.md`.
 
 `cargo test`; `scripts/ci.sh` runs what CI runs. Layout, frame timing and
 the rest: [docs/manual.md#for-developers](docs/manual.md#for-developers).
+
+## License
+
+Apache License 2.0 with the Commons Clause: see [LICENSE](LICENSE).
+Copyright 2026 Carlos Bravo.
+
+- You may use Retro Music Lab for any purpose, including commercial work,
+  and the music you make with it is yours.
+- You may read and change the source and share it, or your changed
+  version, free of charge.
+- You may not sell it, as it is or modified, nor a product or service
+  whose value comes mainly from it.
+
+The name and the icon are not covered by the license. Third-party parts
+(the SoundFont, the fonts, the audio encoders, the Rust crates) keep their
+own licenses: [docs/licenses.md](docs/licenses.md).

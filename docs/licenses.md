@@ -1,6 +1,17 @@
 # Licenses
 
-Retro Music Lab itself is MIT licensed (`license = "MIT"` in `Cargo.toml`). The
+Retro Music Lab itself is licensed under the Apache License 2.0 with the
+Commons Clause (the text is `LICENSE` in the source tree; Licensor: Carlos
+Bravo). In short: you may use it for any purpose, commercial work
+included, read and change the source, and share it or your changed version
+free of charge; you may not sell it, as it is or modified, nor a product or
+service whose value comes mainly from it. The music you make with it is
+yours. The licence does not cover the name and the icon. The combination is
+not an OSI open-source licence and has no SPDX identifier, so `Cargo.toml`
+says `LicenseRef-Apache-2.0-with-Commons-Clause` and the snap
+`proprietary`. Versions up to 0.2.0 were labelled MIT.
+
+The third-party parts below keep their own licenses. The
 Rust crates it links are listed in `Cargo.lock`; their licenses are the ones
 each crate declares on crates.io.
 

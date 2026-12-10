@@ -15,7 +15,10 @@ description: |
   sounds, mixable per track. Songs are plain text (.score) that an LLM can
   edit, export to MIDI or audio (FLAC, MP3, OGG Vorbis, WAV, and stems), and an MCP server lets a coding agent work on
   the open song.
-license: MIT
+# Apache 2.0 with the Commons Clause (LICENSE; shipped in the snap under
+# usr/share/doc/retromusiclab/). It has no SPDX identifier, and the only
+# non-SPDX value snapcraft accepts is "proprietary".
+license: proprietary
 confinement: strict
 grade: stable
 platforms:
@@ -96,6 +99,7 @@ parts:
     override-build: |
       craftctl default
       install -Dm644 docs/licenses.md "$CRAFT_PART_INSTALL/usr/share/doc/retromusiclab/licenses.md"
+      install -Dm644 LICENSE "$CRAFT_PART_INSTALL/usr/share/doc/retromusiclab/LICENSE"
     prime:
       # keep usr/share/doc/*/copyright: the SoundFont's MIT notice and the
       # font licences must ship with the snap
