@@ -5,7 +5,9 @@ with the `rust` plugin and the `gnome` extension. It bundles the FluidR3 GM
 SoundFont and two font families (licenses: `docs/licenses.md`), so General
 MIDI and the UI work with nothing else installed.
 
-Store (2026-11-28): the name `retro-music-lab` is registered and 0.2.0 is
+Store (2026-12-10): 0.2.1 is revision 2 on `latest/stable` and
+`latest/edge`, the first stable release. Before it (2026-11-28) the name
+`retro-music-lab` was registered and 0.2.0 was
 revision 1 on `latest/edge` (`snapcraft upload <file> --release=edge`;
 `snapcraft release retro-music-lab 1 stable` promotes it). The LXD build
 needed about 6 GB on the disk holding `/var/snap/lxd`; with 5.9 GB free it

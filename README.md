@@ -21,7 +21,7 @@ From the Snap Store (Linux, amd64). The snap carries the FluidR3 GM
 SoundFont and its fonts, so nothing else is needed:
 
 ```sh
-sudo snap install retro-music-lab          # add --edge while it is only on the edge channel
+sudo snap install retro-music-lab
 retro-music-lab                            # or "Retro Music Lab" in the applications menu
 ```
 
