@@ -17,16 +17,47 @@ milestones: `SCOPE.md`.
 
 ## Install
 
-Snap (strict confinement, bundles the FluidR3 GM SoundFont and fonts; build
-procedure, disk needs and checks in `docs/packaging.md`, licenses in
-`docs/licenses.md`):
+From the Snap Store (Linux, amd64). The snap carries the FluidR3 GM
+SoundFont and its fonts, so nothing else is needed:
 
 ```sh
-snapcraft pack --use-lxd       # builds retro-music-lab_<version>_amd64.snap (needs ~15 GB free)
-sudo snap install --dangerous retro-music-lab_*.snap
-sudo snap connect retro-music-lab:alsa             # hardware MIDI in and out
-sudo snap connect retro-music-lab:removable-media  # songs on USB drives
+sudo snap install retro-music-lab          # add --edge while it is only on the edge channel
+retro-music-lab                            # or "Retro Music Lab" in the applications menu
 ```
+
+Installed this way the command is `retro-music-lab`; use it in place of
+`retromusiclab` in the examples below.
+
+### MIDI keyboards and synths
+
+Sound, the file dialogs and your home folder work at once. MIDI devices
+need one connection, made once, because the store does not grant it
+automatically:
+
+```sh
+sudo snap connect retro-music-lab:alsa
+```
+
+It covers both directions: **MIDI in** (a USB keyboard or pad controller
+you play) and **MIDI out** (a hardware synth or sound module the app
+plays). Without it the app runs and sounds normally but lists no MIDI
+ports. Then restart the app and pick the ports in the Setup tab:
+
+- **Input**: your keyboard, or `all inputs`. It plays the selected track.
+- **Output**: `Speakers`, a MIDI device, or both.
+
+To check the connection: `snap connections retro-music-lab | grep alsa`
+shows `:alsa` in the Slot column once it is made.
+
+For songs on a USB drive (under `/media` or `/run/media`), also:
+
+```sh
+sudo snap connect retro-music-lab:removable-media
+```
+
+Inside the snap, settings and autosaves live under
+`~/snap/retro-music-lab/current/.config/retromusiclab/`. Building the snap
+yourself: `docs/packaging.md` (licenses: `docs/licenses.md`).
 
 From source, with the SDL2 and OpenGL development libraries and a GM
 SoundFont (`$RML_SF2`, `assets/*.sf2` via `scripts/get-soundfont.sh`,
