@@ -2,10 +2,10 @@ name: retro-music-lab
 title: Retro Music Lab
 base: core24
 adopt-info: retro-music-lab
-website: https://github.com/carlosbravoa/chipsmith
-source-code: https://github.com/carlosbravoa/chipsmith
-issues: https://github.com/carlosbravoa/chipsmith/issues
-contact: https://github.com/carlosbravoa/chipsmith/issues
+website: https://github.com/carlosbravoa/retro-music-lab
+source-code: https://github.com/carlosbravoa/retro-music-lab
+issues: https://github.com/carlosbravoa/retro-music-lab/issues
+contact: https://github.com/carlosbravoa/retro-music-lab/issues
 summary: Retro music maker with real chip sound (NES, Game Boy, C64, Atari)
 description: |
   Retro Music Lab lets you make retro game music on a PC keyboard: play over a loop,

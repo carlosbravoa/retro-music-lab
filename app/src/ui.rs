@@ -1909,7 +1909,7 @@ impl App {
                 ui.heading("Retro Music Lab");
                 ui.label("A music maker with NES, Game Boy, C64 SID and Atari POKEY chips, SoundFont instruments, smart assist, MCP for coding agents.");
                 ui.label(RichText::new(format!("version {}", env!("CARGO_PKG_VERSION"))).small().color(TEXT_DIM));
-                ui.hyperlink("https://github.com/carlosbravoa/chipsmith");
+                ui.hyperlink("https://github.com/carlosbravoa/retro-music-lab");
             });
             self.uist.about = open;
         }

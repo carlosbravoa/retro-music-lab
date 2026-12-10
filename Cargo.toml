@@ -10,7 +10,7 @@ edition = "2021"
 # Apache 2.0 with the Commons Clause (no right to sell the software): the
 # text is LICENSE. Not an SPDX-listed licence, hence the LicenseRef.
 license = "LicenseRef-Apache-2.0-with-Commons-Clause"
-repository = "https://github.com/carlosbravoa/chipsmith"
+repository = "https://github.com/carlosbravoa/retro-music-lab"
 
 [workspace.dependencies]
 score = { path = "crates/score" }

@@ -75,7 +75,7 @@ pub struct Tutorial {
 }
 
 /// Where the manual lives online (the tutorials' last step links to it).
-pub const MANUAL_URL: &str = "https://github.com/carlosbravoa/chipsmith/blob/main/docs/manual.md";
+pub const MANUAL_URL: &str = "https://github.com/carlosbravoa/retro-music-lab/blob/main/docs/manual.md";
 
 #[derive(Default)]
 pub struct TutorialState {
