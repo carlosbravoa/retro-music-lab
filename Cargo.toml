@@ -5,7 +5,7 @@ members = ["crates/score", "crates/sf2", "crates/engine", "crates/chips", "crate
 exclude = ["vendor/rustysynth"]
 
 [workspace.package]
-version = "0.2.0"
+version = "0.2.1"
 edition = "2021"
 # Apache 2.0 with the Commons Clause (no right to sell the software): the
 # text is LICENSE. Not an SPDX-listed licence, hence the LicenseRef.

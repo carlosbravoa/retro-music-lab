@@ -251,7 +251,7 @@ dependencies = [
 
 [[package]]
 name = "chips"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "score",
 ]
@@ -520,7 +520,7 @@ checksum = "491bdf728bf25ddd9ad60d4cf1c48588fa82c013a2440b91aa7fc43e34a07c32"
 
 [[package]]
 name = "engine"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "arc-swap",
@@ -1099,7 +1099,7 @@ checksum = "47e1ffaa40ddd1f3ed91f717a33c8c0ee23fff369e3aa8772b9605cc1d22f4c3"
 
 [[package]]
 name = "mcp"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "axum",
@@ -1528,7 +1528,7 @@ dependencies = [
 
 [[package]]
 name = "retromusiclab"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "alsa",
  "anyhow",
@@ -1705,7 +1705,7 @@ checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
 
 [[package]]
 name = "score"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "midly",
  "thiserror",
@@ -1796,7 +1796,7 @@ dependencies = [
 
 [[package]]
 name = "sf2"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "rustysynth",
