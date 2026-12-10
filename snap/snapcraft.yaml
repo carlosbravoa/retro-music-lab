@@ -17,8 +17,9 @@ description: |
   the open song.
 # Apache 2.0 with the Commons Clause (LICENSE; shipped in the snap under
 # usr/share/doc/retromusiclab/). It has no SPDX identifier, and the only
-# non-SPDX value snapcraft accepts is "proprietary".
-license: proprietary
+# non-SPDX value snapd accepts is "Proprietary", with the capital (snapcraft
+# warns that it wants lowercase, but `snap pack` rejects "proprietary").
+license: Proprietary
 confinement: strict
 grade: stable
 platforms:

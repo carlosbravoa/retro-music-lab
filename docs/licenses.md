@@ -9,7 +9,7 @@ service whose value comes mainly from it. The music you make with it is
 yours. The licence does not cover the name and the icon. The combination is
 not an OSI open-source licence and has no SPDX identifier, so `Cargo.toml`
 says `LicenseRef-Apache-2.0-with-Commons-Clause` and the snap
-`proprietary`. Versions up to 0.2.0 were labelled MIT.
+`Proprietary`. Versions up to 0.2.0 were labelled MIT.
 
 The third-party parts below keep their own licenses. The
 Rust crates it links are listed in `Cargo.lock`; their licenses are the ones
